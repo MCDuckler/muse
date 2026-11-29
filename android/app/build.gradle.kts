@@ -26,9 +26,12 @@ android {
         minSdk = 28
         targetSdk = 36
         // The moment it was built, as the version: in order by construction, which is all an
-        // update check needs — is the one on the house newer than the one in my hand.
+        // update check needs — is the one on the house newer than the one in my hand. Minutes
+        // since 2020 (above the hours-based codes the first builds had), so two builds in the
+        // same hour are still two versions.
         val built = ZonedDateTime.now(ZoneOffset.UTC)
-        versionCode = built.format(DateTimeFormatter.ofPattern("yyMMddHH")).toInt()
+        versionCode = 30_000_000 + java.time.Duration.between(
+            ZonedDateTime.of(2020, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC), built).toMinutes().toInt()
         versionName = "0.7 · " + built.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
         buildConfigField("String", "BUILD_STAMP", "\"${System.getenv("WO_BUILD_STAMP") ?: "dev"}\"")
     }

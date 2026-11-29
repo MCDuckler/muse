@@ -1,0 +1,113 @@
+# WetOwl for Android, the native app (android/ on the android branch).
+# Every push that touches it: the tests, then the release APK signed with the release key,
+# then published to the box as /wetowl-android.apk with /wetowl-android.json beside it, which
+# the app reads to update itself. The build is also kept on the run as an artifact.
+#
+# Secrets (the repository's, Settings → Secrets and variables → Actions):
+#   ANDROID_KEYSTORE           the release keystore, base64 (android/release.jks, never committed)
+#   ANDROID_KEYSTORE_PASSWORD  its password (the key's is the same)
+#   WETOWL_DEPLOY_KEY          the private half of deploy/android-ci.pub. On the box that key
+#                              may only run deploy/android-receive.sh (deploy/setup-android-ci.sh
+#                              sets that up once), so it can hand over a build and nothing else.
+# Without the keystore the build is not published (a debug-signed one would not install over
+# the real one anyway); without the deploy key it is built and kept here but not published.
+name: Android
+
+on:
+  push:
+    branches: [android]
+    paths: ["android/**", "deploy/android-receive.sh", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: android-publish
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      BOX: root@89.58.49.140
+      # The box's host key, as this PC's known_hosts has it: GitHub trusts that box and no other.
+      BOX_HOST_KEY: "89.58.49.140 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO5Vc9fGU5rRL8e+Bqyff0VWGxOBCcPK3r/RdwqwdVnj"
+      SERVER_URL: https://89-58-49-140.nip.io
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Android 17 (API 37.0) and its build tools
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+      - name: Stamp the build
+        run: echo "WO_BUILD_STAMP=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+
+      - name: Tests
+        run: ./gradlew testDebugUnitTest --stacktrace
+      - name: Test reports, when they fail
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: android/app/build/reports/tests/
+
+      - name: The release key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ]; then echo "::warning::no ANDROID_KEYSTORE secret: debug-signed, not published"; exit 0; fi
+          printf '%s' "$KEYSTORE" | base64 -d > release.jks
+          printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=wetowl\nkeyPassword=%s\n' "$PASSWORD" "$PASSWORD" > key.properties
+          echo "SIGNED=1" >> "$GITHUB_ENV"
+      - name: Release APK
+        run: ./gradlew assembleRelease
+      - name: What it is
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          badging=$("$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$apk" | head -1)
+          code=$(printf '%s' "$badging" | sed -n "s/.*versionCode='\([0-9]*\)'.*/\1/p")
+          name=$(printf '%s' "$badging" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          [ -n "$code" ] || { echo "no version in $apk"; exit 1; }
+          mkdir -p ../pub
+          cp "$apk" ../pub/wetowl-android.apk
+          bytes=$(stat -c%s ../pub/wetowl-android.apk)
+          notes=$(git log -1 --format=%s | cut -c1-160)
+          jq -nc --argjson code "$code" --arg name "$name" --argjson bytes "$bytes" --arg notes "$notes" \
+            --arg built "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg commit "${GITHUB_SHA::7}" \
+            '{version_code:$code, version_name:$name, url:"/wetowl-android.apk", bytes:$bytes, notes:$notes, built:$built, commit:$commit}' \
+            > ../pub/wetowl-android.json
+          cat ../pub/wetowl-android.json
+          if [ -n "${SIGNED:-}" ]; then
+            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --print-certs "$apk" | grep -i "certificate DN"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wetowl-android
+          path: pub/
+
+      - name: Publish to the box
+        if: github.ref == 'refs/heads/android' && env.SIGNED == '1'
+        env:
+          DEPLOY_KEY: ${{ secrets.WETOWL_DEPLOY_KEY }}
+        working-directory: pub
+        run: |
+          if [ -z "$DEPLOY_KEY" ]; then echo "::warning::no WETOWL_DEPLOY_KEY secret: built, not published"; exit 0; fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$BOX_HOST_KEY" > ~/.ssh/known_hosts
+          tar -cf - wetowl-android.apk wetowl-android.json \
+            | ssh -i ~/.ssh/deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes "$BOX" receive
+          rm -f ~/.ssh/deploy
+      - name: Check what phones see
+        if: github.ref == 'refs/heads/android' && env.SIGNED == '1'
+        run: |
+          got=$(curl -fsS "$SERVER_URL/wetowl-android.json" || true)
+          echo "$got"
+          printf '%s' "$got" | jq -e --argjson c "$(jq .version_code ../pub/wetowl-android.json)" '.version_code == $c' > /dev/null \
+            || echo "::warning::the box does not serve this build's manifest yet (run deploy/setup-android-ci.sh once)"
