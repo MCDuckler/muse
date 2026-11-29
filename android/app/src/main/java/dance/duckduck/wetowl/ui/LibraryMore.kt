@@ -15,6 +15,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
@@ -415,7 +417,7 @@ fun PlaylistsTab(bottom: PaddingValues) {
 @Composable
 private fun ListRow(art: @Composable () -> Unit, title: String, sub: String, onClick: () -> Unit,
                     trailing: (@Composable () -> Unit)? = null, modifier: Modifier = Modifier,
-                    indent: Boolean = false, lifted: Boolean = false) {
+                    indent: Boolean = false, lifted: Boolean = false, tag: String? = null) {
     val rule = MaterialTheme.colorScheme.outlineVariant
     Row(modifier.fillMaxWidth()
         .background(if (lifted) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
@@ -431,11 +433,36 @@ private fun ListRow(art: @Composable () -> Unit, title: String, sub: String, onC
         art()
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false))
+                if (tag != null) { Spacer(Modifier.width(8.dp)); SourceTag(tag) }
+            }
             Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         trailing?.invoke()
+    }
+}
+
+/** Where a mirrored list comes from: the service's name in a small outlined pill. */
+@Composable
+fun SourceTag(name: String) {
+    val c = MaterialTheme.colorScheme.primary
+    Text(name, style = MaterialTheme.typography.labelSmall.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold),
+        color = c, maxLines = 1,
+        modifier = Modifier.border(1.dp, c.copy(alpha = 0.6f), RoundedCornerShape(50))
+            .padding(horizontal = 7.dp, vertical = 1.dp))
+}
+
+/** On a mirrored list's page: that it follows a list elsewhere, so changes are made there. */
+@Composable
+private fun MirrorNote(p: Playlist) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.CloudSync, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Mirrored from ${p.mirrorOf} · changes made there show up here",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -455,7 +482,8 @@ fun PlaylistRow(p: Playlist, modifier: Modifier = Modifier, indent: Boolean = fa
             } else Artwork(store.api.coverUrl(p), 56.dp, corner = 14.dp)
         },
         title = p.shownName,
-        sub = listOfNotNull("${p.count} songs", p.ownerName?.let { "by $it" },
+        tag = p.mirrorOf,
+        sub = listOfNotNull("${p.count} songs", p.ownerName?.takeIf { it != p.mirrorOf }?.let { "by $it" },
             if (p.stationId != null) "station" else null).joinToString(" · "),
         onClick = { go.playlist(p.id) },
         trailing = {
@@ -664,7 +692,7 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
                 header = {
                     item {
                         CollectionHead(store.api.coverUrl(list), list.shownName,
-                            listOfNotNull("${tracks.size} songs", list.ownerName?.let { "by $it" },
+                            listOfNotNull("${tracks.size} songs", list.ownerName?.takeIf { it != list.mirrorOf }?.let { "by $it" },
                                 SORTS.firstOrNull { it.first == list.sort }?.second?.takeIf { list.sort != "added_desc" })
                                 .joinToString(" · "),
                             onPlay = { store.play(tracks, 0, list.shownName) },
@@ -680,6 +708,7 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
                                 }, size = 52.dp)
                             }} else null)
                     }
+                    if (list.isMirror) item { MirrorNote(list) }
                     if (list.stationId != null) item {
                         var fresh by remember(list.stationFresh) { mutableStateOf(list.stationFresh ?: 0.5f) }
                         Column(Modifier.padding(horizontal = 24.dp)) {

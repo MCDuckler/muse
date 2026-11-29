@@ -399,7 +399,9 @@ internal fun QueueList(
                 ) {
                     Box(Modifier.background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHighest
                         else MaterialTheme.colorScheme.background, RoundedCornerShape(16.dp))) {
-                        if (bundle.size > 1 && t.rowKey == heldKey) Bundle(bundle) else SongRow(
+                        // The row stays under the bundle while it is carried: its handle is what the
+                        // finger is holding, and taking it away mid-drag ends the drag right there.
+                        SongRow(
                             t,
                             onClick = { onTap(rows.indexOfFirst { it.rowKey == t.rowKey }.coerceAtLeast(0)) },
                             lit = t.rowKey == rows.getOrNull(litRow)?.rowKey,
@@ -443,6 +445,7 @@ internal fun QueueList(
                                     ).padding(start = 2.dp, end = 4.dp).size(22.dp))
                             }},
                         )
+                        if (bundle.size > 1 && t.rowKey == heldKey) Bundle(bundle, density, Modifier.matchParentSize())
                     }
                 }
             }
@@ -482,12 +485,14 @@ fun NameDialog(title: String, initial: String, onDone: (String?) -> Unit) {
 
 /** Several songs being carried, drawn as one thing: a little stack of their covers and how many. */
 @Composable
-private fun Bundle(tracks: List<Track>) {
+private fun Bundle(tracks: List<Track>, density: Int, modifier: Modifier) {
     val covers = tracks.take(3)
-    Row(Modifier.fillMaxWidth().height(62.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(48.dp + 10.dp * (covers.size - 1)).height(48.dp)) {
+    val art = when (density) { 2 -> 34.dp; 1 -> 40.dp; else -> 48.dp }
+    Row(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
+        .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(art + 10.dp * (covers.size - 1)).height(art)) {
             for (i in covers.indices.reversed()) {
-                Box(Modifier.padding(start = 10.dp * i)) { TrackArt(covers[i], 48.dp) }
+                Box(Modifier.padding(start = 10.dp * i)) { TrackArt(covers[i], art) }
             }
         }
         Spacer(Modifier.width(14.dp))

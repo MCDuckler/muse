@@ -144,6 +144,13 @@ data class QueueState(
     }
 }
 
+/** A linked service's name as people say it. */
+fun serviceName(kind: String): String = when (kind) {
+    "spotify" -> "Spotify"; "youtube", "ytmusic" -> "YouTube Music"; "deezer" -> "Deezer"
+    "soundcloud" -> "SoundCloud"; "bandcamp" -> "Bandcamp"; "lastfm" -> "Last.fm"
+    else -> kind.replaceFirstChar { it.uppercase() }
+}
+
 data class Playlist(
     val id: Int,
     val name: String,
@@ -173,6 +180,10 @@ data class Playlist(
     val isFavourites get() = kind == "favourites"
     val shownName get() = if (isFavourites) "Favourites" else name
     val canEdit get() = editable ?: (!saved && kind in setOf("local", "favourites", "station"))
+    /** Kept in step with a list on another service: its songs are that list's, not picked here. */
+    val isMirror get() = kind !in setOf("local", "favourites", "station")
+    /** The service a mirror follows, by name; nothing for a list made here. */
+    val mirrorOf: String? get() = if (isMirror) serviceName(kind) else null
 
     companion object {
         fun from(o: JsonObject): Playlist {

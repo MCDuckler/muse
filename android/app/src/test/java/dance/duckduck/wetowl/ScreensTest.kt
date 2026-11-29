@@ -259,6 +259,32 @@ class ScreensTest {
         shot("27-picking")
     }
 
+    @Test fun draggingOneOfSeveralPickedCarriesThemAll() {
+        startSignedIn()
+        val rows = store.playback.now.value.queue!!.items.take(8)
+        var moved: Pair<List<Int>, Int>? = null
+        show {
+            dance.duckduck.wetowl.ui.QueueList(rows, litRow = 0, overlay = 0.dp, onTap = {},
+                onMove = { _, _ -> }, onRemove = null, onMoveMany = { froms, to -> moved = froms to to })
+        }
+        settle(ms = 400)
+        fun carry(handle: Int, by: Float) {
+            compose.onAllNodesWithContentDescription("Hold to move", useUnmergedTree = true)[handle].performTouchInput {
+                swipe(center, center + androidx.compose.ui.geometry.Offset(0f, by), durationMillis = 900)
+            }
+            settle(ms = 500)
+        }
+        // One row on its own first: the plain move still works.
+        carry(5, 200f)
+        store.selection.value = listOf(rows[1], rows[3])
+        settle(ms = 400)
+        // The handle of the second row, held and carried down past a few rows.
+        carry(1, 700f)
+        org.junit.Assert.assertEquals("both picked rows went together", listOf(1, 3), moved?.first)
+        org.junit.Assert.assertTrue("they went further down: $moved", (moved?.second ?: 0) > 1)
+        org.junit.Assert.assertTrue("and are not picked any more", store.selection.value.isEmpty())
+    }
+
     @Test fun playlistPicker() {
         startSignedIn()
         val two = store.playback.now.value.queue!!.items.take(2)
