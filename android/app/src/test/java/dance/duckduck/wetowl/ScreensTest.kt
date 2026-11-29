@@ -419,6 +419,18 @@ class ScreensTest {
         shot("39-record-in-sleeve")
     }
 
+    @Test fun aPlaylistWithASongTwiceScrolls() {
+        startSignedIn()
+        show { PlaylistScreen(9, PaddingValues(bottom = 24.dp)) }
+        settle(ms = 1200)
+        // Down to the end and back: a song listed twice used to share its key and crash here.
+        compose.onAllNodes(androidx.compose.ui.test.hasScrollToIndexAction()).onLast().performScrollToIndex(40)
+        settle(ms = 600)
+        compose.onAllNodes(androidx.compose.ui.test.hasScrollToIndexAction()).onLast().performScrollToIndex(0)
+        settle(ms = 600)
+        shot("40-playlist-twice")
+    }
+
     @Test fun peopleTab() {
         startSignedIn()
         show { Shell() }

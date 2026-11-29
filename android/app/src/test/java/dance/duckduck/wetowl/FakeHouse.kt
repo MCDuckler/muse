@@ -90,6 +90,9 @@ class FakeHouse {
             "albums":[{"name":"Concrete Bloom","artist":"Hollow Sun","plays":27,"cover_url":"/art/2"},{"name":"Hear Me Neigh","artist":"Maara","plays":20,"cover_url":"/art/3"}]}"""
         path == "/playlists/2" -> """{"id":2,"name":"Warehouse at 4am","kind":"local","cover_url":"/playlists/2/cover","sort":"manual","editable":true,
             "items":[${listOf(6, 4, 1, 3, 7, 9, 10).joinToString(",") { track(songs[it - 1]) }}]}"""
+        // A long list with songs on it more than once, as "gudelaune" has: each row its own place.
+        path == "/playlists/9" -> """{"id":9,"name":"gudelaune","kind":"local","sort":"manual","editable":true,
+            "items":[${List(40) { it }.joinToString(",") { i -> track(songs[(i * 7) % songs.size]).replaceFirst("{", "{\"pos\":$i,") }}]}"""
         path == "/favourites" -> """{"playlist_id":1,"track_ids":[3,4,6]}"""
         path == "/history" -> "[" + listOf(3, 6, 1, 10, 5).joinToString(",") { track(songs[it - 1]) } + "]"
         path == "/recommend/home" -> """{"sections":[
