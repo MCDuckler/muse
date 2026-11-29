@@ -36,6 +36,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -141,21 +143,31 @@ fun SearchScreen(bottom: PaddingValues, initial: String = "") {
                 else if (q.isNotEmpty()) IconButton(onClick = { q = "" }) { Icon(Icons.Rounded.Close, "Clear") }
             }
         }
+        // One row of chips: where to look (a dropdown, since it is set once and left), then
+        // what kind of thing — or the words of a song instead.
         item {
             LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item {
+                item(key = "where") {
+                    var open by remember { mutableStateOf(false) }
+                    Box {
+                        FilterChip(selected = where != "all", onClick = { open = true },
+                            label = { Text(PLACES.firstOrNull { it.first == where }?.second ?: "Everywhere") },
+                            trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp)) })
+                        androidx.compose.material3.DropdownMenu(open, onDismissRequest = { open = false }) {
+                            PLACES.forEach { (k, label) ->
+                                androidx.compose.material3.DropdownMenuItem(text = { Text(label) },
+                                    trailingIcon = { if (k == where) Icon(Icons.Rounded.Check, null) },
+                                    onClick = { where = k; open = false })
+                            }
+                        }
+                    }
+                }
+                item(key = "words") {
                     FilterChip(selected = words, onClick = { words = !words }, label = { Text("Words") },
                         leadingIcon = { Icon(Icons.Rounded.Lyrics, null, Modifier.size(16.dp)) })
                 }
-                items(PLACES, key = { "p" + it.first }) { (k, label) ->
-                    FilterChip(selected = where == k, onClick = { where = k }, label = { Text(label) })
-                }
-            }
-        }
-        if (!words) item {
-            LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(KINDS, key = { "k" + it.first }) { (k, label) ->
-                    FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(label) })
+                if (!words) items(KINDS.filter { it.first != "all" }, key = { "k" + it.first }) { (k, label) ->
+                    FilterChip(selected = kind == k, onClick = { kind = if (kind == k) "all" else k }, label = { Text(label) })
                 }
             }
         }

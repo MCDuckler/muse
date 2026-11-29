@@ -1,5 +1,14 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Interests
+
+import androidx.compose.material.icons.rounded.MoreVert
+
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -119,8 +128,16 @@ fun DiscoverScreen(bottom: PaddingValues) {
             Row(Modifier.statusBarsPadding().padding(start = 20.dp, end = 8.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Discover", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
                 IconButton(onClick = { go.open("cards") }) { Icon(Icons.Rounded.ViewDay, "One song at a time") }
-                IconButton(onClick = { go.open("follows") }) { Icon(Icons.Rounded.Group, "Who you follow") }
-                IconButton(onClick = { go.open("genres") }) { Icon(Icons.Rounded.Search, "Genres") }
+                var more by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { more = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+                    androidx.compose.material3.DropdownMenu(more, onDismissRequest = { more = false }) {
+                        androidx.compose.material3.DropdownMenuItem(text = { Text("Who you follow") },
+                            leadingIcon = { Icon(Icons.Rounded.Group, null) }, onClick = { more = false; go.open("follows") })
+                        androidx.compose.material3.DropdownMenuItem(text = { Text("Genres") },
+                            leadingIcon = { Icon(Icons.Rounded.Interests, null) }, onClick = { more = false; go.open("genres") })
+                    }
+                }
             }
         }
         if (p == null) {
@@ -150,7 +167,7 @@ fun DiscoverScreen(bottom: PaddingValues) {
                     }
                 }
             }
-            items(p.feed.take(30), key = { "f${it.provider}${it.albumId}${it.releaseMbid}${it.title}" }) { f -> FeedRow(f) }
+            items(p.feed.take(30).size, key = { "f$it" }) { fi -> FeedRow(p.feed[fi]) }
         }
         if (p.yourStations.isNotEmpty() || p.starterArtists.isNotEmpty()) {
             item { SectionLabel("Stations") }
@@ -240,24 +257,88 @@ private fun MadeCard(l: MadeList) {
 private fun FeedRow(f: FeedItem) {
     val store = LocalStore.current
     val go = LocalGo.current
-    Row(Modifier.fillMaxWidth().clickable {
-        openFeedItem(go, f)
-    }.padding(horizontal = 18.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box {
-            Artwork(store.api.absolute(f.cover), 56.dp, corner = 12.dp)
-            if (f.unseen) Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(10.dp).clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary))
+    var menu by remember { mutableStateOf(false) }
+    // A record, but a row like any other: swiped right it goes on next, and it has the menu.
+    SwipeRow(onNext = { queueRecord(store, f, next = true) }) {
+        Row(Modifier.fillMaxWidth().clickable {
+            openFeedItem(go, f)
+        }.padding(start = 18.dp, end = 4.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                Artwork(store.api.absolute(f.cover), 56.dp, corner = 12.dp)
+                if (f.unseen) Box(Modifier.align(Alignment.TopEnd).padding(3.dp).size(10.dp).clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(f.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(f.artist, f.via?.let { "via $it" }, f.genre).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(listOfNotNull(f.recordType?.uppercase(), if (f.upcoming) "OUT ${f.releaseDate}" else f.releaseDate,
+                    if (f.inLibrary) "IN YOUR LIBRARY" else null).joinToString(" · "),
+                    style = Kicker, color = if (f.upcoming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+            }
+            androidx.compose.material3.IconButton(onClick = { menu = true }) {
+                Icon(androidx.compose.material.icons.Icons.Rounded.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(f.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(f.artist, f.via?.let { "via $it" }, f.genre).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(listOfNotNull(f.recordType?.uppercase(), if (f.upcoming) "OUT ${f.releaseDate}" else f.releaseDate,
-                if (f.inLibrary) "IN YOUR LIBRARY" else null).joinToString(" · "),
-                style = Kicker, color = if (f.upcoming) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline)
+    }
+    if (menu) RecordSheet(f) { menu = false }
+}
+
+/** What can be done with a record from the feed: play it, put it next or on the queue, go to it. */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+private fun RecordSheet(f: FeedItem, onDismiss: () -> Unit) {
+    val store = LocalStore.current
+    val go = LocalGo.current
+    androidx.compose.material3.ModalBottomSheet(onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.navigationBarsPadding().padding(bottom = 8.dp)) {
+            Row(Modifier.padding(horizontal = 24.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Artwork(store.api.absolute(f.cover), 56.dp, corner = 12.dp)
+                Spacer(Modifier.width(14.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(f.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(f.artist, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
+            val i = androidx.compose.material.icons.Icons.Rounded
+            SheetItem(i.PlayArrow, "Play the record") { playRecord(store, f); onDismiss() }
+            SheetItem(i.SkipNext, "Play next") { queueRecord(store, f, next = true); onDismiss() }
+            SheetItem(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { queueRecord(store, f, next = false); onDismiss() }
+            SheetItem(i.Album, "Go to the record") { onDismiss(); openFeedItem(go, f) }
+            SheetItem(i.Person, "Go to ${f.artist}") { onDismiss(); go.artist(f.artist) }
         }
+    }
+}
+
+/** A record's songs, as the house has or can fetch them: what is here, and the rest asked for by name. */
+private suspend fun recordTracks(store: dance.duckduck.wetowl.Store, f: FeedItem): List<dance.duckduck.wetowl.core.Track> {
+    val al = store.api.album(f.title, f.artist, f.albumId?.takeIf { f.provider == "deezer" })
+    return al.rows.mapNotNull { r ->
+        r.track ?: runCatching {
+            store.api.resolveByName(r.title, r.artists.ifEmpty { listOf(f.artist) }, al.name ?: f.title, r.durationMs)
+        }.getOrNull()
+    } + al.extra
+}
+
+private fun queueRecord(store: dance.duckduck.wetowl.Store, f: FeedItem, next: Boolean) {
+    store.launch {
+        val tracks = recordTracks(store, f)
+        if (tracks.isEmpty()) store.playback.notes.tryEmit("Nothing of ${f.title} to play yet")
+        else {
+            store.playback.add(tracks, next = next)
+            store.playback.notes.tryEmit((if (next) "Playing next: " else "Added to the queue: ") + f.title)
+        }
+    }
+}
+
+private fun playRecord(store: dance.duckduck.wetowl.Store, f: FeedItem) {
+    store.launch {
+        val tracks = recordTracks(store, f)
+        if (tracks.isEmpty()) store.playback.notes.tryEmit("Nothing of ${f.title} to play yet") else store.play(tracks, 0, f.title)
     }
 }
 

@@ -1,5 +1,10 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.StopCircle
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -23,7 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.DragIndicator
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MoreVert
@@ -86,9 +92,8 @@ fun QueueScreen(overlay: Dp) {
     val playingId = now.queue?.id
 
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
-        Row(Modifier.padding(start = 4.dp, end = 8.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = go::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
-            Text("Up next", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        Row(Modifier.padding(start = 20.dp, end = 8.dp, top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Queue", style = MaterialTheme.typography.headlineLarge, modifier = Modifier.weight(1f))
             IconButton(onClick = { jamOpen = true }) { Icon(Icons.Rounded.Groups, "Listen together") }
         }
         JamBanner { jamOpen = true }
@@ -149,6 +154,7 @@ private fun PlayingQueue(overlay: Dp, onRename: (QueueState) -> Unit) {
     val store = LocalStore.current
     val go = LocalGo.current
     val now by store.playback.now.collectAsState()
+    val stopAfter by store.playback.stopAfterKey.collectAsState()
     val q = now.queue
     if (q == null || q.items.isEmpty()) {
         Empty("Nothing queued. Play a list, a record or a song, and it shows up here.")
@@ -200,6 +206,19 @@ private fun PlayingQueue(overlay: Dp, onRename: (QueueState) -> Unit) {
         onTap = { store.playback.jumpTo(it) },
         onMove = { from, to -> store.playback.move(from, to) },
         onRemove = { store.playback.remove(it) },
+        onMoveMany = { froms, to -> store.playback.moveMany(froms, to) },
+        // Already in this queue: moved to just after the song playing, not added again.
+        onNext = { at ->
+            val cur = now.row
+            if (at != cur) store.playback.move(at, if (at < cur) cur else cur + 1)
+        },
+        extraActions = { t ->
+            val stopping = stopAfter == t.rowKey
+            listOf(SheetAction(Icons.Rounded.StopCircle, if (stopping) "Don't stop after this song" else "Stop after this song") {
+                store.playback.stopAfter(if (stopping) null else t.rowKey)
+            })
+        },
+        marked = { it.rowKey == stopAfter },
     )
 }
 
@@ -250,6 +269,12 @@ private fun QueuePreview(id: Int, overlay: Dp, onPlayed: () -> Unit, onRename: (
             q = queue.copy(items = queue.items.filterIndexed { i, _ -> i != row }, total = queue.total - 1)
             take { store.api.removeFromQueue(id, queue.windowFrom + row) }
         },
+        onMoveMany = { froms, to ->
+            val going = froms.map { queue.items[it] }
+            val stay = queue.items.filterIndexed { i, _ -> i !in froms }
+            q = queue.copy(items = stay.take(to) + going + stay.drop(to))
+            take { store.api.moveManyInQueue(id, froms.map { queue.windowFrom + it }, queue.windowFrom + to) }
+        },
     )
     if (confirmDelete) AlertDialog(
         onDismissRequest = { confirmDelete = false },
@@ -299,13 +324,23 @@ internal fun QueueList(
     onTap: (Int) -> Unit,
     onMove: ((Int, Int) -> Unit)?,
     onRemove: ((Int) -> Unit)?,
+    /** Several rows at once, to [Int] in the list without them: dragging one of a selection brings the rest. */
+    onMoveMany: ((List<Int>, Int) -> Unit)? = null,
+    /** A row swiped right: on next. The playing queue moves it there; any other list adds it. */
+    onNext: ((Int) -> Unit)? = null,
+    /** Rows that carry a stop sign: the music ends after them. */
+    marked: (Track) -> Boolean = { false },
     header: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
     footer: (androidx.compose.foundation.lazy.LazyListScope.() -> Unit)? = null,
     extraActions: ((Track) -> List<SheetAction>)? = null,
 ) {
+    val store = LocalStore.current
+    val picked by store.selection.collectAsState()
     var shown by remember { mutableStateOf(rows) }
     var heldKey by remember { mutableStateOf<String?>(null) }
     var heldFrom by remember { mutableStateOf(-1) }
+    // A selection being carried: the rows going with the held one, folded into it.
+    var bundle by remember { mutableStateOf<List<Track>>(emptyList()) }
     LaunchedEffect(rows) { if (heldKey == null) shown = rows }
     val list = rememberLazyListState()
     val reorder = rememberReorderableLazyListState(
@@ -319,48 +354,93 @@ internal fun QueueList(
         if (f >= 0 && t >= 0) shown = shown.toMutableList().apply { add(t, removeAt(f)) }
     }
     LaunchedEffect(Unit) { if (litRow > 3 && header == null) list.scrollToItem(litRow - 2) }
+    val density = when (store.prefs.liveChoice("queue_rows", "roomy").collectAsState().value) {
+        "dense" -> 2; "compact" -> 1; else -> 0
+    }
+    // Where the song playing is, and whether it is on screen: scrolled away from, a button
+    // appears that goes back to it, pointing the way it is.
+    val litKey = rows.getOrNull(litRow)?.rowKey
+    val litAt = if (header == null && litKey != null) shown.indexOfFirst { it.rowKey == litKey } else -1
+    val away by remember(litAt) {
+        derivedStateOf {
+            if (litAt < 0) 0 else {
+                val seen = list.layoutInfo.visibleItemsInfo
+                when {
+                    seen.isEmpty() -> 0
+                    litAt < seen.first().index -> -1
+                    litAt > seen.last().index -> 1
+                    else -> 0
+                }
+            }
+        }
+    }
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
     LazyColumn(state = list, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = overlay + 16.dp),
         modifier = Modifier.fillMaxSize()) {
         header?.invoke(this)
         itemsIndexed(shown, key = { _, t -> t.rowKey }) { i, t ->
             ReorderableItem(reorder, key = t.rowKey, enabled = onMove != null) { dragging ->
-                val swipe = rememberSwipeToDismissBoxState()
-                LaunchedEffect(swipe.currentValue) {
-                    if (swipe.currentValue == SwipeToDismissBoxValue.EndToStart) {
-                        val at = rows.indexOfFirst { it.rowKey == t.rowKey }
-                        if (at >= 0) onRemove?.invoke(at)
-                    }
+                val at = { rows.indexOfFirst { it.rowKey == t.rowKey } }
+                // Folded into the row being carried: drawn as nothing until it is let go.
+                if (bundle.size > 1 && t.rowKey != heldKey && bundle.any { it.rowKey == t.rowKey }) {
+                    Spacer(Modifier.height(0.dp))
+                    return@ReorderableItem
                 }
-                SwipeToDismissBox(
-                    state = swipe,
-                    enableDismissFromStartToEnd = false,
-                    enableDismissFromEndToStart = onRemove != null,
-                    backgroundContent = {
-                        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
-                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)).padding(end = 22.dp),
-                            contentAlignment = Alignment.CenterEnd) {
-                            Icon(Icons.Rounded.Delete, "Remove", tint = MaterialTheme.colorScheme.onErrorContainer)
+                SwipeRow(
+                    onNext = if (picked.isNotEmpty()) null else ({
+                        val i = at()
+                        if (i >= 0) {
+                            if (onNext != null) onNext(i) else store.playback.playNext(rows[i])
+                            store.playback.notes.tryEmit("Playing next: ${rows[i].name}")
                         }
-                    },
+                    }),
+                    onRemove = onRemove?.let { remove -> { val i = at(); if (i >= 0) remove(i) } },
                 ) {
                     Box(Modifier.background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHighest
                         else MaterialTheme.colorScheme.background, RoundedCornerShape(16.dp))) {
-                        SongRow(
+                        if (bundle.size > 1 && t.rowKey == heldKey) Bundle(bundle) else SongRow(
                             t,
                             onClick = { onTap(rows.indexOfFirst { it.rowKey == t.rowKey }.coerceAtLeast(0)) },
                             lit = t.rowKey == rows.getOrNull(litRow)?.rowKey,
                             extraActions = extraActions?.invoke(t).orEmpty(),
-                            leading = if (onMove == null) null else {{
-                                Icon(Icons.Rounded.DragIndicator, "Hold to move",
+                            swipeNext = false,
+                            density = density,
+                            trailing = if (marked(t)) {{
+                                Icon(Icons.Rounded.StopCircle, "The music stops after this one",
+                                    tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }} else null,
+                            end = if (onMove == null) null else {{
+                                Icon(Icons.Rounded.DragHandle, "Hold to move",
                                     tint = MaterialTheme.colorScheme.outline,
                                     modifier = Modifier.draggableHandle(
-                                        onDragStarted = { heldKey = t.rowKey; heldFrom = rows.indexOfFirst { it.rowKey == t.rowKey } },
+                                        onDragStarted = {
+                                            heldKey = t.rowKey; heldFrom = rows.indexOfFirst { it.rowKey == t.rowKey }
+                                            // One of several picked: the others fold into it and travel with it.
+                                            val keys = picked.map { it.rowKey }.toSet()
+                                            val going = rows.filter { it.rowKey in keys }
+                                            // The list itself is left alone while held (changing it under the
+                                            // drag is what froze it): the others are drawn as nothing.
+                                            if (onMoveMany != null && going.size > 1 && t.rowKey in keys) bundle = going
+                                        },
                                         onDragStopped = {
-                                            val to = shown.indexOfFirst { it.rowKey == heldKey }
-                                            if (heldFrom >= 0 && to >= 0 && to != heldFrom) onMove?.invoke(heldFrom, to)
+                                            val others = bundle.map { it.rowKey }.toSet() - setOfNotNull(heldKey)
+                                            val to = shown.filter { it.rowKey !in others }.indexOfFirst { it.rowKey == heldKey }
+                                            if (bundle.size > 1) {
+                                                // Where it lands among the rows that stayed, as the house reads it.
+                                                val froms = bundle.map { b -> rows.indexOfFirst { it.rowKey == b.rowKey } }
+                                                    .filter { it >= 0 }.sorted()
+                                                val stay = rows.filter { r -> bundle.none { it.rowKey == r.rowKey } }
+                                                if (to >= 0) {
+                                                    shown = stay.take(to) + bundle + stay.drop(to)
+                                                    onMoveMany?.invoke(froms, to)
+                                                } else shown = rows
+                                                store.selection.value = emptyList()
+                                                bundle = emptyList()
+                                            } else if (heldFrom >= 0 && to >= 0 && to != heldFrom) onMove?.invoke(heldFrom, to)
                                             heldKey = null
                                         },
-                                    ).padding(end = 6.dp).size(22.dp))
+                                    ).padding(start = 2.dp, end = 4.dp).size(22.dp))
                             }},
                         )
                     }
@@ -368,6 +448,23 @@ internal fun QueueList(
             }
         }
         footer?.invoke(this)
+    }
+    // The top edge fades as the bottom one does: rows slide under softly instead of being cut.
+    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(24.dp)
+        .background(androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(MaterialTheme.colorScheme.background, androidx.compose.ui.graphics.Color.Transparent))))
+    androidx.compose.animation.AnimatedVisibility(away != 0,
+        modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = overlay + 16.dp),
+        enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f),
+        exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f)) {
+        androidx.compose.material3.ExtendedFloatingActionButton(
+            onClick = { scope.launch { list.animateScrollToItem((litAt - 2).coerceAtLeast(0)) } },
+            icon = { Icon(if (away < 0) Icons.Rounded.ArrowUpward else Icons.Rounded.ArrowDownward, null) },
+            text = { Text("Playing now") },
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+    }
     }
 }
 
@@ -381,4 +478,25 @@ fun NameDialog(title: String, initial: String, onDone: (String?) -> Unit) {
         confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onDone(name.trim()) }) { Text("OK") } },
         dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } },
     )
+}
+
+/** Several songs being carried, drawn as one thing: a little stack of their covers and how many. */
+@Composable
+private fun Bundle(tracks: List<Track>) {
+    val covers = tracks.take(3)
+    Row(Modifier.fillMaxWidth().height(62.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(48.dp + 10.dp * (covers.size - 1)).height(48.dp)) {
+            for (i in covers.indices.reversed()) {
+                Box(Modifier.padding(start = 10.dp * i)) { TrackArt(covers[i], 48.dp) }
+            }
+        }
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text("${tracks.size} songs", style = MaterialTheme.typography.titleSmall)
+            Text(tracks.first().name + " and ${tracks.size - 1} more", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        Icon(Icons.Rounded.DragHandle, null, tint = MaterialTheme.colorScheme.outline)
+    }
 }

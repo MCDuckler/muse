@@ -11,7 +11,7 @@ import mockwebserver3.RecordedRequest
  */
 class FakeHouse {
     val server = MockWebServer()
-    val asked = mutableListOf<String>()
+    val asked: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
 
     private data class Song(val id: Int, val title: String, val artist: String, val album: String,
                             val secs: Int, val colour: String, val state: String = "ready")
@@ -66,6 +66,8 @@ class FakeHouse {
             q.replace(Regex("\"items\":\\[.*]}$", RegexOption.DOT_MATCHES_ALL), "\"items\":${if (id == 1) 9 else if (id == 2) 3 else 2}}")
         }.joinToString(",") + "]"
         path.matches(Regex("/queues/\\d+")) -> queues[path.substringAfterLast('/').toInt()]
+        // Edits to a queue answer with the queue, as the house does.
+        path.matches(Regex("/queues/\\d+/(items|move|shuffle|clear)")) -> queues[path.split('/')[2].toInt()]
         path == "/playlists" -> """[
             {"id":1,"name":"Liked","kind":"favourites","items":214,"pinned":true},
             {"id":2,"name":"Warehouse at 4am","kind":"local","items":58,"cover_url":"/playlists/2/cover"},
@@ -105,10 +107,16 @@ class FakeHouse {
         path.endsWith("/lyrics") -> """{"synced":"[00:00.00]Night bus, night bus\n[00:30.00]Kreuzberg lights go by\n[01:00.00]Nobody here but the driver and I\n[01:30.00]Night bus, night bus","plain":null}"""
         path == "/jams/current" -> if (!inJam) """{"jam":null}""" else """{"jam":{"id":5,"code":"OWL42","queue_id":2,"host":"mira","is_host":false,
             "members":[{"user_id":7,"name":"mira","host":true,"online":true},{"user_id":1,"name":"joe","host":false,"online":true}],"listening":2}}"""
+        path == "/playlists/holding" -> """{"holding":{"1":2,"5":1}}"""
+        path == "/jams" -> """{"items":[{"id":5,"code":"OWL42","host":"mira","queue":"Late","listening":3,"playing":"Velvet Static","by":"Maara","joined":false}]}"""
+        path == "/social/people/7" -> """{"id":7,"name":"mira","since":"2026-03-02T10:00:00","songs":812,"playlists":14,"played":2391,
+            "jam":{"code":"OWL42","people":3},"recent":[${listOf(7, 3, 1).joinToString(",") { track(songs[it]) }}]}"""
+        path == "/social/people/7/playlists" -> """[{"id":31,"name":"Late","kind":"local","items":40},{"id":32,"name":"Sunday slow","kind":"local","items":22}]"""
         path == "/social/people" -> """{"you":1,"people":[
             {"id":7,"name":"mira","songs":812,"playlists":14,"last_seen":"2026-11-24T04:00:00","playing":{"track":${track(songs[7])},"queue":"Late","now":true},"jam":{"code":"OWL42"}},
             {"id":8,"name":"tobi","songs":301,"playlists":3,"last_seen":"2026-11-23T20:00:00","playing":{"track":${track(songs[1])},"queue":"Run","now":true}},
-            {"id":9,"name":"kat","songs":55,"playlists":1}]}"""
+            {"id":9,"name":"kat","songs":55,"playlists":1},
+            {"id":1,"name":"joe","songs":1204,"playlists":9}]}"""
         path == "/devices" -> """{"this":2,"devices":[
             {"id":2,"name":"Pixel 9","platform":"android","kind":"phone","this":true,"live":true,"playing":false,"position_ms":0,"age_ms":0},
             {"id":3,"name":"Desk","platform":"linux","kind":"desktop","this":false,"live":true,"playing":true,"position_ms":90000,"age_ms":2000,

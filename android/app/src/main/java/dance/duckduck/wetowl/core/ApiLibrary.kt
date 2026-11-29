@@ -173,3 +173,80 @@ suspend fun Api.letters(path: String, query: Map<String, String?> = emptyMap()):
 /** Songs not in the library that belong beside these. */
 suspend fun Api.similar(trackIds: List<Int>): List<RemoteHit> =
     obj("GET", "/search/similar", mapOf("tracks" to trackIds.joinToString(","), "limit" to "20")).arr("similar").objects(RemoteHit::from)
+
+/** Let everybody else here add to a list of yours, or stop letting them. */
+suspend fun Api.setPlaylistOpenEdit(id: Int, on: Boolean): Boolean =
+    obj("POST", "/playlists/$id/open-edit", json = buildJsonObject { put("open_edit", on) }).bool("open_edit") ?: on
+
+/** What getting the audio for a record, an artist or some songs came to. */
+data class AudioFetch(val queued: Int, val unfetchable: Int, val alreadyHere: Int, val aboutMb: Int) {
+    val said: String get() = when {
+        queued == 0 && unfetchable == 0 -> "All here already"
+        queued == 0 -> "Nothing to fetch — $unfetchable can't be found"
+        else -> "Fetching $queued ${if (queued == 1) "song" else "songs"}" +
+            (if (aboutMb > 0) " · about $aboutMb MB" else "") +
+            (if (unfetchable > 0) " · $unfetchable can't be found" else "")
+    }
+}
+
+/** Get the audio for songs the house has none of yet: a record, an artist, or some rows. */
+suspend fun Api.fetchAudio(trackIds: List<Int>? = null, album: String? = null, artist: String? = null): AudioFetch {
+    val o = obj("POST", "/library/fetch", json = buildJsonObject {
+        trackIds?.let { put("track_ids", ids(it)) }
+        album?.let { put("album", it) }
+        artist?.let { put("artist", it) }
+    })
+    return AudioFetch(o.int("queued") ?: 0, o.int("unfetchable") ?: 0, o.int("already_here") ?: 0, o.int("about_mb") ?: 0)
+}
+
+/** How much keeping a playlist or a queue on the phone would take. */
+suspend fun Api.offlineSize(playlistId: Int? = null, queueId: Int? = null): Pair<Int, Double> {
+    val o = obj("GET", "/downloads/manifest", mapOf("playlist_id" to playlistId?.toString(), "queue_id" to queueId?.toString()))
+    return (o.int("count") ?: 0) to (o.dbl("mb") ?: 0.0)
+}
+
+/** The house's library, counted: an admin's view. */
+data class Storage(val ready: Int, val failed: Int, val covers: Int, val bytes: Long)
+
+suspend fun Api.storage(): Storage {
+    val o = obj("GET", "/admin/storage")
+    val t = o.obj("tracks")
+    return Storage(t?.int("ready") ?: 0, t?.int("failed") ?: 0, o.int("covers") ?: 0, (o["bytes"] as? JsonPrimitive)?.content?.toDoubleOrNull()?.toLong() ?: 0L)
+}
+
+/** What importing a playlist backup did, or would do with [dryRun]. */
+data class BackupImport(val playlists: Int, val tracks: Int, val fetch: Int, val replaces: Int, val missing: Int,
+                        val audioOnPlay: Boolean)
+
+suspend fun Api.importPlaylists(backup: kotlinx.serialization.json.JsonObject, dryRun: Boolean): BackupImport {
+    val body = kotlinx.serialization.json.JsonObject(backup + ("dry_run" to JsonPrimitive(dryRun)))
+    val o = obj("POST", "/playlists/import", json = body)
+    return BackupImport((o["playlists"] as? JsonArray)?.size ?: 0, o.int("tracks") ?: 0, o.int("fetch") ?: 0,
+        o.int("replaces") ?: 0, o.int("missing") ?: 0, o.str("audio") == "on play")
+}
+
+/** One shelf (the box when [folderId] is null, or a folder) in your own order, written whole. */
+suspend fun Api.orderPlaylists(ids: List<Int>, folderId: Int?) {
+    raw("POST", "/playlists/order", json = buildJsonObject {
+        if (folderId == null) put("folder_id", JsonNull) else put("folder_id", folderId)
+        put("ids", ids(ids))
+    })
+}
+
+/** The song's loudness a slice at a time, 0 to 255, for the seek bar's shape. Null when not known yet. */
+suspend fun Api.peaks(trackId: Int, slices: Int = 120): List<Int>? = try {
+    obj("GET", "/tracks/$trackId/peaks", mapOf("slices" to "$slices")).arr("peaks")
+        ?.mapNotNull { (it as? JsonPrimitive)?.content?.toDoubleOrNull()?.toInt() }
+} catch (e: ApiError) { if (e.status == 404) null else throw e }
+
+/** The house's state: here, the version of the records it draws. */
+suspend fun Api.readSleeveVersion() {
+    obj("GET", "/status").int("sleeve_version")?.let { sleeveVersion = it }
+}
+
+/** How many of these songs each of your playlists already has, by playlist: one request for the whole picker. */
+suspend fun Api.playlistsHolding(trackIds: List<Int>): Map<Int, Int> {
+    val o = obj("POST", "/playlists/holding", json = buildJsonObject { put("track_ids", ids(trackIds)) })
+    val held = o.obj("holding") ?: return emptyMap()
+    return held.entries.mapNotNull { (k, v) -> k.toIntOrNull()?.let { it to ((v as? JsonPrimitive)?.content?.toIntOrNull() ?: 0) } }.toMap()
+}

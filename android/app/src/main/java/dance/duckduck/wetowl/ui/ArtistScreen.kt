@@ -1,5 +1,7 @@
 package dance.duckduck.wetowl.ui
 
+import dance.duckduck.wetowl.core.fetchAudio
+
 import dance.duckduck.wetowl.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -109,6 +111,17 @@ fun ArtistScreen(name: String, act: String?, bottom: PaddingValues) {
                     }
                 }, label = { Text("${a.name} station") },
                     leadingIcon = { Icon(Icons.Rounded.Radio, null, Modifier.size(AssistChipDefaults.IconSize)) })
+                // Songs of theirs the house knows of but has no audio for (a mirrored list's,
+                // or one that failed): one tap asks for all of them.
+                val silent = a.tracks.count { !it.isReady }
+                if (silent > 0) {
+                    var asked by remember(a.name) { mutableStateOf(false) }
+                    AssistChip(enabled = !asked, onClick = {
+                        asked = true
+                        store.launch { store.playback.notes.tryEmit(store.api.fetchAudio(artist = a.name).said) }
+                    }, label = { Text(if (asked) "Fetching…" else "Get the audio for $silent") },
+                        leadingIcon = { Icon(Icons.Rounded.CloudDownload, null, Modifier.size(AssistChipDefaults.IconSize)) })
+                }
             }
         }
         about?.takeIf { it.isNotBlank() }?.let { text ->

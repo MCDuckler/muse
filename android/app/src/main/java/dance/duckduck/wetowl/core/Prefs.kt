@@ -36,6 +36,28 @@ class Prefs(context: Context) {
 
     /** Generic keyed flags for small settings (haptics, auto-download…). */
     fun flag(key: String, default: Boolean) = p.getBoolean(key, default)
+
+    private val live = mutableMapOf<String, MutableStateFlow<Boolean>>()
+
+    /** A switch that screens follow as it changes. */
+    fun liveFlag(key: String, default: Boolean): StateFlow<Boolean> =
+        live.getOrPut(key) { MutableStateFlow(p.getBoolean(key, default)) }
+
+    private val liveText = mutableMapOf<String, MutableStateFlow<String>>()
+
+    /** A choice that screens follow as it changes. */
+    fun liveChoice(key: String, default: String): StateFlow<String> =
+        liveText.getOrPut(key) { MutableStateFlow(p.getString(key, null) ?: default) }
+
+    fun setLiveChoice(key: String, value: String) {
+        setString(key, value)
+        liveText[key]?.value = value
+    }
+
+    fun setLiveFlag(key: String, on: Boolean) {
+        setFlag(key, on)
+        live[key]?.value = on
+    }
     fun setFlag(key: String, on: Boolean) = p.edit().putBoolean(key, on).apply()
     fun string(key: String): String? = p.getString(key, null)
     fun setString(key: String, v: String?) = p.edit().putString(key, v).apply()

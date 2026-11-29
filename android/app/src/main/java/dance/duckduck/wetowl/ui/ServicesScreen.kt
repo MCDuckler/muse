@@ -1,5 +1,8 @@
 package dance.duckduck.wetowl.ui
 
+import dance.duckduck.wetowl.core.importPlaylists
+import androidx.compose.runtime.collectAsState
+
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -77,6 +80,25 @@ fun ServicesScreen(bottom: PaddingValues) {
     var linking by remember { mutableStateOf<Service?>(null) }
     var code by remember { mutableStateOf<DeviceCode?>(null) }
     var lbToken by remember { mutableStateOf<String?>(null) }
+    // A playlist backup from another player: read, rehearsed with the house, then asked about.
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var backup by remember { mutableStateOf<Pair<kotlinx.serialization.json.JsonObject, dance.duckduck.wetowl.core.BackupImport>?>(null) }
+    var importing by remember { mutableStateOf(false) }
+    val pickBackup = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) store.launch {
+            importing = true
+            try {
+                val text = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() }
+                } ?: ""
+                val json = runCatching { kotlinx.serialization.json.Json.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject }
+                    .getOrNull()
+                if (json == null) store.playback.notes.tryEmit("That file is not a playlist backup.")
+                else backup = json to store.api.importPlaylists(json, dryRun = true)
+            } finally { importing = false }
+        }
+    }
     LaunchedEffect(tick) {
         runCatching { spotify = store.api.spotify() }
         runCatching { list = store.api.services() }
@@ -119,6 +141,13 @@ fun ServicesScreen(bottom: PaddingValues) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
+            item {
+                ServiceCard("Playlist backup", "Playlists from another player's backup file (bcplayer)", linked = false) {
+                    FilledTonalButton(enabled = !importing, onClick = { pickBackup.launch(arrayOf("application/json", "*/*")) }) {
+                        Text(if (importing) "Reading…" else "Import a backup")
+                    }
+                }
+            }
             lb?.let { l ->
                 item {
                     ServiceCard("ListenBrainz", if (l.connected) "Sending plays as ${l.name} · ${l.sent} sent" +
@@ -128,6 +157,25 @@ fun ServicesScreen(bottom: PaddingValues) {
                         else Button(onClick = { lbToken = "" }) { Text("Connect") }
                     }
                 }
+            }
+        }
+    }
+    backup?.let { (json, would) ->
+        val user = store.user.collectAsState().value ?: "this account"
+        Confirm("Import ${would.playlists} ${if (would.playlists == 1) "playlist" else "playlists"}?",
+            listOfNotNull(
+                "${would.tracks} songs, into $user's library.",
+                would.fetch.takeIf { it > 0 }?.let { "$it of them are not here yet and would be fetched." },
+                would.replaces.takeIf { it > 0 }?.let { "$it existing ${if (it == 1) "playlist" else "playlists"} of the same name would be written over." },
+                would.missing.takeIf { it > 0 }?.let { "$it songs are named in the file but not described in it." },
+            ).joinToString("\n\n"), "Import") { yes ->
+            backup = null
+            if (yes) store.launch {
+                val done = store.api.importPlaylists(json, dryRun = false)
+                store.refreshPlaylists()
+                store.playback.notes.tryEmit(listOfNotNull("${done.playlists} playlists", "${done.tracks} songs",
+                    done.missing.takeIf { it > 0 }?.let { "$it not in the file" },
+                    if (done.audioOnPlay) "audio fetched when played" else null).joinToString(" · "))
             }
         }
     }

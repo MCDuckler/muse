@@ -1,5 +1,6 @@
 package dance.duckduck.wetowl.ui.theme
 
+import androidx.compose.foundation.border
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -35,8 +36,18 @@ private fun shapeOf(corner: Dp, circle: Boolean): Shape = if (circle) CircleShap
 @Composable
 fun Modifier.tonal(corner: Dp = 20.dp, circle: Boolean = false, color: Color? = null): Modifier {
     val c = color ?: MaterialTheme.colorScheme.surfaceContainerHigh
-    return this.clip(shapeOf(corner, circle)).background(c)
+    // Raised, so lit along its top edge like glass: every card, tile and bar alike.
+    return this.clip(shapeOf(corner, circle)).background(c).border(1.5.dp, EDGE, shapeOf(corner, circle))
 }
+
+/**
+ * The lit edge of a raised glass box: a fine line, bright along the top where the light
+ * catches it and fading down the sides. The player's panel, the tab bar, the mini player.
+ */
+fun Modifier.glassEdge(corner: Dp): Modifier = this.border(1.5.dp, EDGE, RoundedCornerShape(corner))
+
+private val EDGE = androidx.compose.ui.graphics.Brush.verticalGradient(
+    listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.04f)))
 
 /** A sunken track or field: a step down from the ground. */
 @Composable

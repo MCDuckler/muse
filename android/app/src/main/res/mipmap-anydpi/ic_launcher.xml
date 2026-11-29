@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The disco ball, the Flutter app's own icon: the photo over its red, in layers so the
+     launcher can shape it, and a one-ink version for themed icons. -->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <background android:drawable="@color/ground"/>
-    <foreground android:drawable="@drawable/ic_launcher_fg"/>
-    <monochrome android:drawable="@drawable/ic_launcher_mono"/>
+    <background android:drawable="@color/ic_launcher_background"/>
+    <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome"/>
 </adaptive-icon>

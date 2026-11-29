@@ -37,10 +37,12 @@ data class RunningJam(val id: Int, val code: String, val host: String, val queue
                       val playing: String?, val by: String?, val joined: Boolean)
 
 data class Person(val id: Int, val name: String, val avatar: String?, val songs: Int, val playlists: Int,
-                  val online: Boolean, val playing: Track?, val playingNow: Boolean, val queue: String?, val jamCode: String?)
+                  val online: Boolean, val playing: Track?, val playingNow: Boolean, val queue: String?, val jamCode: String?,
+                  val lastSeen: String? = null, val lastListened: String? = null, val playingAt: String? = null,
+                  val jamPeople: Int = 0, val isYou: Boolean = false)
 
 data class PersonPage(val id: Int, val name: String, val avatar: String?, val songs: Int, val playlists: Int, val played: Int,
-                      val jamCode: String?, val recent: List<Track>)
+                      val jamCode: String?, val recent: List<Track>, val since: String? = null, val jamPeople: Int = 0)
 
 suspend fun Api.currentJam(): Jam? = obj("GET", "/jams/current").obj("jam")?.let(Jam::from)
 suspend fun Api.startJam(queueId: Int): Jam = Jam.from(obj("POST", "/jams", json = buildJsonObject { put("queue_id", queueId) }))
@@ -68,16 +70,47 @@ suspend fun Api.jamControl(id: Int, action: String, positionMs: Long? = null, tr
     })
 }
 
-suspend fun Api.people(): List<Person> = obj("GET", "/social/people").arr("people").objects {
-    val p = it.obj("playing")
-    Person(it.int("id")!!, it.str("name") ?: "Someone", it.str("avatar_url"), it.int("songs") ?: 0, it.int("playlists") ?: 0,
-        it.str("last_seen") != null, p?.obj("track")?.let(Track::from), p?.bool("now") ?: false, p?.str("queue"),
-        it.obj("jam")?.str("code"))
+suspend fun Api.people(): List<Person> {
+    val o = obj("GET", "/social/people")
+    val you = o.int("you")
+    return o.arr("people").objects {
+        val p = it.obj("playing")
+        val seen = it.str("last_seen")
+        Person(it.int("id")!!, it.str("name") ?: "Someone", it.str("avatar_url"), it.int("songs") ?: 0, it.int("playlists") ?: 0,
+            online = seen?.let { s -> ago(s)?.let { ms -> ms < 5 * 60_000 } } ?: false,
+            playing = p?.obj("track")?.let(Track::from), playingNow = p?.bool("now") ?: false, queue = p?.str("queue"),
+            jamCode = it.obj("jam")?.str("code"), lastSeen = seen, lastListened = it.str("last_listened"),
+            playingAt = p?.str("at"), jamPeople = it.obj("jam")?.int("people") ?: 0, isYou = it.int("id") == you)
+    }
+}
+
+/** How long ago an ISO time the house gave was, in milliseconds; null when it cannot be read. */
+fun ago(iso: String): Long? {
+    val s = iso.replace(' ', 'T')
+    val at = runCatching { java.time.OffsetDateTime.parse(s).toInstant() }.getOrNull()
+        ?: runCatching { java.time.LocalDateTime.parse(s).toInstant(java.time.ZoneOffset.UTC) }.getOrNull()
+        ?: return null
+    return System.currentTimeMillis() - at.toEpochMilli()
+}
+
+/** How long ago, in words: "just now", "12 min ago", "3 h ago", "yesterday", "5 days ago". */
+fun agoWords(iso: String?): String? {
+    val ms = iso?.let(::ago) ?: return null
+    val min = ms / 60_000
+    return when {
+        min < 2 -> "just now"
+        min < 60 -> "$min min ago"
+        min < 24 * 60 -> "${min / 60} h ago"
+        min < 48 * 60 -> "yesterday"
+        min < 30L * 24 * 60 -> "${min / (24 * 60)} days ago"
+        else -> "${min / (30L * 24 * 60)} months ago"
+    }
 }
 suspend fun Api.person(id: Int): PersonPage {
     val o = obj("GET", "/social/people/$id")
     return PersonPage(o.int("id") ?: id, o.str("name") ?: "", o.str("avatar_url"), o.int("songs") ?: 0, o.int("playlists") ?: 0,
-        o.int("played") ?: 0, o.obj("jam")?.str("code"), o.arr("recent").objects(Track::from))
+        o.int("played") ?: 0, o.obj("jam")?.str("code"), o.arr("recent").objects(Track::from),
+        since = o.str("since"), jamPeople = o.obj("jam")?.int("people") ?: 0)
 }
 suspend fun Api.theirPlaylists(id: Int): List<Playlist> = element("/social/people/$id/playlists").listOf().objects(Playlist::from)
 suspend fun Api.theirLibrary(id: Int, offset: Int): Page<Track> {

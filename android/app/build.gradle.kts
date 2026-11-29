@@ -1,4 +1,7 @@
 import java.util.Properties
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
 
 plugins {
     id("com.android.application")
@@ -16,14 +19,17 @@ val keyProps = Properties().apply {
 
 android {
     namespace = "dance.duckduck.wetowl"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 0 } }
 
     defaultConfig {
         applicationId = "dance.duckduck.wetowl"
         minSdk = 28
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.6.1"
+        // The moment it was built, as the version: in order by construction, which is all an
+        // update check needs — is the one on the house newer than the one in my hand.
+        val built = ZonedDateTime.now(ZoneOffset.UTC)
+        versionCode = built.format(DateTimeFormatter.ofPattern("yyMMddHH")).toInt()
+        versionName = "0.7 · " + built.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
         buildConfigField("String", "BUILD_STAMP", "\"${System.getenv("WO_BUILD_STAMP") ?: "dev"}\"")
     }
 

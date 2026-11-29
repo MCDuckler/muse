@@ -1,5 +1,14 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -65,7 +74,16 @@ fun LyricsPane(t: Track, positionMs: Long, modifier: Modifier = Modifier) {
         } catch (e: Exception) { state = "none" }
     }
     val scheme = MaterialTheme.colorScheme
-    Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    // The window fades out at its top and bottom edges, so the words come and go rather
+    // than being cut off by the edge.
+    BoxWithConstraints(modifier.fillMaxSize()
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            drawRect(Brush.verticalGradient(0f to Color.Transparent, 0.16f to Color.Black, 0.84f to Color.Black,
+                1f to Color.Transparent), blendMode = BlendMode.DstIn)
+        }, contentAlignment = Alignment.Center) {
+        val half = maxHeight / 2
         when {
             state == "loading" -> Loading()
             state == "none" -> Text("No words found for this one.", color = scheme.onSurfaceVariant)
@@ -73,13 +91,26 @@ fun LyricsPane(t: Track, positionMs: Long, modifier: Modifier = Modifier) {
                 val l = lines!!
                 val at = l.indexOfLast { it.atMs <= positionMs + 300 }.coerceAtLeast(0)
                 val list = rememberLazyListState()
-                LaunchedEffect(at) { list.animateScrollToItem((at - 3).coerceAtLeast(0)) }
-                LazyColumn(state = list, contentPadding = PaddingValues(vertical = 120.dp), modifier = Modifier.fillMaxSize()) {
+                // The line being sung, brought to the middle of the window by its own measure,
+                // however many lines it wraps to; the first time at once, after that gently.
+                var placed by remember(t.id) { mutableStateOf(false) }
+                LaunchedEffect(at) {
+                    if (list.layoutInfo.visibleItemsInfo.none { it.index == at }) list.scrollToItem(at)
+                    val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == at } ?: return@LaunchedEffect
+                    val middle = (list.layoutInfo.viewportStartOffset + list.layoutInfo.viewportEndOffset) / 2
+                    val by = (info.offset + info.size / 2 - middle).toFloat()
+                    if (!placed) { list.scrollBy(by); placed = true }
+                    else list.animateScrollBy(by, androidx.compose.animation.core.tween(480,
+                        easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                }
+                // Half a window of room above the first line and below the last, so both can be
+                // brought to the middle too.
+                LazyColumn(state = list, contentPadding = PaddingValues(vertical = half), modifier = Modifier.fillMaxSize()) {
                     itemsIndexed(l) { i, line ->
                         val colour by animateColorAsState(when {
-                            i == at -> scheme.onSurface
-                            i < at -> scheme.onSurfaceVariant.copy(alpha = 0.55f)
-                            else -> scheme.onSurfaceVariant
+                            i == at -> scheme.primary
+                            i < at -> scheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            else -> scheme.onSurfaceVariant.copy(alpha = 0.8f)
                         }, label = "line")
                         Text(line.text.ifBlank { "♪" }, color = colour,
                             style = MaterialTheme.typography.headlineSmall.copy(

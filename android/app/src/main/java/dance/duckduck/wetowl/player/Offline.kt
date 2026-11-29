@@ -51,7 +51,8 @@ class Offline(private val context: Context, private val api: Api, private val sc
     private val metaFile = File(dir, "kept.json")
     private val db = StandaloneDatabaseProvider(context)
     val cache = SimpleCache(File(dir, "audio"), NoOpCacheEvictor(), db)
-    private val upstream = OkHttpDataSource.Factory(api.http)
+    // The house over the network, and a file for a song this phone fetched itself.
+    private val upstream = androidx.media3.datasource.DefaultDataSource.Factory(context, OkHttpDataSource.Factory(api.http))
 
     /** What the player reads through: the phone first, the house for anything not kept. */
     val dataSource: DataSource.Factory = CacheDataSource.Factory()

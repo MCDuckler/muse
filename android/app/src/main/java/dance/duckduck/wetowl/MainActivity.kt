@@ -1,5 +1,13 @@
 package dance.duckduck.wetowl
 
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.map
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import dance.duckduck.wetowl.ui.theme.glassEdge
 import dance.duckduck.wetowl.ui.theme.*
 import android.Manifest
 import android.content.ComponentName
@@ -38,6 +46,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Group
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Explore
@@ -57,6 +67,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -141,8 +152,12 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
     HOME("home", "Home", Icons.Rounded.Home),
     DISCOVER("discover", "Discover", Icons.Rounded.Explore),
+    // What plays next, one thumb away from anywhere — the player included.
+    QUEUE("queue", "Queue", Icons.AutoMirrored.Rounded.QueueMusic),
     SEARCH("search", "Search", Icons.Rounded.Search),
     LIBRARY("library", "Library", Icons.Rounded.LibraryMusic),
+    // Everybody else on the house, and what they are playing right now.
+    PEOPLE("people", "People", Icons.Rounded.Group),
 }
 
 @Composable
@@ -160,22 +175,51 @@ internal fun Shell() {
     val nav = rememberNavController()
     val context = androidx.compose.ui.platform.LocalContext.current
     var playerOpen by rememberSaveable { mutableStateOf(false) }
+    // The tab in use: what a page opened from it belongs to, and what a second tap resets.
+    var currentTab by rememberSaveable { mutableStateOf(Tab.HOME) }
     val now by store.playback.now.collectAsState()
     val snacks = remember { SnackbarHostState() }
-    LaunchedEffect(Unit) { store.playback.notes.collect { snacks.showSnackbar(it) } }
-    LaunchedEffect(Unit) { store.reactions.collect { (who, emoji) -> snacks.showSnackbar("$emoji  $who likes what you are playing") } }
+    LaunchedEffect(Unit) {
+        if (java.io.File(context.filesDir, CRASH_FILE).let { it.exists() && it.lastModified() > System.currentTimeMillis() - 10 * 60_000 }) {
+            kotlinx.coroutines.delay(1200)
+            store.playback.notes.tryEmit("WetOwl closed on its own last time — Settings › Playback log has what happened")
+        }
+    }
+    // A word about what just happened: up under the status bar, out of the way of the
+    // player and the lists, gone in under two seconds, and a newer one replaces it at once.
+    LaunchedEffect(Unit) {
+        kotlinx.coroutines.flow.merge(
+            store.playback.notes,
+            store.reactions.map { (who, emoji) -> "$emoji  $who likes what you are playing" },
+        ).collectLatest { msg ->
+            kotlinx.coroutines.withTimeoutOrNull(1800) {
+                snacks.showSnackbar(msg, duration = androidx.compose.material3.SnackbarDuration.Indefinite)
+            }
+        }
+    }
 
     val go = remember(nav) {
         object : Go {
-            override fun artist(name: String, act: String?) =
+            // Every way of going somewhere gets out of the player on the way: a song's menu opened
+            // from the player went to the artist behind it, where nobody could see it.
+            override fun artist(name: String, act: String?) {
+                playerOpen = false
                 nav.navigate("artist?name=${Uri.encode(name)}" + (act?.let { "&act=${Uri.encode(it)}" } ?: ""))
-            override fun album(name: String?, artist: String?, remoteId: String?) =
+            }
+            override fun album(name: String?, artist: String?, remoteId: String?) {
+                playerOpen = false
                 nav.navigate("album?name=${Uri.encode(name ?: "")}&artist=${Uri.encode(artist ?: "")}&rid=${Uri.encode(remoteId ?: "")}")
-            override fun playlist(id: Int) = nav.navigate("playlist/$id")
-            override fun queue() { playerOpen = false; nav.navigate("queue") { launchSingleTop = true } }
+            }
+            override fun playlist(id: Int) { playerOpen = false; nav.navigate("playlist/$id") }
+            override fun queue() {
+                playerOpen = false
+                currentTab = Tab.QUEUE
+                nav.navigate("queue") { popUpTo("home") { saveState = true }; launchSingleTop = true; restoreState = true }
+            }
             override fun settings() = nav.navigate("settings") { launchSingleTop = true }
             override fun back() { nav.popBackStack() }
-            override fun open(route: String) = nav.navigate(route) { launchSingleTop = true }
+            // Going somewhere from inside the player gets out of the player on the way.
+            override fun open(route: String) { playerOpen = false; nav.navigate(route) { launchSingleTop = true } }
             override fun web(url: String) {
                 context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             }
@@ -193,13 +237,23 @@ internal fun Shell() {
 
     CompositionLocalProvider(LocalGo provides go) {
         Box(Modifier.fillMaxSize()) {
-            NavHost(nav, startDestination = "home", modifier = Modifier.fillMaxSize()) {
+            // Quick and quiet: a page comes in with a short fade and a nudge from the side it
+            // is going to, and goes with a shorter fade. Long cross-fades read as lag.
+            NavHost(nav, startDestination = "home", modifier = Modifier.fillMaxSize(),
+                // The old page is gone before the new one shows, so the two are never drawn
+                // over each other; both quick enough that it reads as a cut, softened.
+                enterTransition = { fadeIn(tween(130, delayMillis = 70, easing = LinearOutSlowInEasing)) },
+                exitTransition = { fadeOut(tween(70)) },
+                popEnterTransition = { fadeIn(tween(130, delayMillis = 70, easing = LinearOutSlowInEasing)) },
+                popExitTransition = { fadeOut(tween(70)) },
+            ) {
                 composable("home") { HomeScreen(bottom) }
                 composable("search?q={q}", listOf(navArgument("q") { type = NavType.StringType; defaultValue = "" })) {
                     SearchScreen(bottom, it.arguments?.getString("q") ?: "")
                 }
                 composable("library") { LibraryScreen(bottom) }
                 composable("settings") { SettingsScreen(bottom) }
+                composable("settings/player") { PlayerSettingsScreen(bottom) }
                 composable("queue") { QueueScreen(overlay) }
                 composable("playlist/{id}", listOf(navArgument("id") { type = NavType.IntType })) {
                     PlaylistScreen(it.arguments?.getInt("id") ?: 0, bottom)
@@ -268,16 +322,38 @@ internal fun Shell() {
                 }
             }
 
+            AnimatedVisibility(
+                playerOpen && hasPlayer,
+                enter = slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(140)),
+                exit = slideOutVertically(tween(210, easing = FastOutLinearInEasing)) { it } + fadeOut(tween(160)),
+            ) {
+                BackHandler { playerOpen = false }
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                    NowPlayingScreen(onClose = { playerOpen = false }, onQueue = { go.queue() }, bottom = navInset + 72.dp)
+                }
+            }
+
             // The bottom: a fade so lists slide under softly, the mini player, the tabs.
             Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                Box(Modifier.fillMaxWidth().height(28.dp).background(Brush.verticalGradient(
+                if (!playerOpen) Box(Modifier.fillMaxWidth().height(28.dp).background(Brush.verticalGradient(
                     listOf(Color.Transparent, MaterialTheme.colorScheme.background))))
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).navigationBarsPadding()) {
                     val picking = store.selection.collectAsState().value.isNotEmpty()
                     if (picking) SelectionBar()
-                    else if (hasPlayer) MiniPlayer(onOpen = { playerOpen = true }, modifier = Modifier.padding(bottom = 10.dp))
-                    TabBar(route) { tab ->
-                        nav.navigate(tab.route) {
+                    else if (hasPlayer && !playerOpen) MiniPlayer(onOpen = { playerOpen = true }, modifier = Modifier.padding(bottom = 10.dp))
+                    TabBar(route, currentTab) { tab ->
+                        val again = !playerOpen && currentTab == tab
+                        playerOpen = false
+                        currentTab = tab
+                        if (again) {
+                            // The tab showing, tapped again: back to its start, as it first was —
+                            // the top of it, no search typed, the first of its sections.
+                            nav.navigate(tab.route) {
+                                popUpTo("home") { inclusive = tab == Tab.HOME; saveState = false }
+                                launchSingleTop = false
+                                restoreState = false
+                            }
+                        } else nav.navigate(tab.route) {
                             popUpTo("home") { saveState = true }
                             launchSingleTop = true
                             restoreState = true
@@ -297,47 +373,43 @@ internal fun Shell() {
                 }
             }
 
-            SnackbarHost(snacks, Modifier.align(Alignment.BottomCenter).padding(bottom = overlay + 8.dp))
-
-            AnimatedVisibility(
-                playerOpen && hasPlayer,
-                enter = slideInVertically(tween(320)) { it } + fadeIn(),
-                exit = slideOutVertically(tween(260)) { it } + fadeOut(),
-            ) {
-                BackHandler { playerOpen = false }
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                    NowPlayingScreen(onClose = { playerOpen = false }, onQueue = { go.queue() })
-                }
+            SnackbarHost(snacks, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 6.dp)) { data ->
+                Text(data.visuals.message, style = MaterialTheme.typography.labelLarge, maxLines = 2,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier.padding(horizontal = 32.dp).clip(RoundedCornerShape(50))
+                        .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.94f))
+                        .padding(horizontal = 16.dp, vertical = 8.dp))
             }
+
         }
     }
 }
 
-/** Three tabs, the chosen one a lit well pressed into a raised bar. */
+/** The tabs, each a word under its icon; the chosen one a lit well pressed into a raised bar. */
 @Composable
-private fun TabBar(route: String, onTab: (Tab) -> Unit) {
+private fun TabBar(route: String, current: Tab, onTab: (Tab) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).height(64.dp)
-            .tonal(corner = 24.dp).padding(7.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp).height(64.dp)
+            .tonal(corner = 24.dp).padding(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         for (tab in Tab.entries) {
-            val on = route.startsWith(tab.route)
-            Box(
-                Modifier.weight(if (on) 1.7f else 1f).fillMaxWidth().height(50.dp)
+            val on = tab == current
+            val tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            Column(
+                Modifier.weight(1f).fillMaxWidth().height(54.dp)
                     .then(if (on) Modifier.picked(corner = 18.dp) else Modifier)
                     .clip(RoundedCornerShape(18.dp))
                     .clickable { onTab(tab) },
-                contentAlignment = Alignment.Center,
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(tab.icon, tab.label, tint = if (on) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
-                    if (on) {
-                        Spacer(Modifier.size(6.dp))
-                        Text(tab.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
+                Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp))
+                // Said once, by the icon: the word under it is for the eye.
+                Text(tab.label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1,
+                    modifier = Modifier.padding(top = 2.dp).clearAndSetSemantics {})
             }
         }
     }

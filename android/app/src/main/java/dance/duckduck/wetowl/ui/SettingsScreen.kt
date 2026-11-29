@@ -1,5 +1,10 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.SensorDoor
+
+import dance.duckduck.wetowl.core.storage
+
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Group
 import androidx.compose.material.icons.rounded.Devices
@@ -72,16 +77,21 @@ fun SettingsScreen(bottom: PaddingValues) {
     val context = androidx.compose.ui.platform.LocalContext.current
     var me by remember { mutableStateOf<dance.duckduck.wetowl.core.Me?>(null) }
     var admin by remember { mutableStateOf(false) }
-    var update by remember { mutableStateOf<dance.duckduck.wetowl.core.Update?>(null) }
-    var checked by remember { mutableStateOf(false) }
+    var storage by remember { mutableStateOf<dance.duckduck.wetowl.core.Storage?>(null) }
+    val update by store.updater.available.collectAsState()
+    val checked by store.updater.checked.collectAsState()
+    val fetched by store.updater.ready.collectAsState()
+    val fetching by store.updater.progress.collectAsState()
     var passwording by remember { mutableStateOf(false) }
     var devicesOpen by remember { mutableStateOf(false) }
+    var doorOpen by remember { mutableStateOf(false) }
     val here by store.offline.onPhone.collectAsState()
     val bytes by store.offline.bytes.collectAsState()
     LaunchedEffect(Unit) {
         runCatching { me = store.api.meFull() }
         runCatching { admin = store.api.accounts().first }
-        update = store.api.checkUpdate(BuildConfig.VERSION_CODE); checked = true
+        if (admin) runCatching { storage = store.api.storage() }
+        store.updater.check()
     }
     val pickAvatar = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -93,6 +103,7 @@ fun SettingsScreen(bottom: PaddingValues) {
         }
     }
     if (devicesOpen) DevicesSheet { devicesOpen = false }
+    if (doorOpen) store.door?.let { DoorDialog(it) { doorOpen = false } }
     if (passwording) PasswordDialog("Change password") { pw ->
         passwording = false
         if (pw != null) store.launch { store.api.changePassword(pw); store.playback.notes.tryEmit("Password changed") }
@@ -103,35 +114,6 @@ fun SettingsScreen(bottom: PaddingValues) {
         Row(Modifier.padding(start = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = go::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, "Back") }
             Text("Settings", style = MaterialTheme.typography.titleLarge)
-        }
-        SectionLabel("Accent")
-        TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
-            Column(Modifier.padding(18.dp)) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    for (a in choices) {
-                        val on = a == accent
-                        Column(horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clip(MaterialTheme.shapes.medium).clickable { store.prefs.setAccent(a) }.padding(4.dp)) {
-                            Box(Modifier.size(54.dp).then(if (on) Modifier.picked(circle = true)
-                                else Modifier.tonal(circle = true)), contentAlignment = Alignment.Center) {
-                                if (a == Accent.WALLPAPER) {
-                                    Icon(Icons.Rounded.Wallpaper, null, tint = if (on) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant)
-                                } else Box(Modifier.size(28.dp).clip(CircleShape).background(accentColor(a)),
-                                    contentAlignment = Alignment.Center) {
-                                    if (on) Icon(Icons.Rounded.Check, null, tint = Color(0xFF111215), modifier = Modifier.size(18.dp))
-                                }
-                            }
-                            Text(a.label, style = MaterialTheme.typography.labelSmall,
-                                color = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 6.dp))
-                        }
-                    }
-                }
-                Text("Wallpaper takes the colour from your phone (Material You). Dark, always.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 14.dp))
-            }
         }
         SectionLabel("Account")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
@@ -167,26 +149,70 @@ fun SettingsScreen(bottom: PaddingValues) {
         SectionLabel("Your house")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
             Column(Modifier.padding(vertical = 6.dp)) {
-                PlaceRow(Icons.Rounded.Link, "Services", "Spotify, YouTube Music, SoundCloud, Bandcamp, ListenBrainz") { go.open("services") }
+                PlaceRow(Icons.Rounded.Link, "Services", "Spotify, YouTube, SoundCloud and more") { go.open("services") }
                 PlaceRow(Icons.Rounded.Group, "People", "Who else listens here, and their jams") { go.open("people") }
                 PlaceRow(Icons.Rounded.Devices, "Devices", "Where the music plays") { devicesOpen = true }
                 PlaceRow(Icons.Rounded.CloudDownload, "Downloads", "What the house is fetching") { go.open("downloads") }
                 PlaceRow(Icons.Rounded.OfflinePin, "On this phone", "${here.size} songs kept · ${humanBytes(bytes)}") { go.open("offline") }
                 PlaceRow(Icons.Rounded.Interests, "Genres and follows", "What comes into Discover") { go.open("follows") }
-                if (admin) PlaceRow(Icons.Rounded.AdminPanelSettings, "Accounts and invites", "Run the house") { go.open("accounts") }
+                if (admin) PlaceRow(Icons.Rounded.AdminPanelSettings, "Accounts and invites",
+                    storage?.let { st -> listOfNotNull("%,d songs".format(st.ready),
+                        st.failed.takeIf { it > 0 }?.let { "$it failed" }, humanBytes(st.bytes)).joinToString(" · ") }
+                        ?: "Run the house") { go.open("accounts") }
             }
         }
         SectionLabel("This app")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
             Column(Modifier.padding(vertical = 6.dp)) {
                 val u = update
-                if (u != null) PlaceRow(Icons.Rounded.SystemUpdate, "Update to ${u.versionName}",
-                    u.notes ?: "Downloads the new version; open it to install") { go.web(u.url) }
-                else PlaceRow(Icons.Rounded.SystemUpdate, "Up to date", if (checked) "No newer build" else "Looking…") {
-                    checked = false; store.launch { update = store.api.checkUpdate(BuildConfig.VERSION_CODE); checked = true }
+                when {
+                    u != null && fetched != null -> PlaceRow(Icons.Rounded.SystemUpdate, "Install ${u.versionName}",
+                        u.notes ?: "Fetched and ready: one tap here, one on Android's own dialog") { store.updater.install(context) }
+                    u != null -> PlaceRow(Icons.Rounded.SystemUpdate, "Fetching ${u.versionName}",
+                        fetching?.let { "${(it * 100).toInt()}% here" } ?: "Starting…") { store.updater.check() }
+                    else -> PlaceRow(Icons.Rounded.SystemUpdate, "Up to date",
+                        if (checked) "${BuildConfig.VERSION_NAME} is the newest" else "Looking…") { store.updater.check() }
                 }
+                store.door?.let { door ->
+                    val doorState by door.state.collectAsState()
+                    val doorOn by door.on.collectAsState()
+                    PlaceRow(Icons.Rounded.SensorDoor, "Fetch songs through this phone",
+                        remember(doorState, doorOn) { door.line(doorState) }) { doorOpen = true }
+                }
+                PlaceRow(Icons.Rounded.MusicNote, "Now playing", "The seek bar, the record, the covers") { go.open("settings/player") }
                 PlaceRow(Icons.Rounded.Equalizer, "Equalizer", "Bands, curves and bass, for this player") { go.open("equalizer") }
                 PlaceRow(Icons.Rounded.Receipt, "Playback log", "What the player did, to send when it misbehaves") { go.open("playback-log") }
+            }
+        }
+        SectionLabel("Queue rows")
+        TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
+            ChoiceList("queue_rows", "roomy", listOf(
+                "roomy" to ("Roomy" to "A big cover, room around each song"),
+                "compact" to ("Compact" to "More songs on the screen"),
+                "dense" to ("Dense" to "As many as fit, the covers small"),
+            ))
+        }
+        SectionLabel("Colour")
+        TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
+            Column(Modifier.padding(16.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    for (a in choices) {
+                        val on = a == accent
+                        Box(Modifier.size(40.dp).clip(CircleShape).clickable { store.prefs.setAccent(a) }
+                            .then(if (on) Modifier.picked(circle = true) else Modifier),
+                            contentAlignment = Alignment.Center) {
+                            if (a == Accent.WALLPAPER) Icon(Icons.Rounded.Wallpaper, a.label, Modifier.size(22.dp),
+                                tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            else Box(Modifier.size(26.dp).clip(CircleShape).background(accentColor(a)),
+                                contentAlignment = Alignment.Center) {
+                                if (on) Icon(Icons.Rounded.Check, a.label, tint = Color(0xFF111215), modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+                Text(if (accent == Accent.WALLPAPER) "Wallpaper — the colour of your phone (Material You)" else accent.label,
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp))
             }
         }
         Text("WetOwl for Android ${BuildConfig.VERSION_NAME} · ${BuildConfig.BUILD_STAMP}",
@@ -228,4 +254,67 @@ fun PasswordDialog(title: String, onDone: (String?) -> Unit) {
         confirmButton = { TextButton(enabled = a.length >= 8 && a == b, onClick = { onDone(a) }) { Text("Change") } },
         dismissButton = { TextButton(onClick = { onDone(null) }) { Text("Cancel") } },
     )
+}
+
+/** The door's switches, and what it is for. */
+@Composable
+private fun DoorDialog(door: dance.duckduck.wetowl.door.Door, onDone: () -> Unit) {
+    val on by door.on.collectAsState()
+    val data by door.mobileData.collectAsState()
+    val state by door.state.collectAsState()
+    val network by door.network.collectAsState()
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDone,
+        title = { Text("Fetch songs through this phone") },
+        text = {
+            Column {
+                Text("YouTube only gives songs to a home or a phone connection, never to the server. With this on, " +
+                    "a song you play that the house doesn't have yet is asked for through this phone, so it arrives " +
+                    "with no computer switched on. Usually the phone then fetches it itself (about 4 MB), plays it " +
+                    "straight away and hands the house its copy.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("On", style = MaterialTheme.typography.titleSmall)
+                        Text(door.line(state), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    androidx.compose.material3.Switch(on, { door.set(on = it) })
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Also on mobile data", style = MaterialTheme.typography.titleSmall)
+                        Text(if (data) "Away from Wi-Fi, a song can come through your data plan."
+                            else "Away from Wi-Fi, songs wait for a computer or for Wi-Fi.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    androidx.compose.material3.Switch(data, { door.set(mobileData = it) }, enabled = on)
+                }
+                val through = door.tunnel.bytes.get() + door.puller.bytes.get()
+                Text(listOf(
+                    when (network) { "wifi" -> "On Wi-Fi"; "cellular" -> "On mobile data"; "ethernet" -> "On a cable"
+                        "none" -> "No connection"; else -> "Connection unknown" },
+                    "${door.puller.pulled.get()} fetched here",
+                    "${humanBytes(through)} through this phone",
+                ).joinToString(" · "), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(top = 14.dp))
+            }
+        },
+        confirmButton = { androidx.compose.material3.TextButton(onClick = onDone) { Text("Done") } },
+    )
+}
+
+/** A setting that takes effect as it is switched, wherever it is shown. */
+@Composable
+internal fun LiveSwitch(key: String, title: String, sub: String, default: Boolean = true) {
+    val store = LocalStore.current
+    val on by store.prefs.liveFlag(key, default).collectAsState()
+    Row(Modifier.fillMaxWidth().clickable { store.prefs.setLiveFlag(key, !on) }.padding(horizontal = 18.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        androidx.compose.material3.Switch(on, { store.prefs.setLiveFlag(key, it) })
+    }
 }

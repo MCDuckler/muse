@@ -1,5 +1,7 @@
 package dance.duckduck.wetowl
 
+import dance.duckduck.wetowl.core.readSleeveVersion
+
 import android.content.Context
 import android.os.Build
 import dance.duckduck.wetowl.core.Api
@@ -31,7 +33,21 @@ import kotlinx.coroutines.launch
 /** Who is signed in, and what the app holds about them between screens. */
 class Store(context: Context, val api: Api = Api()) {
     val prefs = Prefs(context)
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    /**
+     * Something that went wrong in the background and was not a network answer: written in the
+     * playback log and said in a word, instead of closing the app. Before this, any such
+     * failure anywhere (an answer from the house that did not parse, say) ended the app.
+     */
+    private val caught = kotlinx.coroutines.CoroutineExceptionHandler { _, e -> failed(e) }
+
+    internal fun failed(e: Throwable) {
+        runCatching {
+            playback.note("FAILED ${e.javaClass.simpleName}: ${e.message}\n" + e.stackTraceToString().lines().take(12).joinToString("\n"))
+            playback.notes.tryEmit("Something went wrong — it is in the playback log")
+        }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + caught)
 
     val offline: dance.duckduck.wetowl.player.Offline by lazy { dance.duckduck.wetowl.player.Offline(context, api, scope) }
 
@@ -46,6 +62,22 @@ class Store(context: Context, val api: Api = Api()) {
             eq.attach(p.exo.audioSessionId)
         }
     }
+
+    /**
+     * This phone's door to YouTube for the house (see door/Door.kt). None under the
+     * screenshot tests: a door there would knock on the fake house.
+     */
+    val door: dance.duckduck.wetowl.door.Door? by lazy {
+        if (android.os.Build.FINGERPRINT == "robolectric") null
+        else dance.duckduck.wetowl.door.Door(context, api, scope,
+            onArrived = { id, file -> playback.localArrived(id, file) },
+            log = { playback.note("door: $it") })
+    }
+    private var doorWatch: kotlinx.coroutines.Job? = null
+
+    /** Newer builds of this app, fetched by themselves and ready to install. */
+    val updater by lazy { dance.duckduck.wetowl.core.Updater(context, api, scope) { playback.note(it) } }
+    private var updateWatch: kotlinx.coroutines.Job? = null
 
     private val _user = MutableStateFlow(prefs.user.takeIf { prefs.token != null })
     val user: StateFlow<String?> = _user
@@ -78,6 +110,10 @@ class Store(context: Context, val api: Api = Api()) {
 
     /** Somebody nodding at what you are playing: shown, then gone. */
     val reactions = kotlinx.coroutines.flow.MutableSharedFlow<Pair<String, String>>(extraBufferCapacity = 4)
+
+    /** A nod somebody sent at what was playing here. Kept for this session, newest first. */
+    data class Nod(val from: String, val fromId: Int?, val emoji: String, val trackId: Int?, val at: Long)
+    val nods = MutableStateFlow<List<Nod>>(emptyList())
 
     /** This account's devices; [thisDevice] is the phone in hand. */
     val devices = MutableStateFlow<List<dance.duckduck.wetowl.core.Device>>(emptyList())
@@ -179,6 +215,8 @@ class Store(context: Context, val api: Api = Api()) {
 
     fun signOut() {
         events.stop()
+        doorWatch?.cancel()
+        door?.signedIn(false)
         jams.clear()
         reporter?.cancel()
         playback.exo.stop()
@@ -193,6 +231,19 @@ class Store(context: Context, val api: Api = Api()) {
     /** After signing in, and on every launch signed in: everything the first screens need. */
     fun start() {
         events.start()
+        updateWatch?.cancel()
+        updateWatch = scope.launch {
+            while (true) {
+                updater.check()
+                kotlinx.coroutines.delay(6 * 3600_000L)
+            }
+        }
+        scope.launch { runCatching { api.readSleeveVersion() } }
+        door?.let { d ->
+            d.signedIn(true)
+            doorWatch?.cancel()
+            doorWatch = scope.launch { playback.now.collect { d.heardPlaying(it.playing || it.buffering) } }
+        }
         // Kept lists brought up to date with the house, then their songs fetched.
         scope.launch {
             offline.refresh { key ->
@@ -217,7 +268,10 @@ class Store(context: Context, val api: Api = Api()) {
         scope.launch { refreshHome() }
     }
 
-    suspend fun refreshQueues() { runCatching { queues.value = api.queues() } }
+    suspend fun refreshQueues() {
+        runCatching { queues.value = api.queues() }
+            .onFailure { playback.note("queues not read: ${it.javaClass.simpleName} ${it.message}") }
+    }
     suspend fun refreshPlaylists() {
         runCatching { playlists.value = api.playlists() }
         runCatching { folders.value = api.folders() }
@@ -261,7 +315,13 @@ class Store(context: Context, val api: Api = Api()) {
             "playlists", "playlist_changed", "library" -> { refreshPlaylists(); libraryTick.value++ }
             "device_command" -> obey(d)
             "jam" -> jams.heard(d)
-            "reaction" -> reactions.tryEmit((d.str("from") ?: "Someone") to (d.str("emoji") ?: "❤️"))
+            "reaction" -> {
+                val from = d.str("from") ?: "Someone"
+                val emoji = d.str("emoji") ?: "❤️"
+                reactions.tryEmit(from to emoji)
+                nods.value = (listOf(Nod(from, d.int("from_id"), emoji, d.int("track_id"), System.currentTimeMillis())) +
+                    nods.value).take(20)
+            }
             "devices" -> {
                 val dev = d.int("device_id")
                 val known = devices.value.any { it.id == dev }
@@ -341,5 +401,7 @@ class Store(context: Context, val api: Api = Api()) {
     /** A song found out there, brought in and played next — or now, with nothing on. */
     fun launch(block: suspend () -> Unit) = scope.launch {
         try { block() } catch (e: ApiError) { playback.notes.tryEmit(e.message) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { failed(e) }
     }
 }

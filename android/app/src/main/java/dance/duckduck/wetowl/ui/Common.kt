@@ -1,5 +1,18 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.material.icons.rounded.Delete
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.rememberSwipeToDismissBoxState
+import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -131,7 +144,14 @@ fun SongRow(
     showMenu: Boolean = true,
     subtitle: String? = null,
     extraActions: List<SheetAction> = emptyList(),
+    /** After the menu, at the very edge: a list that can be rearranged puts its handle here. */
+    end: (@Composable () -> Unit)? = null,
+    /** Swiped right, the song goes on next. Off where the list does its own swiping. */
+    swipeNext: Boolean = true,
+    /** How tightly the row sits: 0 roomy, 1 compact, 2 dense. The cover stays, smaller. */
+    density: Int = 0,
 ) {
+    val art = when (density) { 2 -> 34.dp; 1 -> 40.dp; else -> 48.dp }
     val store = LocalStore.current
     val edits by store.edited.collectAsState()
     val t = edits[track.id]?.let { store.edited(track) } ?: track
@@ -142,80 +162,89 @@ fun SongRow(
     val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
     val selecting = picked.isNotEmpty()
     val isPicked = selecting && picked.any { it.rowKey == track.rowKey }
-    Row(
-        modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(when {
-                isPicked -> scheme.secondaryContainer
-                lit -> scheme.primary.copy(alpha = 0.10f)
-                else -> Color.Transparent
-            })
-            .combinedClickable(
-                onClick = { if (selecting) store.toggleSelected(track) else onClick() },
-                onLongClick = {
-                    if (showMenu) {
-                        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                        store.toggleSelected(track)
+    val row: @Composable () -> Unit = {
+        Row(
+            modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(when {
+                    isPicked -> scheme.secondaryContainer
+                    lit -> scheme.primary.copy(alpha = 0.10f)
+                    else -> Color.Transparent
+                })
+                .combinedClickable(
+                    onClick = { if (selecting) store.toggleSelected(track) else onClick() },
+                    onLongClick = {
+                        if (showMenu) {
+                            haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                            store.toggleSelected(track)
+                        }
+                    })
+                .padding(horizontal = 10.dp, vertical = when (density) { 2 -> 2.dp; 1 -> 4.dp; else -> 7.dp }),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            leading?.invoke()
+            Box(contentAlignment = Alignment.Center) {
+                TrackArt(t, art, corner = if (density == 2) 7.dp else 10.dp)
+                if (isPicked) {
+                    Box(Modifier.size(art).clip(RoundedCornerShape(10.dp)).background(scheme.primary.copy(alpha = 0.85f)))
+                    Icon(Icons.Rounded.Check, "Picked", tint = scheme.onPrimary, modifier = Modifier.size(24.dp))
+                } else if (lit) {
+                    Box(Modifier.size(art).clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.45f)))
+                    Icon(Icons.Rounded.GraphicEq, null, tint = scheme.primary, modifier = Modifier.size(22.dp))
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(t.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = if (density == 2) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleSmall,
+                    color = when {
+                        lit -> scheme.primary
+                        t.isFailed -> scheme.onSurfaceVariant
+                        else -> scheme.onSurface
+                    })
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!t.isReady && !t.isFailed) {
+                        Icon(Icons.Rounded.CloudDownload, null, tint = scheme.primary.copy(alpha = 0.8f),
+                            modifier = Modifier.size(13.dp).padding(end = 3.dp))
                     }
-                })
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        leading?.invoke()
-        Box(contentAlignment = Alignment.Center) {
-            TrackArt(t, 48.dp)
-            if (isPicked) {
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(scheme.primary.copy(alpha = 0.85f)))
-                Icon(Icons.Rounded.Check, "Picked", tint = scheme.onPrimary, modifier = Modifier.size(24.dp))
-            } else if (lit) {
-                Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).background(Color.Black.copy(alpha = 0.45f)))
-                Icon(Icons.Rounded.GraphicEq, null, tint = scheme.primary, modifier = Modifier.size(22.dp))
-            }
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(t.name, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleSmall,
-                color = when {
-                    lit -> scheme.primary
-                    t.isFailed -> scheme.onSurfaceVariant
-                    else -> scheme.onSurface
-                })
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!t.isReady && !t.isFailed) {
-                    Icon(Icons.Rounded.CloudDownload, null, tint = scheme.primary.copy(alpha = 0.8f),
-                        modifier = Modifier.size(13.dp).padding(end = 3.dp))
+                    if (t.id in store.offline.onPhone.collectAsState().value) {
+                        Icon(Icons.Rounded.OfflinePin, "On this phone", tint = scheme.primary,
+                            modifier = Modifier.size(13.dp).padding(end = 3.dp))
+                    }
+                    if (t.isFailed) {
+                        Icon(Icons.Rounded.ErrorOutline, null, tint = scheme.error,
+                            modifier = Modifier.size(13.dp).padding(end = 3.dp))
+                    }
+                    Text(
+                        subtitle ?: when {
+                            t.isFailed -> t.failReason ?: "Could not be fetched"
+                            fetching != null -> fetching.percent?.let { "Fetching · ${it.toInt()}%" }
+                                ?: "Fetching · ${fetching.stage.replace('_', ' ')}"
+                            else -> listOfNotNull(t.artistLine, t.album?.takeIf { it.isNotBlank() && it != t.name })
+                                .joinToString(" · ")
+                        },
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        style = if (density == 2) MaterialTheme.typography.labelSmall else MaterialTheme.typography.bodySmall,
+                        color = scheme.onSurfaceVariant)
                 }
-                if (t.id in store.offline.onPhone.collectAsState().value) {
-                    Icon(Icons.Rounded.OfflinePin, "On this phone", tint = scheme.primary,
-                        modifier = Modifier.size(13.dp).padding(end = 3.dp))
-                }
-                if (t.isFailed) {
-                    Icon(Icons.Rounded.ErrorOutline, null, tint = scheme.error,
-                        modifier = Modifier.size(13.dp).padding(end = 3.dp))
-                }
-                Text(
-                    subtitle ?: when {
-                        t.isFailed -> t.failReason ?: "Could not be fetched"
-                        fetching != null -> fetching.percent?.let { "Fetching · ${it.toInt()}%" }
-                            ?: "Fetching · ${fetching.stage.replace('_', ' ')}"
-                        else -> listOfNotNull(t.artistLine, t.album?.takeIf { it.isNotBlank() && it != t.name })
-                            .joinToString(" · ")
-                    },
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
             }
-        }
-        if (trailing != null) trailing() else Text(formatTime(t.durationMs),
-            style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 8.dp))
-        if (showMenu) {
-            IconButton(onClick = { menu = true }) {
-                Icon(Icons.Rounded.MoreVert, "More", tint = scheme.onSurfaceVariant)
+            // No running time on every row: a list of songs reads cleaner without a column
+            // of numbers down its side, and the player says how long the song is.
+            trailing?.invoke()
+            if (showMenu) {
+                // Smaller in the tighter sizes: the button's touch area is what kept every row tall.
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(when (density) { 2 -> 32.dp; 1 -> 40.dp; else -> 48.dp })) {
+                    Icon(Icons.Rounded.MoreVert, "More", tint = scheme.onSurfaceVariant)
+                }
             }
+            end?.invoke()
         }
     }
+    if (swipeNext && !selecting) SwipeRow(onNext = {
+        store.playback.playNext(t)
+        store.playback.notes.tryEmit("Playing next: ${t.name}")
+    }) { row() } else row()
     if (menu) SongSheet(t, onDismiss = { menu = false }, extra = extraActions)
 }
 
@@ -249,4 +278,103 @@ fun ErrorRetry(message: String, onRetry: () -> Unit, modifier: Modifier = Modifi
 fun Empty(text: String, modifier: Modifier = Modifier) {
     Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontWeight = FontWeight.Medium, modifier = modifier.fillMaxWidth().padding(32.dp))
+}
+
+/**
+ * A row that can be swiped. Right, it travels a third of the way and no further, and
+ * letting go once it is most of the way there puts the song on next; it springs back
+ * either way. Left (where there is something to take it off), it goes all the way and
+ * is taken off.
+ */
+@Composable
+fun SwipeRow(onNext: (() -> Unit)?, onRemove: (() -> Unit)? = null, content: @Composable () -> Unit) {
+    // The pull is kept as a plain number, moved straight by the finger: no coroutine per
+    // movement, so nothing can land after letting go and leave the row stuck out.
+    var pull by remember { mutableFloatStateOf(0f) }
+    var width by remember { mutableStateOf(1) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val reach = width / 3f
+    val nextAt = reach * 0.8f
+    val removeAt = width * 0.4f
+    val give = with(androidx.compose.ui.platform.LocalDensity.current) { 22.dp.toPx() }
+    // Where the row is drawn for a pull: free up to a third of the way, then stiff — past
+    // it every bit of pull moves the row less, and never more than a little further.
+    fun shown(raw: Float): Float = when {
+        raw > reach -> reach + give * (1f - 1f / (1f + (raw - reach) / (give * 3f)))
+        else -> raw
+    }
+    Box(Modifier.onSizeChanged { width = it.width.coerceAtLeast(1) }
+        .draggable(
+            orientation = androidx.compose.foundation.gestures.Orientation.Horizontal,
+            enabled = onNext != null || onRemove != null,
+            state = androidx.compose.foundation.gestures.rememberDraggableState { d ->
+                val was = pull
+                val now = (was + d).coerceIn(if (onRemove != null) -width.toFloat() else 0f, if (onNext != null) width.toFloat() else 0f)
+                if ((was < nextAt) != (now < nextAt) || (was > -removeAt) != (now > -removeAt))
+                    haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
+                pull = now
+            },
+            onDragStopped = { v ->
+                val from = pull
+                when {
+                    onNext != null && from >= nextAt -> {
+                        onNext()
+                        androidx.compose.animation.core.animate(from, 0f,
+                            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 700f)) { x, _ -> pull = x }
+                    }
+                    onRemove != null && (from <= -removeAt || v < -2500f) -> {
+                        androidx.compose.animation.core.animate(from, -width.toFloat(),
+                            animationSpec = androidx.compose.animation.core.tween(140)) { x, _ -> pull = x }
+                        onRemove()
+                        pull = 0f
+                    }
+                    else -> androidx.compose.animation.core.animate(from, 0f,
+                        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 700f)) { x, _ -> pull = x }
+                }
+                pull = 0f
+            },
+        )) {
+        Box(Modifier.matchParentSize()) {
+            if (pull > 0f) NextBack(armed = pull >= nextAt) else if (pull < 0f) RemoveBack()
+        }
+        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(shown(pull).toInt(), 0) }
+            .background(MaterialTheme.colorScheme.background, RoundedCornerShape(16.dp))) { content() }
+    }
+}
+
+/** What a swipe left uncovers: the row going. */
+@Composable
+fun RemoveBack() {
+    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
+        .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.6f)).padding(end = 22.dp),
+        contentAlignment = Alignment.CenterEnd) {
+        Icon(Icons.Rounded.Delete, "Remove", tint = MaterialTheme.colorScheme.onErrorContainer)
+    }
+}
+
+/** What a swipe right uncovers: the song going on next, its icon lit once letting go will do it. */
+@Composable
+fun NextBack(armed: Boolean = false) {
+    val scheme = MaterialTheme.colorScheme
+    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
+        .background(if (armed) scheme.primary else scheme.primaryContainer)
+        .padding(start = 22.dp), contentAlignment = Alignment.CenterStart) {
+        Icon(Icons.Rounded.SkipNext, "Play next", tint = if (armed) scheme.onPrimary else scheme.onPrimaryContainer)
+    }
+}
+
+/**
+ * A song drawn as a tile rather than a row: a tap does what the tile is for, a long press
+ * opens the same menu every song row has.
+ */
+@Composable
+fun SongTile(t: Track?, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    // Not clipped: a rounded clip round the whole tile shaved the first letters off its last line.
+    Box(modifier.combinedClickable(onClick = onClick, onLongClick = if (t == null) null else ({
+        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+        menu = true
+    }))) { content() }
+    if (menu && t != null) SongSheet(t, onDismiss = { menu = false })
 }

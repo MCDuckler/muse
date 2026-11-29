@@ -60,7 +60,10 @@ class Playback(
     dataSource: androidx.media3.datasource.DataSource.Factory = OkHttpDataSource.Factory(api.http),
     private val onQueueSaved: (Int) -> Unit,
 ) {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
+        kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            note("FAILED ${e.javaClass.simpleName}: ${e.message}\n" + e.stackTraceToString().lines().take(12).joinToString("\n"))
+        })
     private val ops = Mutex()
 
     val exo: ExoPlayer = ExoPlayer.Builder(context)
@@ -94,6 +97,7 @@ class Playback(
     init {
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+                holdAtEnd()
                 note("song → ${item?.mediaMetadata?.title} (${item?.mediaId}) reason=$reason")
                 closeListen(completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
                 val row = rowOf(item)
@@ -102,6 +106,17 @@ class Playback(
                 applyGain()
                 if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED) saveCursor()
                 topUp()
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                // Stopped at the end of the song it was asked to stop after: done with.
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM && stopAfterKey.value != null) {
+                    note("stopped after ${exo.currentMediaItem?.mediaMetadata?.title}, as asked")
+                    stopAfterKey.value = null
+                    holdAtEnd()
+                    // On to the next one, waiting, so play starts it rather than the end of this.
+                    if (exo.hasNextMediaItem()) exo.seekToNextMediaItem()
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -158,12 +173,13 @@ class Playback(
     }
 
     private fun publish(queue: QueueState? = _now.value.queue, row: Int? = null) {
-        val r = row ?: rowOf(exo.currentMediaItem).takeIf { it >= 0 } ?: _now.value.row
+        val held = waiting?.let { k -> queue?.items?.indexOfFirst { it.rowKey == k }?.takeIf { it >= 0 } }
+        val r = row ?: held ?: rowOf(exo.currentMediaItem).takeIf { it >= 0 } ?: _now.value.row
         _now.value = NowPlaying(
             queue = queue,
             row = r,
             playing = exo.isPlaying || (exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING),
-            buffering = exo.playbackState == Player.STATE_BUFFERING,
+            buffering = held != null || exo.playbackState == Player.STATE_BUFFERING,
         )
         changed.tryEmit(Unit)
     }
@@ -182,12 +198,43 @@ class Playback(
             .setIsBrowsable(false)
             .setExtras(Bundle().apply { putInt("track_id", t.id) })
             .build()
+        val file = local[t.id]
         return MediaItem.Builder()
             .setMediaId(t.rowKey)
-            .setUri(api.streamUrl(t))
-            .setCustomCacheKey(cacheKey(t.id))
+            .setUri(file ?: api.streamUrl(t))
+            .apply { if (file == null) setCustomCacheKey(cacheKey(t.id)) }
             .setMediaMetadata(meta)
             .build()
+    }
+
+    // ------------------------------------------------------------------ songs on their way
+    /** Songs this phone fetched itself (the door), by track: a file to play from. */
+    private val local = java.util.concurrent.ConcurrentHashMap<Int, String>()
+
+    /** Playable here: the house has it, or this phone does. */
+    private fun here(t: Track) = t.isReady || local.containsKey(t.id)
+
+    /**
+     * The row asked for whose song is still on its way. The player holds for it rather
+     * than skipping past to the next one that is here, and starts it when it lands.
+     */
+    private var waiting: String? = null
+    private var waitingJob: Job? = null
+
+    private fun stopWaiting() {
+        waiting = null
+        waitingJob?.cancel(); waitingJob = null
+    }
+
+    /** A song fetched on this phone has landed: played from here at once if it is the one held for. */
+    fun localArrived(id: Int, file: java.io.File) {
+        local[id] = Uri.fromFile(file).toString()
+        scope.launch {
+            ops.withLock {
+                val q = _now.value.queue ?: return@withLock
+                if (q.items.any { it.id == id }) reconcile(q)
+            }
+        }
     }
 
     /**
@@ -196,7 +243,25 @@ class Playback(
      * it is still in the queue. [startRow] / [autoplay] are for putting a queue on.
      */
     private fun reconcile(q: QueueState, startRow: Int? = null, startMs: Long = 0, autoplay: Boolean? = null) {
-        val playable = q.items.filter { it.isReady }
+        val held = waiting
+        if (held != null && startRow == null) {
+            val row = q.items.indexOfFirst { it.rowKey == held }
+            val t = q.items.getOrNull(row)
+            when {
+                // Here now: put on from that row, playing.
+                t != null && here(t) -> { stopWaiting(); return reconcile(q, startRow = row, autoplay = true) }
+                // Still coming: the list is taken, the player keeps holding.
+                t != null && !t.isFailed -> {
+                    _now.value = _now.value.copy(queue = q)
+                    publish(queue = q)
+                    return
+                }
+                // Gone or failed: on with what is here.
+                else -> { stopWaiting(); exo.play() }
+            }
+        }
+        if (startRow != null) stopWaiting()
+        val playable = q.items.filter(::here)
         val current = exo.currentMediaItem?.mediaId
         val keepAt = if (startRow == null && current != null) playable.indexOfFirst { it.rowKey == current } else -1
         _now.value = _now.value.copy(queue = q)
@@ -211,12 +276,24 @@ class Playback(
         } else {
             val want = (startRow ?: q.cursorRow).coerceIn(0, (q.items.size - 1).coerceAtLeast(0))
             // The first playable row at or after the one asked for.
-            val startKey = q.items.drop(want).firstOrNull { it.isReady }?.rowKey
+            val startKey = q.items.drop(want).firstOrNull(::here)?.rowKey
             val index = playable.indexOfFirst { it.rowKey == startKey }.coerceAtLeast(0)
             val wasPlaying = exo.isPlaying
+            val play = autoplay ?: wasPlaying
+            val asked = q.items.getOrNull(want)
             exo.setMediaItems(playable.map(::itemFor), index, if (startRow == null) startMs else 0)
             exo.prepare()
-            if (autoplay ?: wasPlaying) exo.play()
+            if (play && asked != null && !here(asked) && !asked.isFailed) {
+                // The song asked for is on its way (the house, or this phone's door, is
+                // fetching it): held for, not skipped. If it never comes, on with the next.
+                exo.pause()
+                waiting = asked.rowKey
+                waitingJob?.cancel()
+                waitingJob = scope.launch {
+                    delay(90_000)
+                    if (waiting == asked.rowKey) { stopWaiting(); exo.play(); publish() }
+                }
+            } else if (play) exo.play()
         }
         exo.repeatMode = when (q.repeat) {
             RepeatMode.OFF -> Player.REPEAT_MODE_OFF
@@ -249,7 +326,7 @@ class Playback(
             val q = api.queue(id)
             onQueueSaved(id)
             reconcile(q, startRow = row, startMs = if (row == null) q.positionMs else 0, autoplay = autoplay)
-            if (q.items.any { !it.isReady }) prioritise(id)
+            if (q.items.any { !here(it) }) prioritise(id)
         }
     }
 
@@ -265,7 +342,7 @@ class Playback(
             val q = api.replaceQueue(id, tracks.map { it.id }, cursor = start)
             onQueueSaved(id)
             reconcile(q, startRow = start, autoplay = true)
-            if (tracks.any { !it.isReady }) prioritise(id)
+            if (tracks.any { !here(it) }) prioritise(id)
         }
     }
 
@@ -300,7 +377,9 @@ class Playback(
         val key = q.items.getOrNull(row)?.rowKey ?: return
         val index = (0 until exo.mediaItemCount).firstOrNull { exo.getMediaItemAt(it).mediaId == key }
         if (index == null) {
-            notes.tryEmit("That one is still on its way")
+            // Not here yet: put on from that row all the same — the player holds for it and
+            // starts it the moment it lands, as it does when a list is played from it.
+            scope.launch { ops.withLock { _now.value.queue?.let { reconcile(it, startRow = row, autoplay = true) } } }
             return
         }
         exo.seekTo(index, 0)
@@ -317,6 +396,19 @@ class Playback(
             it.rowKey == _now.value.track?.rowKey
         })
         change("Moving") { api.moveInQueue(q.id, q.windowFrom + from, q.windowFrom + to) }
+    }
+
+    /** Picked rows dragged as one, to [to] among the rows that stay. */
+    fun moveMany(froms: List<Int>, to: Int) {
+        val q = _now.value.queue ?: return
+        if (froms.size < 2) { froms.firstOrNull()?.let { move(it, to) }; return }
+        val going = froms.mapNotNull { q.items.getOrNull(it) }
+        val stay = q.items.filterIndexed { i, _ -> i !in froms }
+        val items = stay.take(to) + going + stay.drop(to)
+        _now.value = _now.value.copy(queue = q.copy(items = items), row = items.indexOfFirst {
+            it.rowKey == _now.value.track?.rowKey
+        })
+        change("Moving") { api.moveManyInQueue(q.id, froms.map { q.windowFrom + it }, q.windowFrom + to) }
     }
 
     fun remove(row: Int) {
@@ -368,6 +460,21 @@ class Playback(
             // The last half minute fades out rather than cutting.
             fadeAndPause()
         }
+    }
+
+    /** The row the music stops after, when it ends; null when it plays on. */
+    val stopAfterKey = MutableStateFlow<String?>(null)
+
+    /** Stop once this row has played (again: play on). The player pauses at its end, not into the next one. */
+    fun stopAfter(rowKey: String?) {
+        stopAfterKey.value = rowKey
+        holdAtEnd()
+        val name = _now.value.queue?.items?.firstOrNull { it.rowKey == rowKey }?.name
+        notes.tryEmit(if (rowKey == null) "Playing on" else "Stopping after ${name ?: "that song"}")
+    }
+
+    private fun holdAtEnd() {
+        exo.pauseAtEndOfMediaItems = stopAfterKey.value != null && exo.currentMediaItem?.mediaId == stopAfterKey.value
     }
 
     fun sleepAtEndOfSong() {
@@ -443,6 +550,7 @@ class Playback(
 
     fun toggle() {
         remote?.let { it(if (_now.value.playing) "pause" else "play", null); return }
+        if (waiting != null) { stopWaiting(); exo.play(); publish(); return }
         if (exo.isPlaying) exo.pause() else {
             if (exo.playbackState == Player.STATE_IDLE) exo.prepare()
             if (exo.playbackState == Player.STATE_ENDED) exo.seekToDefaultPosition()
@@ -452,6 +560,8 @@ class Playback(
 
     fun next() {
         remote?.let { it("next", null); return }
+        // Held for a song on its way: next is the one already lined up after it.
+        if (waiting != null) { stopWaiting(); exo.play(); publish(); return }
         if (exo.hasNextMediaItem()) exo.seekToNextMediaItem()
     }
 

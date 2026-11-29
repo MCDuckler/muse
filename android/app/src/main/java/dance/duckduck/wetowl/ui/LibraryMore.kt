@@ -1,5 +1,14 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import sh.calvin.reorderable.rememberReorderableLazyListState
+import sh.calvin.reorderable.ReorderableItem
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Check
+import dance.duckduck.wetowl.core.orderPlaylists
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,6 +47,9 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -120,6 +132,8 @@ import dance.duckduck.wetowl.core.stats
 import dance.duckduck.wetowl.core.suggestedFor
 import dance.duckduck.wetowl.core.unsavePlaylist
 import dance.duckduck.wetowl.core.upload
+import dance.duckduck.wetowl.core.offlineSize
+import dance.duckduck.wetowl.core.setPlaylistOpenEdit
 import dance.duckduck.wetowl.core.similar
 import dance.duckduck.wetowl.core.clonePlaylist
 import dance.duckduck.wetowl.core.pullPlaylist
@@ -224,9 +238,88 @@ fun PlaylistsTab(bottom: PaddingValues) {
         }
     }
 
-    val sorted = lists.sortedWith(compareByDescending<Playlist> { it.isFavourites }.thenByDescending { it.pinned })
-    val loose = sorted.filter { it.folderId == null || folders.none { f -> f.id == it.folderId } }
-    LazyColumn(contentPadding = bottom) {
+    // How the shelves are laid out, and which folders are open: both remembered.
+    var sort by remember { mutableStateOf(LibrarySort.of(store.prefs.string("librarySort"))) }
+    var open by remember {
+        mutableStateOf(store.prefs.string("openFolders")?.split(',')?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet())
+    }
+    fun setOpen(id: Int, on: Boolean) {
+        open = if (on) open + id else open - id
+        store.prefs.setString("openFolders", open.joinToString(","))
+    }
+    val known = folders.map { it.id }.toSet()
+    // One shelf per folder, and the box for everything loose.
+    val shelves = remember(lists, folders, sort) {
+        lists.groupBy { it.folderId?.takeIf { f -> f in known } }.mapValues { shelfOrder(it.value, sort) }
+    }
+
+    // A playlist being carried: its shelf in the order it is being dragged into, and the
+    // folder it is held over, if any. Shown in place of the house's order until let go.
+    var heldId by remember { mutableStateOf<Int?>(null) }
+    var heldFolder by remember { mutableStateOf<Int?>(null) }
+    var held by remember { mutableStateOf<List<Playlist>>(emptyList()) }
+    var over by remember { mutableStateOf<Int?>(null) }
+    fun shelf(folderId: Int?): List<Playlist> =
+        if (heldId != null && heldFolder == folderId) held else shelves[folderId].orEmpty()
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val listState = rememberLazyListState()
+    val reorder = rememberReorderableLazyListState(listState) { from, to ->
+        val tk = to.key as? String ?: return@rememberReorderableLazyListState
+        val fk = from.key as? String ?: return@rememberReorderableLazyListState
+        if (tk.startsWith("f")) {
+            val f = tk.drop(1).toIntOrNull()
+            if (f != over && f != heldFolder) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.SegmentTick)
+            over = f?.takeIf { it != heldFolder }
+            return@rememberReorderableLazyListState
+        }
+        over = null
+        // Moved along its own shelf, in your own order only: any other order is not one you set.
+        if (sort != LibrarySort.HAND) return@rememberReorderableLazyListState
+        val a = held.indexOfFirst { "p${it.id}" == fk }
+        val b = held.indexOfFirst { "p${it.id}" == tk }
+        if (a < 0 || b < 0 || held[b].isFavourites) return@rememberReorderableLazyListState
+        held = held.toMutableList().apply { add(b, removeAt(a)) }
+    }
+    fun pickUp(p: Playlist) {
+        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+        val f = p.folderId?.takeIf { it in known }
+        heldFolder = f; held = shelves[f].orEmpty(); heldId = p.id; over = null
+    }
+    fun letGo() {
+        val id = heldId ?: return
+        val into = over
+        val from = heldFolder
+        val order = held
+        over = null
+        fun done() { heldId = null; held = emptyList() }
+        when {
+            into != null -> store.launch {
+                try {
+                    store.api.placePlaylist(id, into)
+                    store.refreshPlaylists()
+                    setOpen(into, true)
+                    notes(store, "“${lists.firstOrNull { it.id == id }?.name}” is in “${folders.firstOrNull { it.id == into }?.name}”")
+                } finally { done() }
+            }
+            order.map { it.id } != shelves[from].orEmpty().map { it.id } -> store.launch {
+                try { store.api.orderPlaylists(order.map { it.id }, from); store.refreshPlaylists() } finally { done() }
+            }
+            else -> done()
+        }
+    }
+
+    /** A playlist on a shelf: held to move it — along the shelf, or onto a folder. */
+    fun androidx.compose.foundation.lazy.LazyListScope.shelfRows(lists: List<Playlist>, indent: Boolean) {
+        items(lists, key = { "p${it.id}" }) { p ->
+            ReorderableItem(reorder, key = "p${p.id}") { dragging ->
+                PlaylistRow(p, indent = indent, lifted = dragging,
+                    modifier = if (p.isFavourites) Modifier else Modifier.longPressDraggableHandle(
+                        onDragStarted = { pickUp(p) }, onDragStopped = { letGo() }))
+            }
+        }
+    }
+
+    LazyColumn(state = listState, contentPadding = bottom) {
         item { LibraryShortcuts() }
         if (smart.isNotEmpty()) {
             item { SectionLabel("Made from your library") }
@@ -247,27 +340,63 @@ fun PlaylistsTab(bottom: PaddingValues) {
         }
         item {
             SectionLabel("Playlists") {
-                IconButton(onClick = { upload.launch(arrayOf("audio/*")) }, enabled = !uploading) {
-                    Icon(Icons.Rounded.UploadFile, "Add a file from the phone")
+                // How they are laid out: set once and left, so a quiet menu rather than chips.
+                var sorting by remember { mutableStateOf(false) }
+                Box {
+                    androidx.compose.material3.TextButton(onClick = { sorting = true }) {
+                        Text(sort.label, style = MaterialTheme.typography.labelLarge)
+                        Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp))
+                    }
+                    androidx.compose.material3.DropdownMenu(sorting, onDismissRequest = { sorting = false }) {
+                        LibrarySort.entries.forEach { s ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = {
+                                    Column {
+                                        Text(s.label)
+                                        if (s == LibrarySort.HAND) Text("Hold a playlist to move it",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                },
+                                trailingIcon = { if (s == sort) Icon(Icons.Rounded.Check, null) },
+                                onClick = { sort = s; store.prefs.setString("librarySort", s.id); sorting = false })
+                        }
+                    }
                 }
-                IconButton(onClick = { naming = "folder" }) { Icon(Icons.Rounded.CreateNewFolder, "New folder") }
-                IconButton(onClick = { naming = "playlist" }) { Icon(Icons.Rounded.Add, "New playlist") }
+                // One way to make something new, rather than a row of icons to tell apart.
+                var adding by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { adding = true }) { Icon(Icons.Rounded.Add, "New…") }
+                    androidx.compose.material3.DropdownMenu(adding, onDismissRequest = { adding = false }) {
+                        androidx.compose.material3.DropdownMenuItem(text = { Text("New playlist") },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, null) },
+                            onClick = { adding = false; naming = "playlist" })
+                        androidx.compose.material3.DropdownMenuItem(text = { Text("New folder") },
+                            leadingIcon = { Icon(Icons.Rounded.CreateNewFolder, null) },
+                            onClick = { adding = false; naming = "folder" })
+                        androidx.compose.material3.DropdownMenuItem(text = { Text("Add a song from this phone") },
+                            leadingIcon = { Icon(Icons.Rounded.UploadFile, null) }, enabled = !uploading,
+                            onClick = { adding = false; upload.launch(arrayOf("audio/*")) })
+                    }
+                }
             }
         }
         if (uploading) item { Text("Sending to the house…", style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(horizontal = 20.dp)) }
         if (lists.isEmpty()) item { Loading() }
-        items(folders, key = { "f${it.id}" }) { f ->
-            ListRow(
-                art = { Box(Modifier.size(56.dp).tonal(corner = 14.dp), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Folder, null, tint = MaterialTheme.colorScheme.primary)
-                } },
-                title = f.name,
-                sub = "${lists.count { it.folderId == f.id }} playlists",
-                onClick = { go.open("folder/${f.id}") },
-            )
+        // The folders, each opening in place, then everything loose.
+        for (f in folders) {
+            val inside = shelf(f.id)
+            val isOpen = f.id in open
+            item(key = "f${f.id}") {
+                // A place a carried playlist can be dropped, though never carried itself.
+                ReorderableItem(reorder, key = "f${f.id}") {
+                    FolderCard(f, inside, isOpen, lit = over == f.id, onToggle = { setOpen(f.id, !isOpen) })
+                }
+            }
+            if (isOpen) shelfRows(inside, indent = true)
         }
-        items(loose, key = { it.id }) { p -> PlaylistRow(p) }
+        shelfRows(shelf(null), indent = false)
     }
     when (naming) {
         "folder" -> NameDialog("New folder", "") { n ->
@@ -285,8 +414,19 @@ fun PlaylistsTab(bottom: PaddingValues) {
 
 @Composable
 private fun ListRow(art: @Composable () -> Unit, title: String, sub: String, onClick: () -> Unit,
-                    trailing: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp),
+                    trailing: (@Composable () -> Unit)? = null, modifier: Modifier = Modifier,
+                    indent: Boolean = false, lifted: Boolean = false) {
+    val rule = MaterialTheme.colorScheme.outlineVariant
+    Row(modifier.fillMaxWidth()
+        .background(if (lifted) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
+            RoundedCornerShape(18.dp))
+        // In a folder: stood behind a rule, under the folder's card.
+        .then(if (indent) Modifier.drawBehind {
+            drawLine(rule, androidx.compose.ui.geometry.Offset(37.dp.toPx(), 0f),
+                androidx.compose.ui.geometry.Offset(37.dp.toPx(), size.height), strokeWidth = 2.dp.toPx())
+        } else Modifier)
+        .clickable(onClick = onClick)
+        .padding(start = if (indent) 54.dp else 18.dp, end = 18.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         art()
         Spacer(Modifier.width(14.dp))
@@ -300,11 +440,12 @@ private fun ListRow(art: @Composable () -> Unit, title: String, sub: String, onC
 }
 
 @Composable
-fun PlaylistRow(p: Playlist) {
+fun PlaylistRow(p: Playlist, modifier: Modifier = Modifier, indent: Boolean = false, lifted: Boolean = false) {
     val store = LocalStore.current
     val go = LocalGo.current
     var menu by remember { mutableStateOf(false) }
     ListRow(
+        modifier = modifier, indent = indent, lifted = lifted,
         art = {
             if (p.isFavourites) {
                 Box(Modifier.size(56.dp).tonal(corner = 14.dp, color = MaterialTheme.colorScheme.primaryContainer),
@@ -386,7 +527,9 @@ fun PlaylistSheet(p: Playlist, onDismiss: () -> Unit, onChanged: (Playlist?) -> 
                 else store.launch {
                     val full = p.tracks ?: store.api.playlist(p.id).tracks.orEmpty()
                     store.offline.keep(keyOf, p.shownName, full)
-                    notes(store, "Keeping ${full.size} songs on this phone")
+                    val mb = runCatching { store.api.offlineSize(playlistId = p.id).second }.getOrNull()
+                    notes(store, "Keeping ${full.size} songs on this phone" +
+                        (mb?.takeIf { it >= 1 }?.let { " · about ${it.toInt()} MB" } ?: ""))
                 }
                 onDismiss()
             }
@@ -415,6 +558,15 @@ fun PlaylistSheet(p: Playlist, onDismiss: () -> Unit, onChanged: (Playlist?) -> 
                     }
                     onDismiss()
                 }
+            }
+            if (mine && p.kind == "local") SheetItem(if (p.openEdit) Icons.Rounded.Lock else Icons.Rounded.GroupAdd,
+                if (p.openEdit) "Only I can add songs" else "Let everyone here add songs") {
+                store.launch {
+                    val on = store.api.setPlaylistOpenEdit(p.id, !p.openEdit)
+                    store.refreshPlaylists(); onChanged(null)
+                    notes(store, if (on) "Anybody here can add to \"${p.name}\" now" else "Only you can change \"${p.name}\" now")
+                }
+                onDismiss()
             }
             if (mine && !p.isFavourites) SheetItem(Icons.Rounded.Delete, "Delete playlist…") { dialog = "delete" }
         }
@@ -502,15 +654,9 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
                         p = store.api.playlist(list.id)
                     }
                 } else null,
-                onRemove = if (editable) { i ->
-                    val t = tracks[i]
-                    p = list.copy(tracks = tracks.filterIndexed { j, _ -> j != i }, count = list.count - 1)
-                    store.launch {
-                        p = store.api.removeFromPlaylist(list.id, listOf(t.id))
-                        notes(store, "Took ${t.name} off ${list.shownName}")
-                        store.refreshPlaylists()
-                    }
-                } else null,
+                // No swipe to take a song off: too easy to do by accident on a list somebody made
+                // by hand. It is in the song's menu.
+                onRemove = null,
                 extraActions = if (editable) { t -> listOf(SheetAction(Icons.Rounded.PlaylistRemove, "Take off this list") {
                     p = list.copy(tracks = tracks.filter { it.id != t.id })
                     store.launch { p = store.api.removeFromPlaylist(list.id, listOf(t.id)); store.refreshPlaylists() }
@@ -561,7 +707,7 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
                     if (suggested.isNotEmpty()) {
                         item { SectionLabel("Might fit") }
                         items(suggested.take(12), key = { "s" + it.id }) { t ->
-                            SongRow(t, onClick = { store.play(listOf(t), 0, list.shownName) }, showMenu = false,
+                            SongRow(t, onClick = { store.play(listOf(t), 0, list.shownName) },
                                 trailing = {
                                     IconButton(onClick = {
                                         suggested = suggested - t
@@ -749,7 +895,10 @@ fun StatsScreen(bottom: PaddingValues) {
                 val top = rows.maxOfOrNull { it.plays }?.coerceAtLeast(1) ?: 1
                 if (rows.isEmpty()) item { Empty("Nothing played in this time.") }
                 itemsIndexed(rows, key = { i, r -> "$tab-$i-${r.name}" }) { i, r ->
-                    Row(Modifier.fillMaxWidth().clickable {
+                    var songMenu by remember { mutableStateOf(false) }
+                    if (songMenu && r.track != null) SongSheet(r.track, onDismiss = { songMenu = false })
+                    // A song's row keeps the song's menu, on a long press, as every song does.
+                    Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = if (tab == 0 && r.track != null) ({ songMenu = true }) else null) {
                         when (tab) {
                             0 -> r.track?.let { t -> store.play(s.songs.mapNotNull { it.track }, s.songs.mapNotNull { it.track }.indexOf(t), "Your charts") }
                             1 -> go.artist(r.name)

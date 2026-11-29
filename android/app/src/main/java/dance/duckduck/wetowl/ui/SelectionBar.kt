@@ -1,5 +1,14 @@
 package dance.duckduck.wetowl.ui
 
+import dance.duckduck.wetowl.ui.theme.glassEdge
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.foundation.layout.Box
+
+import androidx.compose.foundation.layout.Arrangement
+
+import androidx.compose.material.icons.rounded.CloudDownload
+import dance.duckduck.wetowl.core.fetchAudio
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
@@ -48,21 +57,36 @@ fun SelectionBar(modifier: Modifier = Modifier) {
         .tonal(corner = 22.dp, color = MaterialTheme.colorScheme.secondaryContainer).padding(vertical = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp, end = 4.dp)) {
             IconButton(onClick = ::done) { Icon(Icons.Rounded.Close, "Stop picking") }
-            Text("${picked.size} picked", style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f))
-            Row(Modifier.horizontalScroll(rememberScrollState())) {
-                IconButton(onClick = { store.play(picked, 0, "Picked"); done() }) { Icon(Icons.Rounded.PlayArrow, "Play these") }
-                IconButton(onClick = { store.playback.add(picked, next = true); done() }) { Icon(Icons.Rounded.SkipNext, "Play these next") }
-                IconButton(onClick = { store.playback.add(picked, next = false); done() }) {
-                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Add these to the queue")
+            Text("${picked.size}", style = MaterialTheme.typography.titleSmall, maxLines = 1, softWrap = false,
+                color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.weight(1f).padding(end = 4.dp))
+            // The four things done most, in the open; the rest under the dots.
+            IconButton(onClick = { store.play(picked, 0, "Picked"); done() }) { Icon(Icons.Rounded.PlayArrow, "Play these") }
+            IconButton(onClick = { store.playback.add(picked, next = true); done() }) { Icon(Icons.Rounded.SkipNext, "Play these next") }
+            IconButton(onClick = { store.playback.add(picked, next = false); done() }) {
+                Icon(Icons.AutoMirrored.Rounded.QueueMusic, "Add these to the queue")
+            }
+            IconButton(onClick = { adding = true }) { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add these to playlists") }
+            var more by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { more = true }) { Icon(Icons.Rounded.MoreVert, "More") }
+                androidx.compose.material3.DropdownMenu(more, onDismissRequest = { more = false }) {
+                    androidx.compose.material3.DropdownMenuItem(text = { Text("Add to favourites") },
+                        leadingIcon = { Icon(Icons.Rounded.Favorite, null) }, onClick = {
+                            more = false
+                            val list = picked
+                            store.launch { list.forEach { if (!store.isFavourite(it.id)) store.setFavourite(it, true) } }
+                            store.playback.notes.tryEmit("${list.size} added to favourites"); done()
+                        })
+                    val silent = picked.filter { !it.isReady }
+                    if (silent.isNotEmpty()) androidx.compose.material3.DropdownMenuItem(text = { Text("Get the audio for ${silent.size}") },
+                        leadingIcon = { Icon(Icons.Rounded.CloudDownload, null) }, onClick = {
+                            more = false
+                            store.launch { store.playback.notes.tryEmit(store.api.fetchAudio(trackIds = silent.map { it.id }).said) }
+                            done()
+                        })
+                    androidx.compose.material3.DropdownMenuItem(text = { Text("Remove from the library…") },
+                        leadingIcon = { Icon(Icons.Rounded.DeleteForever, null) }, onClick = { more = false; removing = true })
                 }
-                IconButton(onClick = { adding = true }) { Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add these to a playlist") }
-                IconButton(onClick = {
-                    val list = picked
-                    store.launch { list.forEach { if (!store.isFavourite(it.id)) store.setFavourite(it, true) } }
-                    store.playback.notes.tryEmit("${list.size} added to favourites"); done()
-                }) { Icon(Icons.Rounded.Favorite, "Favourite these") }
-                IconButton(onClick = { removing = true }) { Icon(Icons.Rounded.DeleteForever, "Remove these from the library") }
             }
         }
     }

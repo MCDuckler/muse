@@ -111,6 +111,21 @@
 		file_server
 	}
 
+	# The native Android app (the android branch): its build, and what it is, which the app
+	# reads to update itself. Beside the Flutter APK, under names of their own.
+	handle /wetowl-android.apk {
+		header Content-Type application/vnd.android.package-archive
+		header Content-Disposition "attachment; filename=wetowl-android.apk"
+		root * /dl
+		file_server
+	}
+	handle /wetowl-android.json {
+		header Content-Type application/json
+		header Cache-Control "no-cache"
+		root * /dl
+		file_server
+	}
+
 	# Mail Coach (uni mail to-do list; systemd `mailcoach`, private repo MCDuckler/mailcoach).
 	# It binds the compose gateway, so only Caddy reaches it. The old Mail Coach iPhone app
 	# talks to this path; Pendler (below) serves the same thing under its own host.

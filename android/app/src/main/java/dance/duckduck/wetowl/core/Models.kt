@@ -55,6 +55,8 @@ data class Track(
     val gainDb: Double? = null,
     val failReason: String? = null,
     val itemId: Int? = null,
+    /** Its place on the list it came from, where the list gives one. */
+    val pos: Int? = null,
     val origin: String? = null,
     val source: String? = null,
 ) {
@@ -65,7 +67,8 @@ data class Track(
     val isFailed: Boolean get() = state == "failed"
 
     /** Which row of a queue this is: a song can sit in one twice. */
-    val rowKey: String get() = itemId?.let { "i$it" } ?: "t$id"
+    /** Which row this is, unique in its list: a song on a list twice is two rows. */
+    val rowKey: String get() = itemId?.let { "i$it" } ?: pos?.let { "p$it" } ?: "t$id"
 
     companion object {
         fun from(o: JsonObject) = Track(
@@ -83,6 +86,7 @@ data class Track(
             gainDb = o.dbl("gain_db"),
             failReason = o.str("fail_reason"),
             itemId = o.int("item_id"),
+            pos = o.int("pos"),
             origin = o.str("origin"),
             source = o.str("source"),
         )
@@ -160,6 +164,11 @@ data class Playlist(
     val stationFresh: Float? = null,
     /** Songs on a mirrored list nothing was found for. */
     val unmatched: Int = 0,
+    /** Everybody here may add to it, not only its owner. */
+    val openEdit: Boolean = false,
+    /** Where it stands on its shelf (the box, or its folder) in your own order. */
+    val placePos: Int? = null,
+    val createdAt: String? = null,
 ) {
     val isFavourites get() = kind == "favourites"
     val shownName get() = if (isFavourites) "Favourites" else name
@@ -187,6 +196,9 @@ data class Playlist(
                 lastOpenedAt = o.str("last_opened_at"),
                 stationFresh = o.obj("station")?.dbl("fresh")?.toFloat(),
                 unmatched = (o["unmatched"] as? kotlinx.serialization.json.JsonArray)?.size ?: o.int("unmatched") ?: 0,
+                openEdit = o.bool("open_edit") ?: false,
+                placePos = o.int("place_pos"),
+                createdAt = o.str("created_at"),
             )
         }
     }

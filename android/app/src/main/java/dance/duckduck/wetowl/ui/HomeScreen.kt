@@ -94,11 +94,11 @@ fun HomeScreen(bottom: PaddingValues) {
                         Text(greeting().uppercase(), style = Kicker, color = MaterialTheme.colorScheme.primary)
                         Text(user ?: "", style = MaterialTheme.typography.headlineLarge)
                     }
-                    IconButton(onClick = { go.open("people") }) { Icon(Icons.Rounded.Group, "People") }
                     IconButton(onClick = { devicesOpen = true }) { Icon(Icons.Rounded.Devices, "Where it plays") }
                     IconButton(onClick = go::settings) { Icon(Icons.Rounded.Settings, "Settings") }
                 }
             }
+            item { UpdateBanner() }
             item { ElsewhereBanner { devicesOpen = true } }
             item { JamBanner { go.queue() } }
             now.track?.let { t ->
@@ -146,7 +146,8 @@ fun HomeScreen(bottom: PaddingValues) {
             }
             if (history.isNotEmpty()) {
                 item { SectionLabel("Played lately") }
-                items(history.take(20), key = { "h${it.id}" }) { t ->
+                // Played lately: the same song more than once is normal, so keyed by place.
+                items(history.take(20).size, key = { "h$it" }) { hi -> val t = history[hi]
                     SongRow(t, onClick = { store.play(history, history.indexOf(t), "Played lately") },
                         lit = t.id == now.track?.id, modifier = Modifier.padding(horizontal = 8.dp))
                 }
@@ -183,7 +184,7 @@ private fun QueueTile(q: QueueState, playing: Boolean, onClick: () -> Unit) {
 private fun PickTile(p: Pick, all: List<Pick>, section: String) {
     val store = LocalStore.current
     val url = p.track?.let { store.api.coverUrl(it, small = false) } ?: store.api.absolute(p.hit?.coverUrl)
-    Column(Modifier.width(140.dp).clickable {
+    SongTile(p.track, onClick = {
         store.launch {
             // Only the one tapped is brought in from outside; the rest of the shelf that
             // is here already plays after it.
@@ -192,13 +193,13 @@ private fun PickTile(p: Pick, all: List<Pick>, section: String) {
             val tracks = if (p.track == null) listOf(tapped) + here else here
             store.play(tracks, tracks.indexOfFirst { it.id == tapped.id }.coerceAtLeast(0), section)
         }
-    }) {
+    }) { Column(Modifier.width(140.dp)) {
         Artwork(url, 140.dp, corner = 20.dp, colour = p.track?.coverColor)
         Spacer(Modifier.height(8.dp))
         Text(p.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(p.artistLine, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
+    } }
 }
 
 /** The week, the house, what is new: each only when it has something to say. */
@@ -217,7 +218,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeExtras(
             LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(top.take(10).size) { i ->
                     val (t, plays) = top[i]
-                    Column(Modifier.width(140.dp).clickable { store.play(top.map { it.first }, i, "Your week") }) {
+                    SongTile(t, onClick = { store.play(top.map { it.first }, i, "Your week") }) { Column(Modifier.width(140.dp)) {
                         Box {
                             TrackArt(t, 140.dp, corner = 20.dp, small = false)
                             Text("${i + 1}", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary,
@@ -227,7 +228,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeExtras(
                         Text(t.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text("$plays plays · ${t.artistLine}", style = MaterialTheme.typography.bodySmall, maxLines = 1,
                             overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    } }
                 }
             }
         }
@@ -276,15 +277,35 @@ private fun androidx.compose.foundation.lazy.LazyListScope.homeExtras(
             LazyRow(contentPadding = PaddingValues(horizontal = 18.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 items(fresh.size) { i ->
                     val t = fresh[i]
-                    Column(Modifier.width(120.dp).clickable { store.play(fresh, i, "New in the library") }) {
+                    SongTile(t, onClick = { store.play(fresh, i, "New in the library") }) { Column(Modifier.width(120.dp)) {
                         TrackArt(t, 120.dp, corner = 18.dp, small = false)
                         Spacer(Modifier.height(6.dp))
                         Text(t.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(t.artistLine, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    } }
                 }
             }
         }
+    }
+}
+
+/** A newer WetOwl, fetched and ready: said once at the top of Home, installed with a tap. */
+@Composable
+private fun UpdateBanner() {
+    val store = LocalStore.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val u = store.updater.available.collectAsState().value ?: return
+    store.updater.ready.collectAsState().value ?: return
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
+        .tonal(corner = 20.dp, color = MaterialTheme.colorScheme.primaryContainer)
+        .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text("A new WetOwl is ready", style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Text(u.notes ?: u.versionName, style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+        }
+        androidx.compose.material3.TextButton(onClick = { store.updater.install(context) }) { Text("Install") }
     }
 }

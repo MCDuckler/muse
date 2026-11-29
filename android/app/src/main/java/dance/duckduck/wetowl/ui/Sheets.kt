@@ -281,53 +281,6 @@ private fun CoverDonorDialog(forSong: Track, onPick: (Track) -> Unit, onDismiss:
     )
 }
 
-@Composable
-fun AddToPlaylistDialog(tracks: List<Track>, onDone: () -> Unit) {
-    val store = LocalStore.current
-    val lists by store.playlists.collectAsState()
-    var naming by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDone,
-        title = { Text(if (naming) "New playlist" else "Add to playlist") },
-        text = {
-            if (naming) {
-                OutlinedTextField(name, { name = it }, label = { Text("Name") }, singleLine = true)
-            } else LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                item {
-                    Text("New playlist…", color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.fillMaxWidth().clickable { naming = true }.padding(vertical = 12.dp))
-                }
-                items(lists.filter { it.canEdit }, key = { it.id }) { p ->
-                    Row(Modifier.fillMaxWidth().clickable {
-                        store.launch {
-                            store.api.addToPlaylist(p.id, tracks.map { it.id })
-                            store.playback.notes.tryEmit("Added to ${p.shownName}")
-                            store.refreshPlaylists()
-                        }
-                        onDone()
-                    }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Artwork(store.api.coverUrl(p), 40.dp, corner = 8.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Text(p.shownName, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            if (naming) TextButton(enabled = name.isNotBlank(), onClick = {
-                store.launch {
-                    val id = store.api.createPlaylist(name.trim())
-                    store.api.addToPlaylist(id, tracks.map { it.id })
-                    store.playback.notes.tryEmit("Added to ${name.trim()}")
-                    store.refreshPlaylists()
-                }
-                onDone()
-            }) { Text("Create") } else TextButton(onClick = onDone) { Text("Cancel") }
-        },
-    )
-}
-
 /** Yes or no, before something that cannot be taken back. */
 @Composable
 fun Confirm(title: String, text: String, yes: String, onDone: (Boolean) -> Unit) {

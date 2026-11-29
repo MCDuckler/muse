@@ -75,6 +75,15 @@ class Api(
         url(it, mapOf("size" to if (small) "sm" else "lg", "v" to t.coverVersion)).toString()
     }
 
+    /**
+     * How the house is drawing records at the moment: carried in every disc address, so
+     * a change to the renderer is a new address rather than a stale picture.
+     */
+    @Volatile var sleeveVersion = 0
+
+    /** The cover as a record: the house draws the disc from it, label and grooves. */
+    fun discUrl(t: Track): String? = coverUrl(t, small = false)?.let { "$it&style=disc&r=$sleeveVersion" }
+
     fun coverUrl(p: Playlist): String? = p.coverUrl?.let { url(it, mapOf("v" to p.coverVersion)).toString() }
 
     fun streamUrl(t: Track): String? = t.streamUrl?.let { absolute(it) }
@@ -168,6 +177,13 @@ class Api(
     suspend fun moveInQueue(id: Int, from: Int, to: Int): QueueState =
         QueueState.from(obj("POST", "/queues/$id/move", json = buildJsonObject {
             put("from", from); put("to", to)
+        }))
+
+    /** Several rows at once to [to] (counted without them), kept together and in order. */
+    suspend fun moveManyInQueue(id: Int, froms: List<Int>, to: Int): QueueState =
+        QueueState.from(obj("POST", "/queues/$id/move", json = buildJsonObject {
+            put("from", kotlinx.serialization.json.buildJsonArray { froms.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) } })
+            put("to", to)
         }))
 
     suspend fun removeFromQueue(id: Int, pos: Int): QueueState =

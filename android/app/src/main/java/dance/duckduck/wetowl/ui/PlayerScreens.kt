@@ -1,5 +1,6 @@
 package dance.duckduck.wetowl.ui
 
+import dance.duckduck.wetowl.ui.theme.glassEdge
 import dance.duckduck.wetowl.ui.theme.*
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
@@ -38,7 +39,6 @@ import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.Icon
@@ -67,6 +67,24 @@ import androidx.compose.ui.unit.dp
 import dance.duckduck.wetowl.core.RepeatMode
 import dance.duckduck.wetowl.ui.theme.Kicker
 import kotlinx.coroutines.delay
+
+/**
+ * How far through the song, 0 to 1, as a state to read where it is drawn: reading it in a
+ * draw block repaints that one thing as the song moves, and nothing else.
+ */
+@Composable
+fun rememberProgress(): androidx.compose.runtime.State<Float> {
+    val playback = LocalStore.current.playback
+    val progress = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            val d = playback.durationMs
+            progress.floatValue = if (d > 0) (playback.positionMs.toFloat() / d).coerceIn(0f, 1f) else 0f
+            delay(250)
+        }
+    }
+    return progress
+}
 
 /** Where the song is, read off the player a few times a second while it is on screen. */
 @Composable
@@ -117,7 +135,8 @@ fun MiniPlayer(onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val store = LocalStore.current
     val now by store.playback.now.collectAsState()
     val t = now.track ?: return
-    val (pos, dur) = rememberPosition()
+    // Read in the line's own drawing: the bar is not composed again as the song moves.
+    val progress = rememberProgress()
     Box(
         modifier.fillMaxWidth().padding(horizontal = 12.dp).height(68.dp)
             .tonal(corner = 22.dp)
@@ -140,126 +159,40 @@ fun MiniPlayer(onOpen: () -> Unit, modifier: Modifier = Modifier) {
             }
             IconButton(onClick = store.playback::next) { Icon(Icons.Rounded.SkipNext, "Next") }
         }
-        LinearProgressIndicator(
-            progress = { if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f },
-            modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 22.dp).height(2.dp),
-            color = MaterialTheme.colorScheme.primary, trackColor = Color.Transparent, drawStopIndicator = {},
-        )
-    }
-}
-
-/** The song, whole: the cover moulded out of the room, the transport under it. */
-@Composable
-fun NowPlayingScreen(onClose: () -> Unit, onQueue: () -> Unit) {
-    val store = LocalStore.current
-    val go = LocalGo.current
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val now by store.playback.now.collectAsState()
-    val favs by store.favourites.collectAsState()
-    val raw = now.track
-    if (raw == null) { onClose(); return }
-    val t = store.edited(raw)
-    val (pos, dur) = rememberPosition()
-    var seeking by remember { mutableStateOf<Float?>(null) }
-    var menu by remember { mutableStateOf(false) }
-    val scheme = MaterialTheme.colorScheme
-    val wash = parseHex(t.coverColor) ?: scheme.primary
-    val press by animateFloatAsState(if (now.playing) 1f else 0.94f, label = "breathe")
-    var drag by remember { mutableFloatStateOf(0f) }
-    var words by remember { mutableStateOf(false) }
-    var sleeve by remember { mutableStateOf(false) }
-    var sleeping by remember { mutableStateOf(false) }
-    var devicesOpen by remember { mutableStateOf(false) }
-    val sleep by store.playback.sleep.collectAsState()
-
-    Box(
-        Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(lerp(scheme.background, wash, 0.22f), scheme.background, scheme.background)))
-            .pointerInput(Unit) {
-                detectVerticalDragGestures(onDragEnd = { if (drag > 160) onClose(); drag = 0f }) { _, dy -> drag += dy }
-            },
-    ) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 26.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, "Close", Modifier.size(30.dp)) }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("PLAYING FROM", style = Kicker, color = scheme.onSurfaceVariant)
-                    Text(now.queue?.name ?: "", style = MaterialTheme.typography.titleSmall, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis)
-                }
-                IconButton(onClick = { sleeve = !sleeve; words = false }) {
-                    Icon(Icons.Rounded.Draw, if (sleeve) "Turn the sleeve back" else "Draw on the sleeve",
-                        tint = if (sleeve) scheme.primary else LocalContentColor.current)
-                }
-                IconButton(onClick = { devicesOpen = true }) { Icon(Icons.Rounded.Devices, "Where it plays") }
-                IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
-            }
-            if (sleeve) BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                SleeveBack(t.id, minOf(maxWidth, maxHeight - 64.dp))
-            }
-            else if (words) LyricsPane(t, pos, Modifier.weight(1f))
-            else BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                val side = minOf(maxWidth, maxHeight) * 0.94f * press
-                Box(Modifier.size(side).clickable { words = true }) {
-                    TrackArt(t, side, corner = 28.dp, small = false)
-                }
-            }
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(t.name, style = MaterialTheme.typography.headlineSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { t.album?.let { go.album(it, t.artists.firstOrNull()); onClose() } })
-                    Text(t.artistLine, style = MaterialTheme.typography.bodyLarge, color = scheme.primary, maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.clickable { t.artists.firstOrNull()?.let { go.artist(it); onClose() } })
-                }
-                val fav = t.id in favs
-                IconButton(onClick = { store.launch { store.setFavourite(t, !fav) } }) {
-                    Icon(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        if (fav) "Remove from favourites" else "Add to favourites",
-                        tint = if (fav) scheme.primary else scheme.onSurfaceVariant)
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            val shown = seeking ?: if (dur > 0) pos.toFloat() / dur else 0f
-            SeekBar(shown.coerceIn(0f, 1f), onSeek = { seeking = it },
-                onDone = { seeking?.let { store.playback.seek((it * dur).toLong()) }; seeking = null })
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth()) {
-                Text(formatTime((shown * dur).toLong()).ifEmpty { "0:00" }, style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant)
-                Spacer(Modifier.weight(1f))
-                Text(if (now.buffering) "Loading…" else formatTime(dur), style = MaterialTheme.typography.labelSmall,
-                    color = scheme.onSurfaceVariant)
-            }
-            Row(Modifier.fillMaxWidth().padding(vertical = 18.dp), horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically) {
-                RoundButton(Icons.Rounded.SkipPrevious, "Previous", store.playback::previous, size = 60.dp)
-                RoundButton(if (now.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    if (now.playing) "Pause" else "Play", store.playback::toggle, size = 84.dp, accent = true)
-                RoundButton(Icons.Rounded.SkipNext, "Next", store.playback::next, size = 60.dp)
-            }
-            Row(Modifier.fillMaxWidth().padding(bottom = 18.dp), horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically) {
-                RoundButton(Icons.Rounded.Shuffle, "Shuffle what is coming", store.playback::shuffle, size = 44.dp)
-                val repeat = now.queue?.repeat ?: RepeatMode.OFF
-                RoundButton(if (repeat == RepeatMode.ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                    when (repeat) { RepeatMode.OFF -> "Repeat off"; RepeatMode.ALL -> "Repeat queue"; RepeatMode.ONE -> "Repeat song" },
-                    store.playback::cycleRepeat, size = 44.dp, active = repeat != RepeatMode.OFF)
-                RoundButton(Icons.Rounded.Lyrics, if (words) "Show the cover" else "Words", { words = !words; sleeve = false },
-                    size = 44.dp, active = words)
-                RoundButton(Icons.Rounded.Bedtime, sleepLabel(sleep), { sleeping = true }, size = 44.dp, active = sleep != null)
-                RoundButton(Icons.AutoMirrored.Rounded.QueueMusic, "Up next", onQueue, size = 44.dp)
+        // Where the song is: drawn on the box's own lit edge, as thin as it, along the bottom
+        // and up round both bottom corners, fading in from where each corner meets its side.
+        val ink = MaterialTheme.colorScheme.primary
+        val edgePath = remember { androidx.compose.ui.graphics.Path() }
+        val part = remember { androidx.compose.ui.graphics.Path() }
+        val measure = remember { androidx.compose.ui.graphics.PathMeasure() }
+        androidx.compose.foundation.Canvas(Modifier.matchParentSize()) {
+            val stroke = 1.5.dp.toPx()
+            val r = 22.dp.toPx()
+            val inset = stroke / 2
+            val ri = r - inset
+            val w = size.width
+            val h = size.height
+            edgePath.reset()
+            edgePath.moveTo(inset, h - r)
+            edgePath.arcTo(androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset(r, h - r), ri), 180f, -90f, false)
+            edgePath.lineTo(w - r, h - inset)
+            edgePath.arcTo(androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset(w - r, h - r), ri), 90f, -90f, false)
+            val style = androidx.compose.ui.graphics.drawscope.Stroke(stroke, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+            // Nothing where a corner starts, the full colour by the time it reaches the bottom.
+            val fade = androidx.compose.ui.graphics.Brush.verticalGradient(
+                0f to ink.copy(alpha = 0f), 1f to ink, startY = h - r, endY = h - r * 0.25f)
+            measure.setPath(edgePath, false)
+            val done = measure.length * progress.value
+            if (done > 0f) {
+                part.reset()
+                measure.getSegment(0f, done, part, true)
+                drawPath(part, fade, style = style)
             }
         }
     }
-    if (menu) SongSheet(t, onDismiss = { menu = false }, extra = listOf(
-        SheetAction(Icons.Rounded.Equalizer, "Equalizer") { onClose(); go.open("equalizer") }))
-    if (sleeping) SleepDialog { sleeping = false }
-    if (devicesOpen) DevicesSheet { devicesOpen = false }
 }
 
-private fun sleepLabel(at: Long?): String = when {
+internal fun sleepLabel(at: Long?): String = when {
     at == null -> "Sleep timer"
     at < 0 -> "Stops after this song"
     else -> "Stops in ${((at - System.currentTimeMillis()) / 60_000 + 1)} min"

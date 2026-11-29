@@ -18,6 +18,20 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.click
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasSetTextAction
@@ -166,6 +180,25 @@ class ScreensTest {
         shot("02-home")
     }
 
+    @Test fun playerInShell() {
+        startSignedIn()
+        show { Shell() }
+        settle(ms = 800)
+        val name = store.playback.now.value.track!!.name
+        compose.onAllNodesWithText(name).onLast().performClick()
+        settle(ms = 1200)
+        shot("21-player-with-tabs")
+    }
+
+    @Test fun queueTab() {
+        startSignedIn()
+        show { Shell() }
+        settle(ms = 800)
+        compose.onNodeWithContentDescription("Queue").performClick()
+        settle(ms = 1200)
+        shot("22-queue-tab")
+    }
+
     @Test fun search() {
         startSignedIn()
         show { Shell() }
@@ -185,6 +218,221 @@ class ScreensTest {
         compose.onNodeWithContentDescription("Library").performClick()
         settle(ms = 1200)
         shot("04-library")
+    }
+
+    @Test fun libraryFolderOpen() {
+        startSignedIn()
+        show { Shell() }
+        settle(ms = 300)
+        compose.onNodeWithContentDescription("Library").performClick()
+        settle(ms = 1200)
+        compose.onNodeWithText("Driving").performClick()
+        settle(ms = 600)
+        shot("23-library-folder-open")
+        compose.onNodeWithContentDescription("Folder options").performClick()
+        settle(ms = 600)
+        shot("24-folder-menu")
+    }
+
+    @Test fun shelvesInEachOrder() {
+        val fav = dance.duckduck.wetowl.core.Playlist(1, "Favourites", kind = "favourites", placePos = 9)
+        val a = dance.duckduck.wetowl.core.Playlist(2, "Alpha", placePos = 2, pinned = true, lastOpenedAt = "2026-11-01")
+        val b = dance.duckduck.wetowl.core.Playlist(3, "beta", placePos = 0, lastOpenedAt = "2026-11-20")
+        val c = dance.duckduck.wetowl.core.Playlist(4, "Gamma", placePos = null, kind = "spotify")
+        val all = listOf(c, b, a, fav)
+        fun ids(s: LibrarySort) = shelfOrder(all, s).map { it.id }
+        // Favourites always first; your own order ignores pins; the rest put pins next.
+        org.junit.Assert.assertEquals(listOf(1, 3, 2, 4), ids(LibrarySort.HAND))
+        org.junit.Assert.assertEquals(listOf(1, 2, 3, 4), ids(LibrarySort.NAME))
+        org.junit.Assert.assertEquals(listOf(1, 2, 3, 4), ids(LibrarySort.RECENT))
+        org.junit.Assert.assertEquals(listOf(1, 2, 3, 4), ids(LibrarySort.SOURCE))
+    }
+
+    @Test fun picking() {
+        startSignedIn()
+        show { Shell() }
+        settle(ms = 300)
+        compose.onNodeWithContentDescription("Queue").performClick()
+        settle(ms = 1000)
+        store.selection.value = store.playback.now.value.queue!!.items.take(3)
+        settle(ms = 600)
+        shot("27-picking")
+    }
+
+    @Test fun playlistPicker() {
+        startSignedIn()
+        val two = store.playback.now.value.queue!!.items.take(2)
+        show { AddToPlaylistDialog(two) {} }
+        settle(ms = 1200)
+        shot("28-picker")
+        compose.onNodeWithText("Driving").performClick()
+        settle(ms = 400)
+        compose.onNodeWithText("Autobahn").performClick()
+        settle(ms = 400)
+        shot("29-picker-folder-open")
+    }
+
+    @Test fun stopAfterASong() {
+        startSignedIn()
+        show { Shell() }
+        settle(ms = 300)
+        compose.onNodeWithContentDescription("Queue").performClick()
+        settle(ms = 1000)
+        val now = store.playback.now.value
+        val playing = now.track!!
+        // A row further down: marked, and the player not yet told to pause.
+        val later = now.queue!!.items[now.row + 2]
+        store.playback.stopAfter(later.rowKey)
+        settle(ms = 400)
+        org.junit.Assert.assertFalse(store.playback.exo.pauseAtEndOfMediaItems)
+        shot("30-stop-after")
+        // The song playing: the player pauses at its end.
+        store.playback.stopAfter(playing.rowKey)
+        org.junit.Assert.assertTrue(store.playback.exo.pauseAtEndOfMediaItems)
+        store.playback.stopAfter(null)
+        org.junit.Assert.assertFalse(store.playback.exo.pauseAtEndOfMediaItems)
+    }
+
+    @Test fun swipeRightPlaysNext() {
+        startSignedIn()
+        val t = store.playback.now.value.queue!!.items[4]
+        show { androidx.compose.foundation.layout.Column { SongRow(t, onClick = {}) } }
+        settle(ms = 400)
+        val before = house.asked.size
+        compose.onNodeWithText(t.name).performTouchInput { swipeRight() }
+        settle(until = { house.asked.drop(before).any { it.startsWith("POST /queues/") } }, ms = 3000)
+        org.junit.Assert.assertTrue("a swipe right asks the house to put it next: ${house.asked.drop(before)}",
+            house.asked.drop(before).any { it.startsWith("POST /queues/") })
+    }
+
+    @Test fun tappingTheTabAgainResetsIt() {
+        startSignedIn()
+        show { Shell() }
+        settle(ms = 300)
+        compose.onNodeWithContentDescription("Library").performClick()
+        settle(ms = 800)
+        compose.onNodeWithText("Artists").performClick()
+        settle(ms = 800)
+        compose.onNodeWithContentDescription("Library").performClick()
+        settle(ms = 1000)
+        shot("31-library-again")
+    }
+
+    @Test fun playerSettings() {
+        startSignedIn()
+        show { PlayerSettingsScreen(PaddingValues(bottom = 24.dp)) }
+        settle(ms = 500)
+        shot("32-player-settings")
+    }
+
+    @Test fun seekBars() {
+        startSignedIn()
+        store.prefs.setLiveChoice("np_seekbar", "squiggle")
+        show { NowPlayingScreen(onClose = {}, onQueue = {}) }
+        settle(ms = 1000)
+        shot("33-squiggle")
+        store.prefs.setLiveChoice("np_seekbar", "solid")
+        settle(ms = 500)
+        shot("34-solid")
+        store.prefs.setLiveChoice("np_seekbar", "wave")
+    }
+
+    @Test fun queueDenseAndAway() {
+        startSignedIn()
+        store.prefs.setLiveChoice("queue_rows", "dense")
+        show { Shell() }
+        settle(ms = 300)
+        compose.onNodeWithContentDescription("Queue").performClick()
+        settle(ms = 1000)
+        shot("35-queue-dense")
+        store.prefs.setLiveChoice("queue_rows", "roomy")
+        settle(ms = 400)
+        compose.onAllNodes(androidx.compose.ui.test.hasScrollToIndexAction()).onLast().performScrollToIndex(8)
+        settle(ms = 800)
+        shot("36-queue-away")
+    }
+
+    @Test fun squigglePlaying() {
+        startSignedIn()
+        store.prefs.setLiveChoice("np_seekbar", "squiggle")
+        show {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().padding(24.dp)) {
+                WaveBar(1, 0.6f, loading = false, modifier = Modifier.fillMaxWidth(), playing = true, onSeek = {}, onDone = {})
+            }
+        }
+        settle(ms = 1500)
+        shot("37-squiggle-playing")
+        store.prefs.setLiveChoice("np_seekbar", "wave")
+    }
+
+    @Test fun seekBarSeeksWhereTouched() {
+        startSignedIn()
+        var version by androidx.compose.runtime.mutableIntStateOf(1)
+        var at = -1f
+        var doneWith = 0
+        show {
+            androidx.compose.foundation.layout.Box(Modifier.fillMaxSize().padding(24.dp)) {
+                val v = version
+                WaveBar(1, 0.1f, loading = false, modifier = Modifier.fillMaxWidth().testTag("bar"),
+                    onSeek = { at = it }, onDone = { doneWith = v })
+            }
+        }
+        settle(ms = 300)
+        // Composed again, with a new "let go": the bar must use this one, not the first.
+        version = 2
+        settle(ms = 300)
+        compose.onNodeWithTag("bar").performTouchInput { click(androidx.compose.ui.geometry.Offset(width * 0.75f, height / 2f)) }
+        settle(ms = 300)
+        org.junit.Assert.assertEquals(0.75f, at, 0.02f)
+        org.junit.Assert.assertEquals("the newest handler is used", 2, doneWith)
+    }
+
+    @Test fun swipingTheShelfPlaysThatRecord() {
+        startSignedIn()
+        val now = store.playback.now.value
+        val next = now.queue!!.items[now.row + 1]
+        // The record would turn for as long as it plays, and a test waits for a still screen.
+        store.prefs.setLiveFlag("np_record", false)
+        show { NowPlayingScreen(onClose = {}, onQueue = {}) }
+        settle(ms = 800)
+        // Leftwards across the middle of the shelf: the next record comes to the middle.
+        compose.onRoot().performTouchInput {
+            swipe(androidx.compose.ui.geometry.Offset(width * 0.8f, height * 0.4f),
+                androidx.compose.ui.geometry.Offset(width * 0.15f, height * 0.4f), durationMillis = 300)
+        }
+        // The test house's audio is not real, so the player moves on past it by itself: what is
+        // checked is that the swipe went to exactly that record.
+        val went = { store.playback.log.value.any { "(${next.rowKey})" in it } }
+        settle(until = went, ms = 3000)
+        org.junit.Assert.assertTrue("the swipe plays the record swiped to; log: ${store.playback.log.value.takeLast(6)}", went())
+        settle(ms = 800)
+        shot("38-shelf-after-swipe")
+        store.prefs.setLiveFlag("np_record", true)
+    }
+
+    @Test fun recordBackInItsSleeve() {
+        startSignedIn()
+        show { NowPlayingScreen(onClose = {}, onQueue = {}) }
+        settle(ms = 1500)
+        compose.onRoot().performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 2f, height * 0.45f)) }
+        settle(ms = 1200)
+        shot("39-record-in-sleeve")
+    }
+
+    @Test fun peopleTab() {
+        startSignedIn()
+        show { Shell() }
+        settle(ms = 300)
+        compose.onNodeWithContentDescription("People").performClick()
+        settle(ms = 1500)
+        shot("25-people")
+    }
+
+    @Test fun personPage() {
+        startSignedIn()
+        show { PersonScreen(7, PaddingValues(bottom = 24.dp)) }
+        settle(ms = 1500)
+        shot("26-person")
     }
 
     @Test fun playlist() {
@@ -301,7 +549,9 @@ class ScreensTest {
         startSignedIn()
         show { NowPlayingScreen(onClose = {}, onQueue = {}) }
         settle(ms = 600)
-        compose.onNodeWithContentDescription("Draw on the sleeve").performClick()
+        compose.onNodeWithContentDescription("More").performClick()
+        settle(ms = 400)
+        compose.onNodeWithText("Draw on the sleeve").performClick()
         settle(until = { house.asked.any { it.endsWith("/marks") } }, ms = 3000)
         settle(ms = 600)
         shot("19-sleeve")
