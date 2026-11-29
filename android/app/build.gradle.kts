@@ -1,4 +1,5 @@
 import java.util.Properties
+import java.time.Duration
 import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -30,7 +31,7 @@ android {
         // since 2020 (above the hours-based codes the first builds had), so two builds in the
         // same hour are still two versions.
         val built = ZonedDateTime.now(ZoneOffset.UTC)
-        versionCode = 30_000_000 + java.time.Duration.between(
+        versionCode = 30_000_000 + Duration.between(
             ZonedDateTime.of(2020, 1, 1, 0, 0, 0, 0, ZoneOffset.UTC), built).toMinutes().toInt()
         versionName = "0.7 · " + built.format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
         buildConfigField("String", "BUILD_STAMP", "\"${System.getenv("WO_BUILD_STAMP") ?: "dev"}\"")
