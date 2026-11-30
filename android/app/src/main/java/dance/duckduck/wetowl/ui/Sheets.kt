@@ -1,5 +1,7 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.ExpandLess
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -122,7 +124,31 @@ fun SongSheet(t: Track, onDismiss: () -> Unit, extra: List<SheetAction> = emptyL
             SheetItem(Icons.Rounded.AutoAwesome, "More like this") {
                 onDismiss(); go.open("similar/${t.id}?title=${android.net.Uri.encode(t.name)}")
             }
-            t.artists.firstOrNull()?.let { a ->
+            if (t.artists.size > 1) {
+                // Several: one row that opens into each of them, rather than a row apiece.
+                var artistsOpen by remember { mutableStateOf(false) }
+                Row(Modifier.fillMaxWidth().clickable { artistsOpen = !artistsOpen }.padding(horizontal = 24.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Person, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.width(18.dp))
+                    Text("Go to an artist", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Text("${t.artists.size}", style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(if (artistsOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
+                }
+                androidx.compose.animation.AnimatedVisibility(artistsOpen) {
+                    Column {
+                        t.artists.forEach { a ->
+                            Row(Modifier.fillMaxWidth().clickable { onDismiss(); go.artist(a) }
+                                .padding(start = 66.dp, end = 24.dp, top = 11.dp, bottom = 11.dp)) {
+                                Text(a, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                }
+            } else t.artists.firstOrNull()?.let { a ->
                 SheetItem(Icons.Rounded.Person, "Go to $a") { onDismiss(); go.artist(a) }
             }
             t.album?.takeIf { it.isNotBlank() }?.let { al ->

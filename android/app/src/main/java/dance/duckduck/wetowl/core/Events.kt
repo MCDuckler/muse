@@ -41,6 +41,9 @@ class Events(private val api: Api, private val scope: CoroutineScope) {
         if (job?.isActive == true) return
         job = scope.launch(Dispatchers.IO) {
             var backoff = 1_000L
+            // Failures in a row: the first after a good spell is usually only the line that
+            // died while the phone slept, and the next try a second later gets through.
+            var failed = 0
             while (isActive) {
                 if (api.token == null) { delay(2_000); continue }
                 try {
@@ -54,7 +57,7 @@ class Events(private val api: Api, private val scope: CoroutineScope) {
                             val line = source.readUtf8Line() ?: break
                             when {
                                 line.isEmpty() -> {
-                                    if (name == "hello") { backoff = 1_000L; reachable.value = true; connected.tryEmit(Unit) }
+                                    if (name == "hello") { backoff = 1_000L; failed = 0; reachable.value = true; connected.tryEmit(Unit) }
                                     else if (data.isNotEmpty()) runCatching {
                                         _events.tryEmit(Event(name, Api.JSON.parseToJsonElement(data.toString()).jsonObject))
                                     }
@@ -71,7 +74,7 @@ class Events(private val api: Api, private val scope: CoroutineScope) {
                     }
                 } catch (e: Exception) {
                     if (!isActive) break
-                    if (e is java.io.IOException && e.message?.startsWith("events ") != true) reachable.value = false
+                    if (e is java.io.IOException && e.message?.startsWith("events ") != true && ++failed >= 2) reachable.value = false
                 }
                 delay(backoff)
                 backoff = (backoff * 2).coerceAtMost(60_000L)

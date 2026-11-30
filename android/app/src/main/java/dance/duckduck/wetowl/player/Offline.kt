@@ -93,25 +93,46 @@ class Offline(private val context: Context, private val api: Api, private val sc
 
     private fun idOf(d: Download) = d.request.id.removePrefix("track-").toIntOrNull()
 
+    private var recountJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * What is on the phone, counted again — at most a few times a second, and the reading
+     * of the downloads' records off the main thread. Every download's every change asks for
+     * this: with a big list being kept that was hundreds of reads a second, on the thread
+     * that draws, which froze the app while the music (elsewhere) played on.
+     */
+    private var recountAgain = false
+
     private fun recount() {
-        val done = mutableSetOf<Int>()
-        val going = mutableMapOf<Int, Float>()
-        runCatching {
-            manager.downloadIndex.getDownloads().use { c ->
-                while (c.moveToNext()) {
-                    val d = c.download
-                    val id = idOf(d) ?: continue
-                    if (d.state == Download.STATE_COMPLETED) done += id
+        // A change while a count is under way is counted again after it, not dropped.
+        if (recountJob?.isActive == true) { recountAgain = true; return }
+        recountJob = scope.launch {
+          do {
+            recountAgain = false
+            kotlinx.coroutines.delay(250)
+            val (done, space) = withContext(Dispatchers.IO) {
+                val done = mutableSetOf<Int>()
+                runCatching {
+                    manager.downloadIndex.getDownloads().use { c ->
+                        while (c.moveToNext()) {
+                            val d = c.download
+                            val id = idOf(d) ?: continue
+                            if (d.state == Download.STATE_COMPLETED) done += id
+                        }
+                    }
                 }
+                done to runCatching { cache.cacheSpace }.getOrDefault(0L)
             }
+            val going = mutableMapOf<Int, Float>()
+            for (d in manager.currentDownloads) {
+                val id = idOf(d) ?: continue
+                if (d.state != Download.STATE_COMPLETED) going[id] = d.percentDownloaded.coerceAtLeast(0f)
+            }
+            if (onPhone.value != done) onPhone.value = done
+            if (keeping.value != going) keeping.value = going
+            bytes.value = space
+          } while (recountAgain)
         }
-        for (d in manager.currentDownloads) {
-            val id = idOf(d) ?: continue
-            if (d.state != Download.STATE_COMPLETED) going[id] = d.percentDownloaded.coerceAtLeast(0f)
-        }
-        onPhone.value = done
-        keeping.value = going
-        bytes.value = runCatching { cache.cacheSpace }.getOrDefault(0L)
     }
 
     fun isKept(key: String) = kept.value.any { it.key == key }
@@ -136,27 +157,47 @@ class Offline(private val context: Context, private val api: Api, private val sc
         manager.removeAllDownloads()
     }
 
-    /** Every song on a kept list asked for; every song on none let go. */
+    private var syncJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * Every song on a kept list asked for; every song on none let go. The list is worked
+     * out off the main thread, the service started once (not once per song: hundreds of
+     * service starts in a row were what froze the app on keeping a big playlist), and the
+     * songs handed to the manager in small batches between frames.
+     */
     fun sync() {
-        val want = kept.value.flatMap { it.tracks }.associateBy { it.id }
-        for ((id, t) in want) {
-            val url = api.streamUrl(t) ?: continue
-            if (id in onPhone.value) continue
-            val req = DownloadRequest.Builder(cacheKey(id), Uri.parse(url))
-                .setCustomCacheKey(cacheKey(id)).setData(t.name.toByteArray()).build()
-            if (useService) runCatching {
-                androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(context, OfflineService::class.java, req, false)
-            }.onFailure { manager.addDownload(req) }
-            else manager.addDownload(req)
-        }
-        runCatching {
-            manager.downloadIndex.getDownloads().use { c ->
-                val drop = mutableListOf<String>()
-                while (c.moveToNext()) { val d = c.download; if (idOf(d) !in want.keys) drop += d.request.id }
-                drop.forEach(manager::removeDownload)
+        syncJob?.cancel()
+        syncJob = scope.launch {
+            val lists = kept.value
+            val have = onPhone.value
+            val (adds, drops) = withContext(Dispatchers.IO) {
+                val want = lists.flatMap { it.tracks }.associateBy { it.id }
+                val adds = want.mapNotNull { (id, t) ->
+                    if (id in have) return@mapNotNull null
+                    val url = api.streamUrl(t) ?: return@mapNotNull null
+                    DownloadRequest.Builder(cacheKey(id), Uri.parse(url))
+                        .setCustomCacheKey(cacheKey(id)).setData(t.name.toByteArray()).build()
+                }
+                val drops = mutableListOf<String>()
+                runCatching {
+                    manager.downloadIndex.getDownloads().use { c ->
+                        while (c.moveToNext()) { val d = c.download; if (idOf(d) !in want.keys) drops += d.request.id }
+                    }
+                }
+                adds to drops
             }
+            adds.forEachIndexed { i, req ->
+                if (i == 0 && useService) runCatching {
+                    // The first through the service, which starts it (in the foreground, with
+                    // its notification); the rest straight to the manager it runs.
+                    androidx.media3.exoplayer.offline.DownloadService.sendAddDownload(context, OfflineService::class.java, req, false)
+                }.onFailure { manager.addDownload(req) }
+                else manager.addDownload(req)
+                if (i % 40 == 39) kotlinx.coroutines.yield()
+            }
+            drops.forEach(manager::removeDownload)
+            recount()
         }
-        recount()
     }
 
     /** Kept lists read again from the house, for the ones that are playlists. */

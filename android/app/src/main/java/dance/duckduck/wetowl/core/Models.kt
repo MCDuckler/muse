@@ -59,6 +59,9 @@ data class Track(
     val pos: Int? = null,
     val origin: String? = null,
     val source: String? = null,
+    /** A row's name on a list without row ids (a playlist): the song and which time on the
+     *  list it is, so moving it about keeps its name where its place number would not. */
+    val slot: String? = null,
 ) {
     /** The title without the artist or "(Official Video)" glued onto it. */
     val name: String get() = displayTitle?.takeIf { it.isNotBlank() } ?: title
@@ -68,7 +71,7 @@ data class Track(
 
     /** Which row of a queue this is: a song can sit in one twice. */
     /** Which row this is, unique in its list: a song on a list twice is two rows. */
-    val rowKey: String get() = itemId?.let { "i$it" } ?: pos?.let { "p$it" } ?: "t$id"
+    val rowKey: String get() = itemId?.let { "i$it" } ?: slot ?: pos?.let { "p$it" } ?: "t$id"
 
     companion object {
         fun from(o: JsonObject) = Track(
@@ -151,6 +154,15 @@ fun serviceName(kind: String): String = when (kind) {
     else -> kind.replaceFirstChar { it.uppercase() }
 }
 
+/** Each row named by its song and how many times that song came before it on the list. */
+fun slotted(tracks: List<Track>): List<Track> {
+    val seen = HashMap<Int, Int>()
+    return tracks.map { t ->
+        val n = seen.merge(t.id, 1, Int::plus)!!
+        if (t.itemId != null) t else t.copy(slot = "s${t.id}#$n")
+    }
+}
+
 data class Playlist(
     val id: Int,
     val name: String,
@@ -188,7 +200,7 @@ data class Playlist(
     companion object {
         fun from(o: JsonObject): Playlist {
             val list = o.arr("items")
-            val tracks = list?.let { it.objects(Track::from) }
+            val tracks = list?.let { it.objects(Track::from) }?.let(::slotted)
             return Playlist(
                 id = o.int("id")!!,
                 name = o.str("name") ?: "",

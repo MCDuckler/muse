@@ -144,6 +144,7 @@ import dance.duckduck.wetowl.core.refreshStation
 import dance.duckduck.wetowl.ui.theme.Kicker
 import dance.duckduck.wetowl.ui.theme.RoundButton
 import dance.duckduck.wetowl.ui.theme.tonal
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -655,6 +656,9 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
     var attempt by remember { mutableIntStateOf(0) }
     var menu by remember { mutableStateOf(false) }
     var suggested by remember { mutableStateOf<List<Track>>(emptyList()) }
+    // Moves sent one after another, in the order they were made.
+    val movingLock = remember { kotlinx.coroutines.sync.Mutex() }
+    var moving by remember { mutableIntStateOf(0) }
     LaunchedEffect(id, attempt) {
         try { p = store.api.playlist(id); error = null } catch (e: ApiError) { error = e.message }
     }
@@ -677,9 +681,15 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
                 overlay = overlay,
                 onTap = { i -> store.play(tracks, i, list.shownName) },
                 onMove = if (editable && list.sort == "manual") { from, to ->
+                    // On screen at once; the house's own order read back once the last move is in.
+                    p = list.copy(tracks = tracks.toMutableList().apply { add(to, removeAt(from)) })
+                    moving++
                     store.launch {
-                        store.api.movePlaylistItem(list.id, from, to)
-                        p = store.api.playlist(list.id)
+                        try {
+                            movingLock.withLock { store.api.movePlaylistItem(list.id, from, to) }
+                        } finally {
+                            if (--moving == 0) p = store.api.playlist(list.id)
+                        }
                     }
                 } else null,
                 // No swipe to take a song off: too easy to do by accident on a list somebody made

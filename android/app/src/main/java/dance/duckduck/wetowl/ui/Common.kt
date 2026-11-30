@@ -150,6 +150,8 @@ fun SongRow(
     swipeNext: Boolean = true,
     /** How tightly the row sits: 0 roomy, 1 compact, 2 dense. The cover stays, smaller. */
     density: Int = 0,
+    /** The song's length at the end of the row (a setting, for queues and playlists). */
+    showLength: Boolean = false,
 ) {
     val art = when (density) { 2 -> 34.dp; 1 -> 40.dp; else -> 48.dp }
     val store = LocalStore.current
@@ -231,6 +233,10 @@ fun SongRow(
             }
             // No running time on every row: a list of songs reads cleaner without a column
             // of numbers down its side, and the player says how long the song is.
+            if (showLength) t.durationMs?.takeIf { it > 0 }?.let { ms ->
+                Text(formatTime(ms), style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp, end = 2.dp))
+            }
             trailing?.invoke()
             if (showMenu) {
                 // Smaller in the tighter sizes: the button's touch area is what kept every row tall.

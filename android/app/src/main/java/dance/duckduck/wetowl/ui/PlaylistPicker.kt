@@ -1,5 +1,6 @@
 package dance.duckduck.wetowl.ui
 
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
@@ -52,22 +53,32 @@ import dance.duckduck.wetowl.core.removeFromPlaylist
  * flips it, and Save does every change together. Folders are headings that start
  * closed, saying how many lists in them are ticked. A port of Flutter's playlist picker.
  */
+/** Which lists held these songs when last asked, by the songs: shown at once next time. */
+private val heldCache = java.util.Collections.synchronizedMap(object : LinkedHashMap<List<Int>, Map<Int, Int>>(32, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<List<Int>, Map<Int, Int>>?) = size > 64
+})
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddToPlaylistDialog(tracks: List<Track>, onDone: () -> Unit) {
+fun AddToPlaylistDialog(songs: List<Track>, onDone: () -> Unit) {
     val store = LocalStore.current
+    // Fixed when it opens, whatever the screen behind it goes on to show.
+    val tracks = remember { songs }
     val lists by store.playlists.collectAsState()
     val folders by store.folders.collectAsState()
     // How many of the songs each list already has; what was asked for, by list.
-    var held by remember { mutableStateOf<Map<Int, Int>?>(null) }
+    var held by remember { mutableStateOf(heldCache[tracks.map { it.id }]) }
     val wanted = remember { mutableStateMapOf<Int, Boolean>() }
     val open = remember { mutableStateMapOf<Int, Boolean>() }
     var saving by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
     val ids = tracks.map { it.id }
     LaunchedEffect(Unit) {
-        store.refreshPlaylists()
-        held = runCatching { store.api.playlistsHolding(ids) }.getOrDefault(emptyMap())
+        // Both at once rather than one after the other; the ticks from the last time these
+        // songs were asked about show straight away, and are put right when the answer comes.
+        launch { store.refreshPlaylists() }
+        runCatching { store.api.playlistsHolding(ids) }.onSuccess { held = it; heldCache[ids] = it }
+            .onFailure { if (held == null) held = emptyMap() }
     }
 
     fun stateOf(p: Playlist): ToggleableState {
@@ -98,6 +109,7 @@ fun AddToPlaylistDialog(tracks: List<Track>, onDone: () -> Unit) {
             try {
                 adding.forEach { store.api.addToPlaylist(it.id, ids) }
                 removing.forEach { store.api.removeFromPlaylist(it.id, ids) }
+                heldCache.remove(ids)
                 store.refreshPlaylists()
                 val what = if (tracks.size == 1) tracks.first().name else "${tracks.size} songs"
                 store.playback.notes.tryEmit(when {

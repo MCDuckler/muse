@@ -60,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -120,7 +121,8 @@ fun NowPlayingScreen(onClose: () -> Unit, onQueue: () -> Unit, bottom: Dp? = nul
     ) {
         Column(Modifier.fillMaxSize().statusBarsPadding()
             .then(if (bottom != null) Modifier.padding(bottom = bottom) else Modifier.navigationBarsPadding())
-            .padding(horizontal = 14.dp),
+            // The tab bar's own inset: the panel's edges stand right over the bar's.
+            .padding(horizontal = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             // The way out, the queue it is playing from (and the way into it), where it plays.
             Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -165,11 +167,17 @@ private fun Credits(t: Track, onClose: () -> Unit) {
         Text(t.name, maxLines = 1, textAlign = TextAlign.Center,
             style = MaterialTheme.typography.headlineSmall, color = scheme.onSurface,
             modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1500, velocity = 36.dp))
-        Text(t.artistLine, maxLines = 1, textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.titleMedium, color = scheme.primary,
-            modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1500, velocity = 36.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .clickable { t.artists.firstOrNull()?.let { go.artist(it); onClose() } }.padding(horizontal = 4.dp))
+        // Each name its own link: a song by several goes to whichever is tapped.
+        Row(Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1500, velocity = 36.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val names = t.artists.ifEmpty { listOf(t.artistLine) }
+            names.forEachIndexed { i, a ->
+                Text(a, maxLines = 1, style = MaterialTheme.typography.titleMedium, color = scheme.primary,
+                    modifier = Modifier.clip(RoundedCornerShape(6.dp))
+                        .clickable(enabled = t.artists.isNotEmpty()) { go.artist(a); onClose() }.padding(horizontal = 4.dp))
+                if (i < names.lastIndex) Text(",", style = MaterialTheme.typography.titleMedium, color = scheme.primary.copy(alpha = 0.7f))
+            }
+        }
         t.album?.takeIf { it.isNotBlank() }?.let { album ->
             Text(album, maxLines = 1, textAlign = TextAlign.Center,
                 style = MaterialTheme.typography.bodyMedium,
@@ -199,14 +207,14 @@ private fun PlayerPanel(t: Track, words: Boolean, onWords: () -> Unit, onSleeve:
     var menu by remember { mutableStateOf(false) }
     var sleeping by remember { mutableStateOf(false) }
     var volume by remember { mutableStateOf(false) }
-    val icon = 24.dp
+    val icon = 26.dp
 
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(30.dp))
         .background(Brush.verticalGradient(listOf(scheme.surfaceContainerHighest.copy(alpha = 0.85f),
             scheme.surfaceContainer.copy(alpha = 0.92f))))
         .border(1.5.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.04f))),
             RoundedCornerShape(30.dp))
-        .padding(horizontal = 8.dp, vertical = 8.dp)) {
+        .padding(horizontal = 10.dp, vertical = 12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val fav = t.id in favs
             IconButton(onClick = { store.launch { store.setFavourite(t, !fav) } }) {
@@ -267,8 +275,12 @@ private fun PlayerPanel(t: Track, words: Boolean, onWords: () -> Unit, onSleeve:
             }
         }
     }
-    if (adding) AddToPlaylistDialog(listOf(t)) { adding = false }
-    if (menu) SongSheet(t, onDismiss = { menu = false }, extra = listOf(
+    // The song as it was when the button was pressed: the next one starting while the
+    // picker or the menu is open must not change what they act on.
+    val addingFor = remember(adding) { t }
+    val menuFor = remember(menu) { t }
+    if (adding) AddToPlaylistDialog(listOf(addingFor)) { adding = false }
+    if (menu) SongSheet(menuFor, onDismiss = { menu = false }, extra = listOf(
         SheetAction(Icons.Rounded.Draw, "Draw on the sleeve") { onSleeve() }))
     if (sleeping) SleepDialog { sleeping = false }
     if (volume) VolumeDialog { volume = false }
@@ -455,10 +467,14 @@ private fun PositionRow(t: Track, buffering: Boolean, playing: Boolean) {
     var seeking by remember { mutableStateOf<Float?>(null) }
     var landing by remember { mutableStateOf<Float?>(null) }
     val actual = if (dur > 0) pos.toFloat() / dur else 0f
+    // Let go of the spot only once the position this bar draws has caught up with it. It is
+    // read a few times a second; asking the player directly said "there" before the drawn
+    // value had moved, and for a moment the bar went back to where the song had been.
+    val drawn by rememberUpdatedState(actual)
     LaunchedEffect(landing) {
         val target = landing ?: return@LaunchedEffect
-        kotlinx.coroutines.withTimeoutOrNull(1500) {
-            while (kotlin.math.abs(store.playback.positionMs.toFloat() / store.playback.durationMs.coerceAtLeast(1) - target) > 0.01f) delay(60)
+        kotlinx.coroutines.withTimeoutOrNull(2500) {
+            while (kotlin.math.abs(drawn - target) > 0.012f) delay(40)
         }
         landing = null
     }

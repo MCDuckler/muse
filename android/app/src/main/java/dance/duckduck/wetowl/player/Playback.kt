@@ -304,14 +304,27 @@ class Playback(
         applyGain()
     }
 
+    /**
+     * Moves already drawn but not yet answered. While there are any, an answer (or a
+     * refresh) describes a list older than the one on screen: laying it down would snap
+     * rows back and forth. Only the answer to the last one is taken.
+     */
+    private val unanswered = java.util.concurrent.atomic.AtomicInteger()
+
     /** Run a change against the house, one at a time, and take its answer. */
-    private fun change(what: String, op: suspend () -> QueueState?) {
-        if (isLocal) { notes.tryEmit("Playing from the phone: the queue changes again once the house is back"); return }
+    private fun change(what: String, drawn: Boolean = false, op: suspend () -> QueueState?) {
+        if (isLocal) {
+            if (drawn) unanswered.decrementAndGet()
+            notes.tryEmit("Playing from the phone: the queue changes again once the house is back"); return
+        }
         scope.launch {
             ops.withLock {
                 try {
-                    op()?.let { reconcile(it) }
+                    val q = op()
+                    val left = if (drawn) unanswered.decrementAndGet() else unanswered.get()
+                    if (q != null && left <= 0) reconcile(q)
                 } catch (e: ApiError) {
+                    if (drawn) unanswered.decrementAndGet()
                     notes.tryEmit("$what: ${e.message}")
                     refresh()
                 }
@@ -395,7 +408,8 @@ class Playback(
         _now.value = _now.value.copy(queue = q.copy(items = items), row = items.indexOfFirst {
             it.rowKey == _now.value.track?.rowKey
         })
-        change("Moving") { api.moveInQueue(q.id, q.windowFrom + from, q.windowFrom + to) }
+        unanswered.incrementAndGet()
+        change("Moving", drawn = true) { api.moveInQueue(q.id, q.windowFrom + from, q.windowFrom + to) }
     }
 
     /** Picked rows dragged as one, to [to] among the rows that stay. */
@@ -408,7 +422,8 @@ class Playback(
         _now.value = _now.value.copy(queue = q.copy(items = items), row = items.indexOfFirst {
             it.rowKey == _now.value.track?.rowKey
         })
-        change("Moving") { api.moveManyInQueue(q.id, froms.map { q.windowFrom + it }, q.windowFrom + to) }
+        unanswered.incrementAndGet()
+        change("Moving", drawn = true) { api.moveManyInQueue(q.id, froms.map { q.windowFrom + it }, q.windowFrom + to) }
     }
 
     fun remove(row: Int) {
@@ -426,6 +441,18 @@ class Playback(
         change("Repeat") { api.setRepeat(q.id, q.repeat.next) }
     }
 
+    /** The queue playing is gone (deleted): nothing on, nothing to come back to. */
+    fun forget() {
+        scope.launch {
+            ops.withLock {
+                stopWaiting()
+                exo.stop()
+                exo.clearMediaItems()
+                publish(queue = null, row = -1)
+            }
+        }
+    }
+
     fun clear(origin: String? = null) {
         val q = _now.value.queue ?: return
         change("Clearing") { api.clearQueue(q.id, origin) }
@@ -439,8 +466,10 @@ class Playback(
                 // Only if that is still the queue on: something else (a handover, a jam)
                 // may have put another on while this was waiting its turn.
                 if (_now.value.queue?.id != id) return@withLock
+                // A move on screen is still on its way: its answer brings the list.
+                if (unanswered.get() > 0) return@withLock
                 runCatching { api.queue(id, around = _now.value.queue?.let { it.windowFrom + _now.value.row }) }
-                    .onSuccess { if (_now.value.queue?.id == id) reconcile(it) }
+                    .onSuccess { if (_now.value.queue?.id == id && unanswered.get() <= 0) reconcile(it) }
             }
         }
     }
@@ -515,8 +544,11 @@ class Playback(
         rereadJob = scope.launch {
             kotlinx.coroutines.delay(400)
             ops.withLock {
+                // A move on screen still on its way: its own answer brings the list, and this
+                // one would put the rows (and the one playing) back where they were for a moment.
+                if (unanswered.get() > 0) return@withLock
                 runCatching { api.queue(q.id, around = q.windowFrom + _now.value.row.coerceAtLeast(0)) }
-                    .onSuccess { if (_now.value.queue?.id == q.id) reconcile(it) }
+                    .onSuccess { if (_now.value.queue?.id == q.id && unanswered.get() <= 0) reconcile(it) }
             }
         }
     }
@@ -530,7 +562,9 @@ class Playback(
 
     /** Taken from another screen that already holds the house's answer. */
     fun adopt(q: QueueState) {
-        if (q.id == _now.value.queue?.id) scope.launch { ops.withLock { reconcile(q) } }
+        if (q.id == _now.value.queue?.id) scope.launch {
+            ops.withLock { if (unanswered.get() <= 0 && q.id == _now.value.queue?.id) reconcile(q) }
+        }
     }
 
     /** Details of a song changed (an edit): every copy of it in the queue shows them. */

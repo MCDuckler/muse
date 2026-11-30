@@ -363,7 +363,13 @@ internal fun Shell() {
             }
 
             val reachable by store.events.reachable.collectAsState()
-            AnimatedVisibility(!reachable, modifier = Modifier.align(Alignment.TopCenter),
+            // Said only once it has lasted: coming back to the app, the old line is found dead
+            // and a new one is up a moment later, and that moment is not worth a red banner.
+            var down by remember { mutableStateOf(false) }
+            LaunchedEffect(reachable) {
+                if (reachable) down = false else { kotlinx.coroutines.delay(3000); down = true }
+            }
+            AnimatedVisibility(down, modifier = Modifier.align(Alignment.TopCenter),
                 enter = slideInVertically { -it } + fadeIn(), exit = slideOutVertically { -it } + fadeOut()) {
                 Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer).statusBarsPadding()
                     .clickable { go.open("offline") }.padding(horizontal = 18.dp, vertical = 8.dp),

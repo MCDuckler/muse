@@ -186,11 +186,15 @@ fun SettingsScreen(bottom: PaddingValues) {
         }
         SectionLabel("Queue rows")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
+            Column {
             ChoiceList("queue_rows", "roomy", listOf(
                 "roomy" to ("Roomy" to "A big cover, room around each song"),
                 "compact" to ("Compact" to "More songs on the screen"),
                 "dense" to ("Dense" to "As many as fit, the covers small"),
             ))
+            LiveSwitch("song_lengths", "Song lengths", "How long each song is, at the end of its row in queues and playlists",
+                default = false)
+            }
         }
         SectionLabel("Colour")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {

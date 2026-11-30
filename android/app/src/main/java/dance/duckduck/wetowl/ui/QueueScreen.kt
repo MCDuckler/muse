@@ -6,6 +6,9 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.StopCircle
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,24 +103,21 @@ fun QueueScreen(overlay: Dp) {
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(queues, key = { it.id }) { q ->
-                val selected = q.id == (looking ?: playingId)
-                FilterChip(
-                    selected = selected,
-                    onClick = { looking = if (q.id == playingId) null else q.id },
-                    label = { Text(q.sharedFrom?.let { "$it's jam" } ?: "${q.name} · ${q.total}") },
-                    leadingIcon = if (q.id == playingId && now.playing) {
-                        { Icon(Icons.Rounded.GraphicEq, null, Modifier.size(16.dp)) }
-                    } else null,
-                    shape = RoundedCornerShape(14.dp),
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.primary),
-                )
+                QueuePill(q, selected = q.id == (looking ?: playingId), playingNow = now.playing,
+                    isPlayingQueue = q.id == playingId,
+                    onTap = { looking = if (q.id == playingId) null else q.id },
+                    onRename = { naming = q },
+                    onLooked = { looking = null })
             }
             item {
-                FilterChip(selected = false, onClick = { making = true }, label = { Text("New queue") },
-                    leadingIcon = { Icon(Icons.Rounded.Add, null, Modifier.size(16.dp)) }, shape = RoundedCornerShape(14.dp))
+                Row(Modifier.clip(RoundedCornerShape(14.dp))
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                    .clickable { making = true }
+                    .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("New queue", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
         val id = looking
@@ -156,15 +156,16 @@ private fun PlayingQueue(overlay: Dp, onRename: (QueueState) -> Unit) {
     val now by store.playback.now.collectAsState()
     val stopAfter by store.playback.stopAfterKey.collectAsState()
     val q = now.queue
-    if (q == null || q.items.isEmpty()) {
+    if (q == null) {
         Empty("Nothing queued. Play a list, a record or a song, and it shows up here.")
         return
     }
+    if (q.items.isEmpty()) {
+        Empty("Nothing in “${q.name}” yet. Play a list, a record or a song, or hold its name above to delete it.")
+        return
+    }
     QueueHeader(
-        text = buildString {
-            append("${q.total} songs")
-            if (q.isWindowed) append(" · showing ${q.items.size} around where you are")
-        },
+        text = queueLine(q),
         playing = true,
         onPlay = null,
         menu = { close ->
@@ -244,7 +245,7 @@ private fun QueuePreview(id: Int, overlay: Dp, onPlayed: () -> Unit, onRename: (
         return
     }
     QueueHeader(
-        text = "Not playing · ${queue.total} songs",
+        text = "Not playing · " + queueLine(queue),
         playing = false,
         onPlay = if (queue.items.isEmpty()) null else ({
             scope.launch { runCatching { store.playback.open(id) }; onPlayed() }
@@ -255,6 +256,9 @@ private fun QueuePreview(id: Int, overlay: Dp, onPlayed: () -> Unit, onRename: (
             DropdownMenuItem({ Text("Delete this queue") }, onClick = { close(); confirmDelete = true })
         },
     )
+    // The delete question is asked whatever the queue holds: an empty one is the one most
+    // likely to be deleted (it used to be asked only after the songs, so never for none).
+    if (confirmDelete) DeleteQueueDialog(queue, onDismiss = { confirmDelete = false }, onDeleted = onPlayed)
     if (queue.items.isEmpty()) { Empty("Nothing in this queue yet."); return }
     QueueList(
         rows = queue.items,
@@ -276,16 +280,85 @@ private fun QueuePreview(id: Int, overlay: Dp, onPlayed: () -> Unit, onRename: (
             take { store.api.moveManyInQueue(id, froms.map { queue.windowFrom + it }, queue.windowFrom + to) }
         },
     )
-    if (confirmDelete) AlertDialog(
-        onDismissRequest = { confirmDelete = false },
-        title = { Text("Delete “${queue.name}”?") },
-        text = { Text("The songs stay in your library; only the queue goes.") },
+}
+
+/** "212 songs · 13 h 40 min": the length added up from the songs (about, when only part is here). */
+private fun queueLine(q: QueueState): String {
+    val known = q.items.mapNotNull { it.durationMs?.takeIf { d -> d > 0 } }
+    val songs = if (q.total == 1) "1 song" else "${q.total} songs"
+    if (known.isEmpty()) return songs
+    val ms = if (q.isWindowed) known.average() * q.total else known.sum().toDouble()
+    val min = (ms / 60_000).toLong()
+    val length = if (min >= 60) "${min / 60} h ${min % 60} min" else "$min min"
+    return "$songs · ${if (q.isWindowed) "about " else ""}$length"
+}
+
+/** Asked before a queue goes: the songs stay, the queue does not. */
+@Composable
+private fun DeleteQueueDialog(q: QueueState, onDismiss: () -> Unit, onDeleted: () -> Unit = {}) {
+    val store = LocalStore.current
+    val playing = store.playback.now.collectAsState().value.queue?.id == q.id
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete “${q.name}”?") },
+        text = { Text(if (playing) "It is the one playing: the music stops. The songs stay in your library."
+            else "The songs stay in your library; only the queue goes.") },
         confirmButton = { TextButton(onClick = {
-            confirmDelete = false
-            store.launch { store.api.deleteQueue(id); store.refreshQueues(); onPlayed() }
+            onDismiss()
+            store.launch {
+                store.api.deleteQueue(q.id)
+                if (playing) store.playback.forget()
+                store.refreshQueues(); onDeleted()
+            }
         }) { Text("Delete") } },
-        dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** A queue's pill: tapped, looked at; held, what can be done to it. */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+private fun QueuePill(q: QueueState, selected: Boolean, playingNow: Boolean, isPlayingQueue: Boolean,
+                      onTap: () -> Unit, onRename: () -> Unit, onLooked: () -> Unit) {
+    val store = LocalStore.current
+    val scheme = MaterialTheme.colorScheme
+    var menu by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    Box {
+        Row(Modifier.clip(RoundedCornerShape(14.dp))
+            .background(if (selected) scheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+            .border(1.dp, if (selected) androidx.compose.ui.graphics.Color.Transparent else scheme.outlineVariant, RoundedCornerShape(14.dp))
+            .combinedClickable(onClick = onTap, onLongClick = {
+                haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true
+            })
+            .padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (isPlayingQueue && playingNow) {
+                Icon(Icons.Rounded.GraphicEq, null, Modifier.size(16.dp), tint = scheme.primary)
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(q.sharedFrom?.let { "$it's jam" } ?: "${q.name} · ${q.total}", style = MaterialTheme.typography.labelLarge,
+                color = if (selected) scheme.onPrimaryContainer else scheme.onSurfaceVariant)
+        }
+        DropdownMenu(menu, onDismissRequest = { menu = false }) {
+            if (!isPlayingQueue && q.total > 0) DropdownMenuItem({ Text("Play") }, onClick = {
+                menu = false; store.launch { store.playback.open(q.id); onLooked() }
+            })
+            if (q.sharedFrom == null) DropdownMenuItem({ Text("Rename…") }, onClick = { menu = false; onRename() })
+            if (q.total > 0) DropdownMenuItem({ Text("Save as playlist") }, onClick = {
+                menu = false; store.launch {
+                    store.api.saveQueueAsPlaylist(q.id, q.name); store.refreshPlaylists()
+                    store.playback.notes.tryEmit("Saved “${q.name}”")
+                }
+            })
+            if (q.total > 0 && q.sharedFrom == null) DropdownMenuItem({ Text("Clear") }, onClick = {
+                menu = false
+                if (isPlayingQueue) store.playback.clear() else store.launch { store.api.clearQueue(q.id); store.refreshQueues() }
+            })
+            if (q.sharedFrom == null) DropdownMenuItem({ Text("Delete…") }, onClick = { menu = false; deleting = true })
+        }
+    }
+    if (deleting) DeleteQueueDialog(q, onDismiss = { deleting = false }, onDeleted = onLooked)
 }
 
 @Composable
@@ -296,17 +369,23 @@ private fun QueueHeader(
     menu: @Composable (close: () -> Unit) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 4.dp, top = 6.dp, bottom = 4.dp),
+    // A slim line: what the queue is and how long, the play button and the menu small beside it.
+    Row(Modifier.fillMaxWidth().height(36.dp).padding(start = 20.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (!playing) Icon(Icons.Rounded.Visibility, null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(18.dp).padding(end = 2.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(16.dp).padding(end = 2.dp))
+        Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(start = if (playing) 0.dp else 6.dp))
-        if (onPlay != null) FilledTonalButton(onClick = onPlay) {
-            Icon(Icons.Rounded.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Play")
+        if (onPlay != null) FilledTonalButton(onClick = onPlay, modifier = Modifier.height(30.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp)) {
+            Icon(Icons.Rounded.PlayArrow, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp))
+            Text("Play", style = MaterialTheme.typography.labelLarge)
         }
         Box {
-            IconButton(onClick = { open = true }) { Icon(Icons.Rounded.MoreVert, "Queue actions") }
+            IconButton(onClick = { open = true }, modifier = Modifier.size(36.dp)) {
+                Icon(Icons.Rounded.MoreVert, "Queue actions", Modifier.size(20.dp))
+            }
             DropdownMenu(open, onDismissRequest = { open = false }) { menu { open = false } }
         }
     }
@@ -357,6 +436,7 @@ internal fun QueueList(
     val density = when (store.prefs.liveChoice("queue_rows", "roomy").collectAsState().value) {
         "dense" -> 2; "compact" -> 1; else -> 0
     }
+    val lengths by store.prefs.liveFlag("song_lengths", false).collectAsState()
     // Where the song playing is, and whether it is on screen: scrolled away from, a button
     // appears that goes back to it, pointing the way it is.
     val litKey = rows.getOrNull(litRow)?.rowKey
@@ -376,7 +456,8 @@ internal fun QueueList(
     }
     val scope = rememberCoroutineScope()
     Box(Modifier.fillMaxSize()) {
-    LazyColumn(state = list, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = overlay + 16.dp),
+    // Room above the first row, so the fade at the top lies over nothing rather than over it.
+    LazyColumn(state = list, contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 14.dp, bottom = overlay + 16.dp),
         modifier = Modifier.fillMaxSize()) {
         header?.invoke(this)
         itemsIndexed(shown, key = { _, t -> t.rowKey }) { i, t ->
@@ -408,6 +489,7 @@ internal fun QueueList(
                             extraActions = extraActions?.invoke(t).orEmpty(),
                             swipeNext = false,
                             density = density,
+                            showLength = lengths,
                             trailing = if (marked(t)) {{
                                 Icon(Icons.Rounded.StopCircle, "The music stops after this one",
                                     tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
@@ -439,7 +521,17 @@ internal fun QueueList(
                                                 } else shown = rows
                                                 store.selection.value = emptyList()
                                                 bundle = emptyList()
-                                            } else if (heldFrom >= 0 && to >= 0 && to != heldFrom) onMove?.invoke(heldFrom, to)
+                                            } else {
+                                                // Where it landed, read by the row it now sits under rather than
+                                                // by number: the list may have changed underneath while it was held.
+                                                val at = shown.indexOfFirst { it.rowKey == heldKey }
+                                                val above = shown.getOrNull(at - 1)?.rowKey
+                                                val rest = rows.filter { it.rowKey != heldKey }
+                                                val under = if (above == null) -1 else rest.indexOfFirst { it.rowKey == above }
+                                                val dest = if (above == null) 0 else if (under >= 0) under + 1 else at.coerceIn(0, rest.size)
+                                                val from = rows.indexOfFirst { it.rowKey == heldKey }
+                                                if (at >= 0 && from >= 0 && dest != from) onMove?.invoke(from, dest)
+                                            }
                                             heldKey = null
                                         },
                                     ).padding(start = 2.dp, end = 4.dp).size(22.dp))
@@ -453,7 +545,7 @@ internal fun QueueList(
         footer?.invoke(this)
     }
     // The top edge fades as the bottom one does: rows slide under softly instead of being cut.
-    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(24.dp)
+    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(16.dp)
         .background(androidx.compose.ui.graphics.Brush.verticalGradient(
             listOf(MaterialTheme.colorScheme.background, androidx.compose.ui.graphics.Color.Transparent))))
     androidx.compose.animation.AnimatedVisibility(away != 0,
