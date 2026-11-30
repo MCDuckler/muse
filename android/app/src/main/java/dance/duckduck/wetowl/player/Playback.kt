@@ -320,7 +320,7 @@ class Playback(
         scope.launch {
             ops.withLock {
                 try {
-                    val q = op()
+                    val q = op()?.let { sameSlice(it) }
                     val left = if (drawn) unanswered.decrementAndGet() else unanswered.get()
                     if (q != null && left <= 0) reconcile(q)
                 } catch (e: ApiError) {
@@ -330,6 +330,17 @@ class Playback(
                 }
             }
         }
+    }
+
+    /**
+     * A long queue's answer is the slice around the house's own cursor, which need not be
+     * the slice on screen: taken as it was, the whole list moved under the finger right
+     * after a drop. The slice that was showing is asked for instead.
+     */
+    private suspend fun sameSlice(a: QueueState): QueueState {
+        val cur = _now.value.queue ?: return a
+        if (!a.isWindowed || cur.id != a.id || a.windowFrom == cur.windowFrom) return a
+        return runCatching { api.queue(a.id, around = cur.windowFrom + cur.items.size / 2) }.getOrDefault(a)
     }
 
     // ------------------------------------------------------------------ putting music on
@@ -650,11 +661,19 @@ class Playback(
     }
 
     private fun saveCursor() {
-        val q = _now.value.queue ?: return
-        if (q.id < 0) return
-        val row = _now.value.row.takeIf { it >= 0 } ?: return
         val pos = exo.currentPosition
-        scope.launch { runCatching { api.setCursor(q.id, q.windowFrom + row, pos) } }
+        // In turn with the moves, and the row read once they are in: said by number while
+        // a move was still on its way, it named a row of the old order, the house took the
+        // wrong song for the one playing, and the next answer put the light on that one.
+        scope.launch {
+            ops.withLock {
+                if (unanswered.get() > 0) return@withLock
+                val q = _now.value.queue ?: return@withLock
+                if (q.id < 0) return@withLock
+                val row = _now.value.row.takeIf { it >= 0 } ?: return@withLock
+                runCatching { api.setCursor(q.id, q.windowFrom + row, pos) }
+            }
+        }
     }
 
     /** A station's queue topped up, and a long queue's window moved, as the end nears. */
@@ -672,7 +691,7 @@ class Playback(
                             api.queue(q.id, around = q.windowFrom + _now.value.row)
                         else -> null
                     }
-                }.getOrNull()?.let { reconcile(it) }
+                }.getOrNull()?.let { if (unanswered.get() <= 0) reconcile(it) }
             }
         }
     }

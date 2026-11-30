@@ -65,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dance.duckduck.wetowl.core.ApiError
@@ -420,6 +421,15 @@ internal fun QueueList(
     var heldFrom by remember { mutableStateOf(-1) }
     // A selection being carried: the rows going with the held one, folded into it.
     var bundle by remember { mutableStateOf<List<Track>>(emptyList()) }
+    // The rows of a bundle just let go: put straight in their place (not flown there from
+    // where they were folded away) and faded in under the one that carried them.
+    var landed by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var landAlpha by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    LaunchedEffect(landed) {
+        if (landed.isEmpty()) return@LaunchedEffect
+        androidx.compose.animation.core.animate(0f, 1f, animationSpec = androidx.compose.animation.core.tween(280)) { v, _ -> landAlpha = v }
+        landed = emptySet()
+    }
     LaunchedEffect(rows) { if (heldKey == null) shown = rows }
     val list = rememberLazyListState()
     val reorder = rememberReorderableLazyListState(
@@ -461,7 +471,9 @@ internal fun QueueList(
         modifier = Modifier.fillMaxSize()) {
         header?.invoke(this)
         itemsIndexed(shown, key = { _, t -> t.rowKey }) { i, t ->
-            ReorderableItem(reorder, key = t.rowKey, enabled = onMove != null) { dragging ->
+            val landing = t.rowKey in landed
+            ReorderableItem(reorder, key = t.rowKey, enabled = onMove != null,
+                animateItemModifier = if (landing) Modifier else Modifier.animateItem()) { dragging ->
                 val at = { rows.indexOfFirst { it.rowKey == t.rowKey } }
                 // Folded into the row being carried: drawn as nothing until it is let go.
                 if (bundle.size > 1 && t.rowKey != heldKey && bundle.any { it.rowKey == t.rowKey }) {
@@ -478,7 +490,8 @@ internal fun QueueList(
                     }),
                     onRemove = onRemove?.let { remove -> { val i = at(); if (i >= 0) remove(i) } },
                 ) {
-                    Box(Modifier.background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHighest
+                    Box(Modifier.then(if (landing) Modifier.graphicsLayer { alpha = landAlpha } else Modifier)
+                        .background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHighest
                         else MaterialTheme.colorScheme.background, RoundedCornerShape(16.dp))) {
                         // The row stays under the bundle while it is carried: its handle is what the
                         // finger is holding, and taking it away mid-drag ends the drag right there.
@@ -516,10 +529,12 @@ internal fun QueueList(
                                                     .filter { it >= 0 }.sorted()
                                                 val stay = rows.filter { r -> bundle.none { it.rowKey == r.rowKey } }
                                                 if (to >= 0) {
+                                                    landAlpha = 0f
+                                                    landed = others
                                                     shown = stay.take(to) + bundle + stay.drop(to)
                                                     onMoveMany?.invoke(froms, to)
                                                 } else shown = rows
-                                                store.selection.value = emptyList()
+                                                // They stay picked: moved together, they may well go on together.
                                                 bundle = emptyList()
                                             } else {
                                                 // Where it landed, read by the row it now sits under rather than

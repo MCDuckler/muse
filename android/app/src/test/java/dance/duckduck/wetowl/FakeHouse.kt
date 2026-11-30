@@ -48,12 +48,33 @@ class FakeHouse {
         append(""""source":"youtube"}""")
     }
 
-    private fun queue(id: Int, name: String, ids: List<Int>, cursor: Int = 0) =
+    private fun queue(id: Int, name: String, ids: List<Int>, cursor: Int = 0,
+                      items: List<Int> = ids.indices.map { 100 * id + it }) =
         """{"id":$id,"name":"$name","cursor_index":$cursor,"position_ms":61000,"rev":3,"repeat":"all",
-            "total":${ids.size},"window_from":0,"items":[${ids.mapIndexed { i, s -> track(songs[s - 1], 100 * id + i) }.joinToString(",")}]}"""
+            "total":${ids.size},"window_from":0,"items":[${ids.mapIndexed { i, s -> track(songs[s - 1], items[i]) }.joinToString(",")}]}"""
+
+    /** "Tonight", as the house keeps it: (song, row) in order. Moves change it, as they do the house's. */
+    val tonight: MutableList<Pair<Int, Int>> = java.util.Collections.synchronizedList(
+        listOf(1, 3, 4, 2, 6, 10, 9, 5, 8).mapIndexed { i, s -> s to 100 + i }.toMutableList())
+
+    /** How long the house takes to answer a move: drags made meanwhile race its answer. */
+    @Volatile var moveDelayMs = 0L
+
+    private fun moved(body: String) {
+        val o = kotlinx.serialization.json.Json.parseToJsonElement(body) as kotlinx.serialization.json.JsonObject
+        val from = o["from"]!!
+        val froms = (if (from is kotlinx.serialization.json.JsonArray) from.map { it.toString().toInt() } else listOf(from.toString().toInt())).sorted()
+        val to = o["to"]!!.toString().toInt()
+        synchronized(tonight) {
+            val block = froms.map { tonight[it] }
+            val rest = tonight.filterIndexed { i, _ -> i !in froms }
+            val at = to.coerceIn(0, rest.size)
+            tonight.clear(); tonight.addAll(rest.take(at) + block + rest.drop(at))
+        }
+    }
 
     private val queues get() = mapOf(
-        1 to queue(1, "Tonight", listOf(1, 3, 4, 2, 6, 10, 9, 5, 8), cursor = 1),
+        1 to synchronized(tonight) { queue(1, "Tonight", tonight.map { it.first }, cursor = tonight.indexOfFirst { it.second == 101 }, items = tonight.map { it.second }) },
         2 to queue(2, "Gym", listOf(8, 5, 6)),
         3 to queue(3, "Sunday", listOf(10, 2)),
     )
@@ -177,6 +198,10 @@ class FakeHouse {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.url.encodedPath
                 synchronized(asked) { asked.add("${request.method} $path") }
+                if (path == "/queues/1/move") {
+                    if (moveDelayMs > 0) Thread.sleep(moveDelayMs)
+                    moved(request.body?.utf8() ?: "{}")
+                }
                 val text = body(path, request.url.query) ?: "{}"
                 return MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body(text).build()
             }

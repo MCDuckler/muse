@@ -282,7 +282,41 @@ class ScreensTest {
         carry(1, 700f)
         org.junit.Assert.assertEquals("both picked rows went together", listOf(1, 3), moved?.first)
         org.junit.Assert.assertTrue("they went further down: $moved", (moved?.second ?: 0) > 1)
-        org.junit.Assert.assertTrue("and are not picked any more", store.selection.value.isEmpty())
+        org.junit.Assert.assertEquals("and are still picked", 2, store.selection.value.size)
+    }
+
+    @Test fun singleDragsLandWhereDroppedAndStay() {
+        startSignedIn()
+        house.moveDelayMs = 400
+        show { Shell() }
+        settle(ms = 300)
+        compose.onNodeWithContentDescription("Queue").performClick()
+        settle(ms = 1000)
+        fun order() = store.playback.now.value.queue!!.items.map { it.rowKey }
+        fun carry(handle: Int, by: Float) {
+            compose.onAllNodesWithContentDescription("Hold to move", useUnmergedTree = true)[handle].performTouchInput {
+                swipe(center, center + androidx.compose.ui.geometry.Offset(0f, by), durationMillis = 700)
+            }
+            settle(ms = 150)
+        }
+        // Several in a row, each before the house has answered the last.
+        val moves = listOf(0 to 260f, 4 to -200f, 2 to 240f, 6 to -330f)
+        for ((h, by) in moves) {
+            val before = order()
+            val key = before[h]
+            carry(h, by)
+            val after = order()
+            org.junit.Assert.assertEquals("the others keep their order ($h by $by)", before - key, after - key)
+            org.junit.Assert.assertNotEquals("the one carried moved ($h by $by)", before.indexOf(key), after.indexOf(key))
+        }
+        val drawn = order()
+        settle(until = { house.asked.count { it.endsWith("/move") } >= moves.size }, ms = 6000)
+        settle(ms = 1500)
+        val houseKeys = synchronized(house.tonight) { house.tonight.map { "i${it.second}" } }
+        org.junit.Assert.assertEquals("the house has what was drawn", drawn, houseKeys)
+        org.junit.Assert.assertEquals("and the app still shows it", drawn, order())
+        val shown = compose.onAllNodesWithContentDescription("Hold to move", useUnmergedTree = true).fetchSemanticsNodes().size
+        org.junit.Assert.assertTrue(shown > 0)
     }
 
     @Test fun playlistPicker() {

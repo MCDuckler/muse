@@ -137,7 +137,10 @@ fun SongSheet(t: Track, onDismiss: () -> Unit, extra: List<SheetAction> = emptyL
                     Icon(if (artistsOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null,
                         tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
                 }
-                androidx.compose.animation.AnimatedVisibility(artistsOpen) {
+                // Opening downwards from the row, not growing out of a corner.
+                androidx.compose.animation.AnimatedVisibility(artistsOpen,
+                    enter = androidx.compose.animation.expandVertically(expandFrom = Alignment.Top) + androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.shrinkVertically(shrinkTowards = Alignment.Top) + androidx.compose.animation.fadeOut()) {
                     Column {
                         t.artists.forEach { a ->
                             Row(Modifier.fillMaxWidth().clickable { onDismiss(); go.artist(a) }
