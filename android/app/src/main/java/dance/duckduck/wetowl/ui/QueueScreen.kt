@@ -430,7 +430,10 @@ internal fun QueueList(
         androidx.compose.animation.core.animate(0f, 1f, animationSpec = androidx.compose.animation.core.tween(280)) { v, _ -> landAlpha = v }
         landed = emptySet()
     }
-    LaunchedEffect(rows) { if (heldKey == null) shown = rows }
+    // Taken again whenever the list changes and whenever a row is let go: a drop that sends
+    // no move (or one turned down) otherwise left the screen in the dragged order while the
+    // list itself was not, and every drag after it was read against rows that weren't there.
+    LaunchedEffect(rows, heldKey) { if (heldKey == null) shown = rows }
     val list = rememberLazyListState()
     val reorder = rememberReorderableLazyListState(
         list,

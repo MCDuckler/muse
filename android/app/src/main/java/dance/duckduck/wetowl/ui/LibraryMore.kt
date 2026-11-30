@@ -680,16 +680,28 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
                 litRow = tracks.indexOfFirst { it.id == now.track?.id },
                 overlay = overlay,
                 onTap = { i -> store.play(tracks, i, list.shownName) },
-                onMove = if (editable && list.sort == "manual") { from, to ->
-                    // On screen at once; the house's own order read back once the last move is in.
-                    p = list.copy(tracks = tracks.toMutableList().apply { add(to, removeAt(from)) })
-                    moving++
+                onMove = if (editable && list.sort == "manual") move@{ from, to ->
+                    // On screen at once, from the list as it is now (not as it was drawn).
+                    val cur = p ?: return@move
+                    val rows = cur.tracks.orEmpty()
+                    if (from !in rows.indices || to !in rows.indices) return@move
+                    p = cur.copy(tracks = rows.toMutableList().apply { add(to, removeAt(from)) })
+                    val mine = ++moving
                     store.launch {
-                        try {
-                            movingLock.withLock { store.api.movePlaylistItem(list.id, from, to) }
-                        } finally {
-                            if (--moving == 0) p = store.api.playlist(list.id)
+                        val failed = runCatching { movingLock.withLock { store.api.movePlaylistItem(list.id, from, to) } }.exceptionOrNull()
+                        // The house's order read back only if nothing has moved since. A long list
+                        // takes a while to read: taken after a later move, it put that move back
+                        // on screen, the next drag was counted against the wrong order, and the
+                        // house moved the songs beside the one carried.
+                        if (moving != mine) return@launch
+                        val fresh = runCatching { store.api.playlist(list.id) }.getOrNull()
+                        if (fresh != null && moving == mine) {
+                            val now = p
+                            // The same order: the rows on screen kept as they are, so a song on
+                            // the list twice keeps its name and nothing is drawn again.
+                            p = if (now != null && now.tracks.orEmpty().map { it.id } == fresh.tracks.orEmpty().map { it.id }) now else fresh
                         }
+                        failed?.let { throw it }
                     }
                 } else null,
                 // No swipe to take a song off: too easy to do by accident on a list somebody made

@@ -319,6 +319,42 @@ class ScreensTest {
         org.junit.Assert.assertTrue(shown > 0)
     }
 
+    @Test fun quickDragsOnASlowLongPlaylistMoveTheSongCarried() {
+        startSignedIn()
+        house.playlistReadDelayMs = 2500
+        show { dance.duckduck.wetowl.ui.PlaylistScreen(9, PaddingValues()) }
+        settle(until = { compose.onAllNodesWithContentDescription("Hold to move", useUnmergedTree = true).fetchSemanticsNodes().size > 3 }, ms = 4000)
+        val titles = (0 until 10).map { house.title(it) }.toSet()
+        // The rows' titles from top to bottom, as drawn.
+        fun drawn() = compose.onAllNodes(androidx.compose.ui.test.hasText("", substring = true), useUnmergedTree = true)
+            .fetchSemanticsNodes()
+            .mapNotNull { n -> n.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }?.joinToString("")
+                ?.takeIf { it in titles }?.let { it to n.boundsInRoot.top } }
+            .sortedBy { it.second }.map { it.first }
+        val carried = mutableListOf<String>()
+        fun carry(handle: Int, by: Float, then: Long) {
+            carried += drawn()[handle]
+            compose.onAllNodesWithContentDescription("Hold to move", useUnmergedTree = true)[handle].performTouchInput {
+                swipe(center, center + androidx.compose.ui.geometry.Offset(0f, by), durationMillis = 600)
+            }
+            settle(ms = then)
+        }
+        // A drop, another while the list is being read back, then one after that read lands.
+        // The second brings a row to the top; the third carries the top row, which an out of
+        // date read had put back to the one that was there before.
+        for ((h, by, then) in listOf(Triple(0, 250f, 700L), Triple(5, -500f, 1900L), Triple(0, 250f, 3000L))) carry(h, by, then)
+        house.playlistReadDelayMs = 0
+        settle(ms = 5000)
+        val house = synchronized(house.gudelaune) { house.gudelaune.map { house.title(it) } }
+        val shown = drawn()
+        val moves = this.house.asked.count { it == "POST /playlists/9/move" }
+        val reads = this.house.asked.count { it == "GET /playlists/9" }
+        org.junit.Assert.assertTrue("moves were sent: $moves, reads $reads", moves >= 3)
+        org.junit.Assert.assertTrue("something is drawn", shown.size > 4)
+        org.junit.Assert.assertEquals("the house has the order drawn", house.take(shown.size), shown)
+        org.junit.Assert.assertEquals("each move took the song carried", carried.take(moves), this.house.movedOnList)
+    }
+
     @Test fun playlistPicker() {
         startSignedIn()
         val two = store.playback.now.value.queue!!.items.take(2)

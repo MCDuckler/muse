@@ -12,6 +12,7 @@ import mockwebserver3.RecordedRequest
 class FakeHouse {
     val server = MockWebServer()
     val asked: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
+    val timed: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
 
     private data class Song(val id: Int, val title: String, val artist: String, val album: String,
                             val secs: Int, val colour: String, val state: String = "ready")
@@ -56,6 +57,17 @@ class FakeHouse {
     /** "Tonight", as the house keeps it: (song, row) in order. Moves change it, as they do the house's. */
     val tonight: MutableList<Pair<Int, Int>> = java.util.Collections.synchronizedList(
         listOf(1, 3, 4, 2, 6, 10, 9, 5, 8).mapIndexed { i, s -> s to 100 + i }.toMutableList())
+
+    /** "gudelaune", 40 rows with songs on it more than once, by song index; moves change it. */
+    val gudelaune: MutableList<Int> = java.util.Collections.synchronizedList(List(40) { (it * 7) % 10 }.toMutableList())
+
+    /** How long reading "gudelaune" takes: a long list is slow to read back. */
+    @Volatile var playlistReadDelayMs = 0L
+
+    fun title(songIndex: Int) = songs[songIndex].title
+
+    /** The song each move on "gudelaune" took, by title, as the house read it. */
+    val movedOnList: MutableList<String> = java.util.concurrent.CopyOnWriteArrayList()
 
     /** How long the house takes to answer a move: drags made meanwhile race its answer. */
     @Volatile var moveDelayMs = 0L
@@ -112,8 +124,13 @@ class FakeHouse {
         path == "/playlists/2" -> """{"id":2,"name":"Warehouse at 4am","kind":"local","cover_url":"/playlists/2/cover","sort":"manual","editable":true,
             "items":[${listOf(6, 4, 1, 3, 7, 9, 10).joinToString(",") { track(songs[it - 1]) }}]}"""
         // A long list with songs on it more than once, as "gudelaune" has: each row its own place.
-        path == "/playlists/9" -> """{"id":9,"name":"gudelaune","kind":"local","sort":"manual","editable":true,
-            "items":[${List(40) { it }.joinToString(",") { i -> track(songs[(i * 7) % songs.size]).replaceFirst("{", "{\"pos\":$i,") }}]}"""
+        path == "/playlists/9" -> {
+            // Read first, then slow to arrive: by the time it does, it may be out of date.
+            val order = synchronized(gudelaune) { gudelaune.toList() }
+            if (playlistReadDelayMs > 0) Thread.sleep(playlistReadDelayMs)
+            """{"id":9,"name":"gudelaune","kind":"local","sort":"manual","editable":true,
+            "items":[${order.withIndex().joinToString(",") { (i, s) -> track(songs[s]).replaceFirst("{", "{\"pos\":$i,") }}]}"""
+        }
         path == "/favourites" -> """{"playlist_id":1,"track_ids":[3,4,6]}"""
         path == "/history" -> "[" + listOf(3, 6, 1, 10, 5).joinToString(",") { track(songs[it - 1]) } + "]"
         path == "/recommend/home" -> """{"sections":[
@@ -198,6 +215,12 @@ class FakeHouse {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.url.encodedPath
                 synchronized(asked) { asked.add("${request.method} $path") }
+                timed += "${System.currentTimeMillis() % 100000} ${request.method} $path"
+                if (path == "/playlists/9/move") {
+                    val o = kotlinx.serialization.json.Json.parseToJsonElement(request.body?.utf8() ?: "{}") as kotlinx.serialization.json.JsonObject
+                    val f = o["from"].toString().toInt(); val t = o["to"].toString().toInt()
+                    synchronized(gudelaune) { val song = gudelaune.removeAt(f); gudelaune.add(t, song); movedOnList += title(song) }
+                }
                 if (path == "/queues/1/move") {
                     if (moveDelayMs > 0) Thread.sleep(moveDelayMs)
                     moved(request.body?.utf8() ?: "{}")
