@@ -434,6 +434,15 @@ internal fun QueueList(
     // no move (or one turned down) otherwise left the screen in the dragged order while the
     // list itself was not, and every drag after it was read against rows that weren't there.
     LaunchedEffect(rows, heldKey) { if (heldKey == null) shown = rows }
+    // What the rows' own callbacks read, always as of now. A row's grip keeps the callbacks
+    // it was first given, and reading the list through them gave the order from before the
+    // last move: let go, the row's old place was sent, and the house moved its neighbour.
+    val rowsNow by androidx.compose.runtime.rememberUpdatedState(rows)
+    val moveNow by androidx.compose.runtime.rememberUpdatedState(onMove)
+    val moveManyNow by androidx.compose.runtime.rememberUpdatedState(onMoveMany)
+    val removeNow by androidx.compose.runtime.rememberUpdatedState(onRemove)
+    val nextNow by androidx.compose.runtime.rememberUpdatedState(onNext)
+    val tapNow by androidx.compose.runtime.rememberUpdatedState(onTap)
     val list = rememberLazyListState()
     val reorder = rememberReorderableLazyListState(
         list,
@@ -477,7 +486,7 @@ internal fun QueueList(
             val landing = t.rowKey in landed
             ReorderableItem(reorder, key = t.rowKey, enabled = onMove != null,
                 animateItemModifier = if (landing) Modifier else Modifier.animateItem()) { dragging ->
-                val at = { rows.indexOfFirst { it.rowKey == t.rowKey } }
+                val at = { rowsNow.indexOfFirst { it.rowKey == t.rowKey } }
                 // Folded into the row being carried: drawn as nothing until it is let go.
                 if (bundle.size > 1 && t.rowKey != heldKey && bundle.any { it.rowKey == t.rowKey }) {
                     Spacer(Modifier.height(0.dp))
@@ -487,11 +496,12 @@ internal fun QueueList(
                     onNext = if (picked.isNotEmpty()) null else ({
                         val i = at()
                         if (i >= 0) {
-                            if (onNext != null) onNext(i) else store.playback.playNext(rows[i])
-                            store.playback.notes.tryEmit("Playing next: ${rows[i].name}")
+                            val n = nextNow
+                            if (n != null) n(i) else store.playback.playNext(rowsNow[i])
+                            store.playback.notes.tryEmit("Playing next: ${rowsNow[i].name}")
                         }
                     }),
-                    onRemove = onRemove?.let { remove -> { val i = at(); if (i >= 0) remove(i) } },
+                    onRemove = if (onRemove == null) null else ({ val i = at(); if (i >= 0) removeNow?.invoke(i) }),
                 ) {
                     Box(Modifier.then(if (landing) Modifier.graphicsLayer { alpha = landAlpha } else Modifier)
                         .background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHighest
@@ -500,7 +510,7 @@ internal fun QueueList(
                         // finger is holding, and taking it away mid-drag ends the drag right there.
                         SongRow(
                             t,
-                            onClick = { onTap(rows.indexOfFirst { it.rowKey == t.rowKey }.coerceAtLeast(0)) },
+                            onClick = { tapNow(rowsNow.indexOfFirst { it.rowKey == t.rowKey }.coerceAtLeast(0)) },
                             lit = t.rowKey == rows.getOrNull(litRow)?.rowKey,
                             extraActions = extraActions?.invoke(t).orEmpty(),
                             swipeNext = false,
@@ -515,28 +525,28 @@ internal fun QueueList(
                                     tint = MaterialTheme.colorScheme.outline,
                                     modifier = Modifier.draggableHandle(
                                         onDragStarted = {
-                                            heldKey = t.rowKey; heldFrom = rows.indexOfFirst { it.rowKey == t.rowKey }
+                                            heldKey = t.rowKey; heldFrom = rowsNow.indexOfFirst { it.rowKey == t.rowKey }
                                             // One of several picked: the others fold into it and travel with it.
                                             val keys = picked.map { it.rowKey }.toSet()
-                                            val going = rows.filter { it.rowKey in keys }
+                                            val going = rowsNow.filter { it.rowKey in keys }
                                             // The list itself is left alone while held (changing it under the
                                             // drag is what froze it): the others are drawn as nothing.
-                                            if (onMoveMany != null && going.size > 1 && t.rowKey in keys) bundle = going
+                                            if (moveManyNow != null && going.size > 1 && t.rowKey in keys) bundle = going
                                         },
                                         onDragStopped = {
                                             val others = bundle.map { it.rowKey }.toSet() - setOfNotNull(heldKey)
                                             val to = shown.filter { it.rowKey !in others }.indexOfFirst { it.rowKey == heldKey }
                                             if (bundle.size > 1) {
                                                 // Where it lands among the rows that stayed, as the house reads it.
-                                                val froms = bundle.map { b -> rows.indexOfFirst { it.rowKey == b.rowKey } }
+                                                val froms = bundle.map { b -> rowsNow.indexOfFirst { it.rowKey == b.rowKey } }
                                                     .filter { it >= 0 }.sorted()
-                                                val stay = rows.filter { r -> bundle.none { it.rowKey == r.rowKey } }
+                                                val stay = rowsNow.filter { r -> bundle.none { it.rowKey == r.rowKey } }
                                                 if (to >= 0) {
                                                     landAlpha = 0f
                                                     landed = others
                                                     shown = stay.take(to) + bundle + stay.drop(to)
-                                                    onMoveMany?.invoke(froms, to)
-                                                } else shown = rows
+                                                    moveManyNow?.invoke(froms, to)
+                                                } else shown = rowsNow
                                                 // They stay picked: moved together, they may well go on together.
                                                 bundle = emptyList()
                                             } else {
@@ -544,11 +554,11 @@ internal fun QueueList(
                                                 // by number: the list may have changed underneath while it was held.
                                                 val at = shown.indexOfFirst { it.rowKey == heldKey }
                                                 val above = shown.getOrNull(at - 1)?.rowKey
-                                                val rest = rows.filter { it.rowKey != heldKey }
+                                                val rest = rowsNow.filter { it.rowKey != heldKey }
                                                 val under = if (above == null) -1 else rest.indexOfFirst { it.rowKey == above }
                                                 val dest = if (above == null) 0 else if (under >= 0) under + 1 else at.coerceIn(0, rest.size)
-                                                val from = rows.indexOfFirst { it.rowKey == heldKey }
-                                                if (at >= 0 && from >= 0 && dest != from) onMove?.invoke(from, dest)
+                                                val from = rowsNow.indexOfFirst { it.rowKey == heldKey }
+                                                if (at >= 0 && from >= 0 && dest != from) moveNow?.invoke(from, dest)
                                             }
                                             heldKey = null
                                         },

@@ -355,6 +355,47 @@ class ScreensTest {
         org.junit.Assert.assertEquals("each move took the song carried", carried.take(moves), this.house.movedOnList)
     }
 
+    @Test fun manyDragsInASmallQueueKeepWorking() {
+        startSignedIn()
+        house.moveDelayMs = 150
+        show { Shell() }
+        settle(ms = 300)
+        compose.onNodeWithContentDescription("Queue").performClick()
+        settle(ms = 1000)
+        fun order() = store.playback.now.value.queue!!.items.map { it.rowKey }
+        val rnd = java.util.Random(7)
+        val log = mutableListOf<String>()
+        repeat(30) { n ->
+            val before = order()
+            val names = store.playback.now.value.queue!!.items.associate { it.name to it.rowKey }
+            val screen = compose.onAllNodes(androidx.compose.ui.test.hasText("", substring = true), useUnmergedTree = true)
+                .fetchSemanticsNodes().mapNotNull { nd -> nd.config.getOrElseNullable(androidx.compose.ui.semantics.SemanticsProperties.Text) { null }
+                    ?.joinToString("")?.let { names[it] }?.let { it to nd.boundsInRoot.top } }
+                .sortedBy { it.second }.map { it.first }.distinct()
+            org.junit.Assert.assertEquals("the screen shows the queue's order before drag $n", before, screen)
+            val h = rnd.nextInt(before.size)
+            val rowsBelow = before.size - 1 - h
+            val steps = if (rowsBelow == 0 || (h > 0 && rnd.nextBoolean())) -(1 + rnd.nextInt(h)) else 1 + rnd.nextInt(rowsBelow)
+            val handles = compose.onAllNodesWithContentDescription("Hold to move", useUnmergedTree = true)
+            val nodes = handles.fetchSemanticsNodes()
+            // By where they are on screen: the tree's own order need not be.
+            val byTop = nodes.indices.sortedBy { nodes[it].boundsInRoot.top }
+            val rowH = nodes[byTop[1]].boundsInRoot.top - nodes[byTop[0]].boundsInRoot.top
+            handles[byTop[h]].performTouchInput {
+                swipe(center, center + androidx.compose.ui.geometry.Offset(0f, rowH * steps + (if (steps > 0) 0.3f else -0.3f) * rowH), durationMillis = 500)
+            }
+            settle(ms = if (n % 3 == 0) 100 else 700)
+            val after = order()
+            val key = before[h]
+            log += "$n: $h by $steps -> ${after.indexOf(key)}"
+            org.junit.Assert.assertEquals("others keep their order at drag $n: $log", before - key, after - key)
+            org.junit.Assert.assertEquals("row $h carried $steps rows lands there, drag $n: $log", h + steps, after.indexOf(key))
+        }
+        settle(ms = 2000)
+        val houseKeys = synchronized(house.tonight) { house.tonight.map { "i${it.second}" } }
+        org.junit.Assert.assertEquals("the house has what is drawn", order(), houseKeys)
+    }
+
     @Test fun playlistPicker() {
         startSignedIn()
         val two = store.playback.now.value.queue!!.items.take(2)
