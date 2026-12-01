@@ -192,6 +192,14 @@ class Api(
             put("to", to)
         }))
 
+    /** These rows (item ids), in this order, straight after row [after] — after the song
+     *  playing when it is left out. */
+    suspend fun arrangeQueue(id: Int, itemIds: List<Int>, after: Int?): QueueState =
+        QueueState.from(obj("POST", "/queues/$id/arrange", json = buildJsonObject {
+            put("items", ids(itemIds))
+            after?.let { put("after", it) }
+        }))
+
     suspend fun removeFromQueue(id: Int, pos: Int): QueueState =
         QueueState.from(obj("DELETE", "/queues/$id/items/$pos"))
 

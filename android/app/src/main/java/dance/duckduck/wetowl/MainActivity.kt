@@ -423,7 +423,9 @@ internal fun TabBar(route: String, current: Tab, onTab: (Tab) -> Unit) {
                 Column(
                     Modifier.weight(1f).fillMaxWidth().height(54.dp)
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable { onTab(tab) },
+                        // No ripple: the well sliding over is the answer to the tap, and a
+                        // flash on top of it only blinked.
+                        .clickable(interactionSource = null, indication = null, role = androidx.compose.ui.semantics.Role.Tab) { onTab(tab) },
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {

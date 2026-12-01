@@ -390,10 +390,62 @@ class Playback(
     fun playNext(t: Track) = add(listOf(t), next = true)
     fun addToEnd(t: Track) = add(listOf(t), next = false)
 
+    fun addAfterLast(t: Track) = addAfterLast(listOf(t))
+
+    /**
+     * The row last added or moved by hand, by its row id (which no insert or move
+     * changes), in the queue it was in: where "after last" puts the next ones.
+     */
+    private var lastPlaced: Pair<Int, Int>? = null
+
+    private fun placed(queueId: Int, itemId: Int?) { lastPlaced = itemId?.let { queueId to it } }
+
     fun add(tracks: List<Track>, next: Boolean) {
         val id = _now.value.queue?.id ?: return notes.tryEmit("Put something on first").let { }
-        change("Adding") { api.addToQueue(id, tracks.map { it.id }, next) }
+        change("Adding") {
+            val a = api.addToQueue(id, tracks.map { it.id }, next)
+            placed(id, if (next) newestRow(a) else added(a, tracks.size).lastOrNull())
+            a
+        }
     }
+
+    /**
+     * Below the song last added or moved, the way a run of them is built up one after
+     * another; straight after the song playing when there is none yet, or when that one
+     * has already played. Added at the end, then laid down there by row id.
+     */
+    fun addAfterLast(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        val q = _now.value.queue ?: return notes.tryEmit("Put something on first").let { }
+        change("Adding") {
+            // Read here, in turn: an add still on its way is the last one placed.
+            val anchor = lastPlaced?.takeIf { it.first == q.id }?.second
+            val a = api.addToQueue(q.id, tracks.map { it.id }, next = false)
+            val fresh = added(a, tracks.size)
+            if (fresh.isEmpty()) return@change a
+            // Already behind the song playing: what goes after it would never be heard.
+            val at = a.items.indexOfFirst { it.itemId == anchor }
+            val after = anchor?.takeUnless { at >= 0 && a.windowFrom + at < a.cursorIndex }
+            val b = try {
+                api.arrangeQueue(q.id, fresh, after)
+            } catch (e: ApiError) {
+                // That row is gone from the queue since: after the song playing instead.
+                if (after == null) throw e
+                api.arrangeQueue(q.id, fresh, null)
+            }
+            placed(q.id, fresh.last())
+            b
+        }
+    }
+
+    /** The row ids of the last [n] rows — the ones just added at the end. */
+    private suspend fun added(a: QueueState, n: Int): List<Int> {
+        val tail = if (a.windowFrom + a.items.size < a.total) api.queue(a.id, around = a.total - 1) else a
+        return tail.items.takeLast(n).mapNotNull { it.itemId }
+    }
+
+    /** Row ids only grow: the newest row on show is the one just put in. */
+    private fun newestRow(a: QueueState): Int? = a.items.mapNotNull { it.itemId }.maxOrNull()
 
     /** Play this row of the queue on now. */
     fun jumpTo(row: Int) {
@@ -415,6 +467,7 @@ class Playback(
         val q = _now.value.queue ?: return
         if (from == to) return
         // On screen at once; the house's answer replaces it a moment later.
+        placed(q.id, q.items.getOrNull(from)?.itemId)
         val items = q.items.toMutableList().apply { add(to, removeAt(from)) }
         _now.value = _now.value.copy(queue = q.copy(items = items), row = items.indexOfFirst {
             it.rowKey == _now.value.track?.rowKey
@@ -428,6 +481,8 @@ class Playback(
         val q = _now.value.queue ?: return
         if (froms.size < 2) { froms.firstOrNull()?.let { move(it, to) }; return }
         val going = froms.mapNotNull { q.items.getOrNull(it) }
+        // Laid down in the queue's order, not the order picked: the one lowest down is last.
+        placed(q.id, froms.maxOrNull()?.let { q.items.getOrNull(it) }?.itemId)
         val stay = q.items.filterIndexed { i, _ -> i !in froms }
         val items = stay.take(to) + going + stay.drop(to)
         _now.value = _now.value.copy(queue = q.copy(items = items), row = items.indexOfFirst {

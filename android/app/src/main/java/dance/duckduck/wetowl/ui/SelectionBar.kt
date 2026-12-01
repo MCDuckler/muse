@@ -24,6 +24,7 @@ import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.LowPriority
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,6 +71,10 @@ fun SelectionBar(modifier: Modifier = Modifier) {
             Box {
                 IconButton(onClick = { more = true }) { Icon(Icons.Rounded.MoreVert, "More") }
                 androidx.compose.material3.DropdownMenu(more, onDismissRequest = { more = false }) {
+                    androidx.compose.material3.DropdownMenuItem(text = { Text("Add after last") },
+                        leadingIcon = { Icon(Icons.Rounded.LowPriority, null) }, onClick = {
+                            more = false; store.playback.addAfterLast(picked); done()
+                        })
                     androidx.compose.material3.DropdownMenuItem(text = { Text("Add to favourites") },
                         leadingIcon = { Icon(Icons.Rounded.Favorite, null) }, onClick = {
                             more = false

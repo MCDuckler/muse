@@ -5,6 +5,7 @@ import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.LowPriority
 import androidx.compose.material.icons.rounded.Interests
 
 import androidx.compose.material.icons.rounded.MoreVert
@@ -278,7 +279,7 @@ private fun FeedRow(f: FeedItem) {
     val go = LocalGo.current
     var menu by remember { mutableStateOf(false) }
     // A record, but a row like any other: swiped right it goes on next, and it has the menu.
-    SwipeRow(onNext = { queueRecord(store, f, next = true) }) {
+    SwipeRow(onNext = { queueRecord(store, f, Place.NEXT) }) {
         Row(Modifier.fillMaxWidth().clickable {
             openFeedItem(go, f)
         }.padding(start = 18.dp, end = 4.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -325,8 +326,9 @@ private fun RecordSheet(f: FeedItem, onDismiss: () -> Unit) {
             androidx.compose.material3.HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
             val i = androidx.compose.material.icons.Icons.Rounded
             SheetItem(i.PlayArrow, "Play the record") { playRecord(store, f); onDismiss() }
-            SheetItem(i.SkipNext, "Play next") { queueRecord(store, f, next = true); onDismiss() }
-            SheetItem(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { queueRecord(store, f, next = false); onDismiss() }
+            SheetItem(i.SkipNext, "Play next") { queueRecord(store, f, Place.NEXT); onDismiss() }
+            SheetItem(i.LowPriority, "Add after last") { queueRecord(store, f, Place.AFTER_LAST); onDismiss() }
+            SheetItem(androidx.compose.material.icons.Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { queueRecord(store, f, Place.END); onDismiss() }
             SheetItem(i.Album, "Go to the record") { onDismiss(); openFeedItem(go, f) }
             SheetItem(i.Person, "Go to ${f.artist}") { onDismiss(); go.artist(f.artist) }
         }
@@ -343,13 +345,21 @@ private suspend fun recordTracks(store: dance.duckduck.wetowl.Store, f: FeedItem
     } + al.extra
 }
 
-private fun queueRecord(store: dance.duckduck.wetowl.Store, f: FeedItem, next: Boolean) {
+private enum class Place { NEXT, AFTER_LAST, END }
+
+private fun queueRecord(store: dance.duckduck.wetowl.Store, f: FeedItem, place: Place) {
     store.launch {
         val tracks = recordTracks(store, f)
         if (tracks.isEmpty()) store.playback.notes.tryEmit("Nothing of ${f.title} to play yet")
         else {
-            store.playback.add(tracks, next = next)
-            store.playback.notes.tryEmit((if (next) "Playing next: " else "Added to the queue: ") + f.title)
+            when (place) {
+                Place.NEXT -> store.playback.add(tracks, next = true)
+                Place.AFTER_LAST -> store.playback.addAfterLast(tracks)
+                Place.END -> store.playback.add(tracks, next = false)
+            }
+            store.playback.notes.tryEmit(when (place) {
+                Place.NEXT -> "Playing next: "; Place.AFTER_LAST -> "Added after the last: "; Place.END -> "Added to the queue: "
+            } + f.title)
         }
     }
 }

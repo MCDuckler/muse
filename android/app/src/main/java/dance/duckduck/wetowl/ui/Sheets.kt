@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.LowPriority
 import androidx.compose.material.icons.rounded.ThumbDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -106,6 +107,7 @@ fun SongSheet(t: Track, onDismiss: () -> Unit, extra: List<SheetAction> = emptyL
             HorizontalDivider(Modifier.padding(vertical = 6.dp), color = MaterialTheme.colorScheme.outlineVariant)
             extra.forEach { a -> SheetItem(a.icon, a.label) { a.run(); onDismiss() } }
             SheetItem(Icons.Rounded.SkipNext, "Play next") { store.playback.playNext(t); onDismiss() }
+            SheetItem(Icons.Rounded.LowPriority, "Add after last") { store.playback.addAfterLast(t); onDismiss() }
             SheetItem(Icons.AutoMirrored.Rounded.QueueMusic, "Add to queue") { store.playback.addToEnd(t); onDismiss() }
             SheetItem(Icons.AutoMirrored.Rounded.PlaylistAdd, "Add to playlist…") { adding = true }
             SheetItem(if (fav) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
