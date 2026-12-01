@@ -327,7 +327,7 @@ private fun DeleteQueueDialog(q: QueueState, onDismiss: () -> Unit, onDeleted: (
 /** A queue's pill: tapped, looked at; held, what can be done to it. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun QueuePill(q: QueueState, selected: Boolean, playingNow: Boolean, isPlayingQueue: Boolean,
+internal fun QueuePill(q: QueueState, selected: Boolean, playingNow: Boolean, isPlayingQueue: Boolean,
                       onTap: () -> Unit, onRename: () -> Unit, onLooked: () -> Unit) {
     val store = LocalStore.current
     val scheme = MaterialTheme.colorScheme
@@ -618,7 +618,7 @@ fun NameDialog(title: String, initial: String, onDone: (String?) -> Unit) {
 
 /** Several songs being carried, drawn as one thing: a little stack of their covers and how many. */
 @Composable
-private fun Bundle(tracks: List<Track>, density: Int, modifier: Modifier) {
+internal fun Bundle(tracks: List<Track>, density: Int, modifier: Modifier) {
     val covers = tracks.take(3)
     val art = when (density) { 2 -> 34.dp; 1 -> 40.dp; else -> 48.dp }
     Row(modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)

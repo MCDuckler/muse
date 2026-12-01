@@ -152,7 +152,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
+internal enum class Tab(val route: String, val label: String, val icon: ImageVector) {
     HOME("home", "Home", Icons.Rounded.Home),
     DISCOVER("discover", "Discover", Icons.Rounded.Explore),
     // What plays next, one thumb away from anywhere — the player included.
@@ -401,7 +401,7 @@ internal fun Shell() {
  * The well is one thing that slides from tab to tab, rather than one per tab that blinks.
  */
 @Composable
-private fun TabBar(route: String, current: Tab, onTab: (Tab) -> Unit) {
+internal fun TabBar(route: String, current: Tab, onTab: (Tab) -> Unit) {
     val gap = 2.dp
     val count = Tab.entries.size
     androidx.compose.foundation.layout.BoxWithConstraints(

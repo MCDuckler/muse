@@ -230,7 +230,7 @@ private fun Tile(art: String?, title: String, sub: String, round: Boolean = fals
 }
 
 @Composable
-private fun MadeCard(l: MadeList) {
+internal fun MadeCard(l: MadeList) {
     val store = LocalStore.current
     val go = LocalGo.current
     Column(Modifier.width(168.dp).tonal(corner = 22.dp).clickable { go.open("made/${Uri.encode(l.slug)}") }.padding(12.dp)) {
