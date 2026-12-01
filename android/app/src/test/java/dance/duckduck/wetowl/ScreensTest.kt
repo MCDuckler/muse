@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.click
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -149,9 +150,9 @@ class ScreensTest {
         compose.waitForIdle()
     }
 
-    private fun show(content: @Composable () -> Unit) {
+    private fun show(cover: Boolean = false, content: @Composable () -> Unit) {
         compose.setContent {
-            WetOwlTheme(accent) {
+            WetOwlTheme(if (cover) Accent.COVER else accent, if (cover) rememberCoverSeed(store) else null) {
                 CompositionLocalProvider(LocalStore provides store, LocalGo provides go) {
                     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) { content() }
                 }
@@ -394,6 +395,42 @@ class ScreensTest {
         settle(ms = 2000)
         val houseKeys = synchronized(house.tonight) { house.tonight.map { "i${it.second}" } }
         org.junit.Assert.assertEquals("the house has what is drawn", order(), houseKeys)
+    }
+
+    @Test fun coverTheme() {
+        startSignedIn()
+        store.prefs.setLiveChoice("queue_picker", "list")
+        var tab by mutableStateOf("now")
+        show(cover = true) {
+            when (tab) {
+                "now" -> NowPlayingScreen(onClose = {}, onQueue = {})
+                else -> QueueScreen(overlay = 0.dp)
+            }
+        }
+        settle(ms = 2500)
+        shot("41-cover-now-playing")
+        // Another song, another cover: the theme follows it.
+        store.playback.jumpTo(4)
+        // Held still, so nothing on screen moves for ever and the picture can be taken.
+        store.playback.exo.pause()
+        settle(ms = 2500)
+        shot("42-cover-now-playing-next-song")
+        // Paused, so the bars on the playing queue hold still for the picture.
+        store.playback.exo.pause()
+        settle(ms = 300)
+        tab = "queue"
+        settle(ms = 1000)
+        shot("43-cover-queue-list-closed")
+        compose.onNodeWithContentDescription("Show all queues").performClick()
+        settle(ms = 800)
+        shot("44-cover-queue-list-open")
+    }
+
+    @Test fun madeForYouCards() {
+        startSignedIn()
+        show { dance.duckduck.wetowl.ui.DiscoverScreen(PaddingValues()) }
+        settle(ms = 2500)
+        shot("45-made-for-you")
     }
 
     @Test fun playlistPicker() {

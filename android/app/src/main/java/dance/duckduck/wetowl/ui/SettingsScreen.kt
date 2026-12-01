@@ -1,5 +1,6 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.SensorDoor
 
@@ -196,6 +197,13 @@ fun SettingsScreen(bottom: PaddingValues) {
                 default = false)
             }
         }
+        SectionLabel("Choosing a queue")
+        TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
+            ChoiceList("queue_picker", "row", listOf(
+                "row" to ("A row of pills" to "Every queue side by side, swiped through"),
+                "list" to ("A list that opens" to "The queue shown, and every queue under it when tapped"),
+            ))
+        }
         SectionLabel("Colour")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
             Column(Modifier.padding(16.dp)) {
@@ -207,6 +215,8 @@ fun SettingsScreen(bottom: PaddingValues) {
                             contentAlignment = Alignment.Center) {
                             if (a == Accent.WALLPAPER) Icon(Icons.Rounded.Wallpaper, a.label, Modifier.size(22.dp),
                                 tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                            else if (a == Accent.COVER) Icon(Icons.Rounded.Album, a.label, Modifier.size(22.dp),
+                                tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                             else Box(Modifier.size(26.dp).clip(CircleShape).background(accentColor(a)),
                                 contentAlignment = Alignment.Center) {
                                 if (on) Icon(Icons.Rounded.Check, a.label, tint = Color(0xFF111215), modifier = Modifier.size(16.dp))
@@ -214,7 +224,11 @@ fun SettingsScreen(bottom: PaddingValues) {
                         }
                     }
                 }
-                Text(if (accent == Accent.WALLPAPER) "Wallpaper — the colour of your phone (Material You)" else accent.label,
+                Text(when (accent) {
+                    Accent.WALLPAPER -> "Wallpaper — the colour of your phone (Material You)"
+                    Accent.COVER -> "Cover — the colour of the song playing, changing with it"
+                    else -> accent.label
+                },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 12.dp))
             }

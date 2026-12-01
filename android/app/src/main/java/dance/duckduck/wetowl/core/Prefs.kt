@@ -81,7 +81,9 @@ enum class Accent(val id: String, val label: String, val argb: Long) {
     SKY("sky", "Sky", 0xFF5CB8FF),
     IRIS("iris", "Iris", 0xFF9B8CFF),
     ORCHID("orchid", "Orchid", 0xFFE07BF0),
-    WALLPAPER("wallpaper", "Wallpaper", 0xFF9B8CFF);
+    WALLPAPER("wallpaper", "Wallpaper", 0xFF9B8CFF),
+    /** Taken from the cover of the song playing, and changing with it. */
+    COVER("cover", "Cover", 0xFFFF6B5B);
 
     companion object {
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: EMBER

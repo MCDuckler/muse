@@ -247,10 +247,29 @@ private fun MadeCard(l: MadeList) {
             }
         }
         Spacer(Modifier.height(8.dp))
+        // One line each, whatever the list: every card the same height, nothing spilling.
         Text(l.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(l.blurb.ifBlank { "${l.count} songs" }, style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(shortLine(l), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
+}
+
+/** What a made list is, in a few words: the house's own sentence is for its page. */
+internal fun shortLine(l: MadeList): String {
+    val what = when {
+        l.slug == "weekly" -> "New to you"
+        l.slug == "radar" -> "Just out"
+        l.slug == "repeat" -> "Most played"
+        l.slug == "again" -> "Old favourites"
+        l.slug == "house" -> "From everyone here"
+        l.slug.startsWith("trend:") -> "Big this week"
+        // A daily mix's line is who is on it: the first two names are enough.
+        l.slug.startsWith("daily:") || l.slug.startsWith("mix:") ->
+            l.blurb.removeSuffix(" and more").split(", ").filter { it.isNotBlank() }.take(2).joinToString(", ")
+        else -> l.blurb.substringBefore(" — ").substringBefore(". ").removeSuffix(".").take(40)
+    }
+    // Only the phrase: with the count beside it, a mix's two names ran off the card.
+    return what.ifBlank { if (l.count == 1) "1 song" else "${l.count} songs" }
 }
 
 @Composable

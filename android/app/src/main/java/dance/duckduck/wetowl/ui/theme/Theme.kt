@@ -8,6 +8,7 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -89,15 +90,33 @@ private val shapes = Shapes(
 )
 
 @Composable
-fun WetOwlTheme(accent: Accent, content: @Composable () -> Unit) {
+fun WetOwlTheme(accent: Accent, cover: CoverColor.Seed? = null, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val scheme = if (accent == Accent.WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        dynamicDarkColorScheme(context)
-    } else schemeFor(accentColor(accent))
+    val scheme = when {
+        accent == Accent.WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> dynamicDarkColorScheme(context)
+        accent == Accent.COVER && cover != null -> CoverColor.scheme(glide(cover))
+        else -> schemeFor(accentColor(if (accent == Accent.COVER) Accent.EMBER else accent))
+    }
     MaterialTheme(colorScheme = scheme, typography = type, shapes = shapes) {
         // Text and icons on the ground are the ground's ink, without a Surface
         // around every screen to say so.
         CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides scheme.onBackground,
             content = content)
     }
+}
+
+/**
+ * From one cover's colour to the next over a moment, not at a cut: eased in OKLab (lightness
+ * and the two colour axes), so the way between two hues goes through what lies between
+ * them rather than round the long side of the circle.
+ */
+@Composable
+private fun glide(to: CoverColor.Seed): CoverColor.Seed {
+    val rad = Math.toRadians(to.h.toDouble())
+    val spec = androidx.compose.animation.core.tween<Float>(900)
+    val l by androidx.compose.animation.core.animateFloatAsState(to.l, spec, label = "l")
+    val a by androidx.compose.animation.core.animateFloatAsState((to.c * kotlin.math.cos(rad)).toFloat(), spec, label = "a")
+    val b by androidx.compose.animation.core.animateFloatAsState((to.c * kotlin.math.sin(rad)).toFloat(), spec, label = "b")
+    val h = ((Math.toDegrees(kotlin.math.atan2(b, a).toDouble()) + 360) % 360).toFloat()
+    return CoverColor.Seed(l, kotlin.math.hypot(a, b), h)
 }

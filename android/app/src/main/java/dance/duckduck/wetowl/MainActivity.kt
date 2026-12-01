@@ -30,6 +30,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -116,7 +118,8 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
         setContent {
             val accent by store.prefs.accent.collectAsState()
-            WetOwlTheme(accent) {
+            val cover = if (accent == dance.duckduck.wetowl.core.Accent.COVER) dance.duckduck.wetowl.ui.rememberCoverSeed(store) else null
+            WetOwlTheme(accent, cover) {
                 CompositionLocalProvider(LocalStore provides store) { Root() }
             }
         }
@@ -393,29 +396,42 @@ internal fun Shell() {
     }
 }
 
-/** The tabs, each a word under its icon; the chosen one a lit well pressed into a raised bar. */
+/**
+ * The tabs, each a word under its icon; the chosen one a lit well pressed into a raised bar.
+ * The well is one thing that slides from tab to tab, rather than one per tab that blinks.
+ */
 @Composable
 private fun TabBar(route: String, current: Tab, onTab: (Tab) -> Unit) {
-    Row(
+    val gap = 2.dp
+    val count = Tab.entries.size
+    androidx.compose.foundation.layout.BoxWithConstraints(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp).height(64.dp)
             .tonal(corner = 24.dp).padding(5.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        for (tab in Tab.entries) {
-            val on = tab == current
-            val tint = if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-            Column(
-                Modifier.weight(1f).fillMaxWidth().height(54.dp)
-                    .then(if (on) Modifier.picked(corner = 18.dp) else Modifier)
-                    .clip(RoundedCornerShape(18.dp))
-                    .clickable { onTab(tab) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp))
-                // Said once, by the icon: the word under it is for the eye.
-                Text(tab.label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1,
-                    modifier = Modifier.padding(top = 2.dp).clearAndSetSemantics {})
+        val width = (maxWidth - gap * (count - 1)) / count
+        val index = Tab.entries.indexOf(current)
+        val x by androidx.compose.animation.core.animateDpAsState(
+            (width + gap) * index,
+            androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 520f), label = "tab")
+        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(x.roundToPx(), 0) }
+            .width(width).height(54.dp).picked(corner = 18.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            for (tab in Tab.entries) {
+                val on = tab == current
+                val tint by androidx.compose.animation.animateColorAsState(
+                    if (on) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, label = "tint")
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().height(54.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable { onTab(tab) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(tab.icon, tab.label, tint = tint, modifier = Modifier.size(22.dp))
+                    // Said once, by the icon: the word under it is for the eye.
+                    Text(tab.label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1,
+                        modifier = Modifier.padding(top = 2.dp).clearAndSetSemantics {})
+                }
             }
         }
     }
