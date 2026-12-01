@@ -331,13 +331,17 @@ fun SwipeRow(onNext: (() -> Unit)?, onRemove: (() -> Unit)? = null, content: @Co
                     onRemove != null && (from <= -removeAt || v < -2500f) -> {
                         androidx.compose.animation.core.animate(from, -width.toFloat(),
                             animationSpec = androidx.compose.animation.core.tween(140)) { x, _ -> pull = x }
+                        // Left where it went, off the side: the list takes the row out from
+                        // here. Put back first, it showed again until the house had answered.
+                        pull = -width.toFloat()
                         onRemove()
+                    }
+                    else -> {
+                        androidx.compose.animation.core.animate(from, 0f,
+                            animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 700f)) { x, _ -> pull = x }
                         pull = 0f
                     }
-                    else -> androidx.compose.animation.core.animate(from, 0f,
-                        animationSpec = androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 700f)) { x, _ -> pull = x }
                 }
-                pull = 0f
             },
         )) {
         Box(Modifier.matchParentSize()) {

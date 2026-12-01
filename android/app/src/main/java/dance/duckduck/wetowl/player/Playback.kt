@@ -439,7 +439,16 @@ class Playback(
 
     fun remove(row: Int) {
         val q = _now.value.queue ?: return
-        change("Removing") { api.removeFromQueue(q.id, q.windowFrom + row) }
+        val playingKey = _now.value.track?.rowKey
+        val key = q.items.getOrNull(row)?.rowKey ?: return
+        // Gone from the list at once, like a move; the song playing is left for the house's
+        // answer to take away, since what plays next follows from it.
+        if (key == playingKey) { change("Removing") { api.removeFromQueue(q.id, q.windowFrom + row) }; return }
+        val items = q.items.filterIndexed { i, _ -> i != row }
+        _now.value = _now.value.copy(queue = q.copy(items = items, total = q.total - 1),
+            row = items.indexOfFirst { it.rowKey == playingKey })
+        unanswered.incrementAndGet()
+        change("Removing", drawn = true) { api.removeFromQueue(q.id, q.windowFrom + row) }
     }
 
     fun shuffle() {

@@ -115,7 +115,13 @@ class Api(
             throw ApiError(0, e.message ?: "No connection")
         }
         res.use {
-            val text = it.body.string()
+            // The answer can stall half way as well as before it starts: a timeout reading it
+            // is the same "took too long" (it used to escape as itself, and crash the app).
+            val text = try { it.body.string() } catch (e: SocketTimeoutException) {
+                throw ApiError(0, "The house took too long to answer")
+            } catch (e: IOException) {
+                throw ApiError(0, e.message ?: "The connection broke")
+            }
             if (it.code == 401 && path != "/auth/login") {
                 onUnauthorized?.invoke()
                 throw ApiError(401, "Signed out. Sign in again.")

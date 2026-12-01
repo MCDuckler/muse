@@ -1,5 +1,8 @@
 package dance.duckduck.wetowl.ui
 
+import kotlinx.coroutines.launch
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
 import dance.duckduck.wetowl.ui.theme.glassEdge
 import dance.duckduck.wetowl.ui.theme.*
 import androidx.compose.animation.core.animateFloatAsState
@@ -137,20 +140,58 @@ fun MiniPlayer(onOpen: () -> Unit, modifier: Modifier = Modifier) {
     val t = now.track ?: return
     // Read in the line's own drawing: the bar is not composed again as the song moves.
     val progress = rememberProgress()
+    // Swiped sideways, the song and its cover go with the finger: far enough to the left the
+    // next song comes in from the right, to the right the one before from the left.
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val slide = remember { androidx.compose.animation.core.Animatable(0f) }
+    var width by remember { androidx.compose.runtime.mutableIntStateOf(1) }
+    val haptics = androidx.compose.ui.platform.LocalHapticFeedback.current
+    fun settle(v: Float) = scope.launch {
+        val x = slide.value
+        val far = width * 0.28f
+        val way = when { x < -far || (v < -1200f && x < 0) -> 1; x > far || (v > 1200f && x > 0) -> -1; else -> 0 }
+        if (way == 0) {
+            slide.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.75f, stiffness = 600f))
+            return@launch
+        }
+        haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+        slide.animateTo(-way * width.toFloat(), androidx.compose.animation.core.tween(150))
+        if (way > 0) store.playback.next() else store.playback.previous()
+        slide.snapTo(way * width * 0.5f)
+        slide.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 450f))
+    }
     Box(
         modifier.fillMaxWidth().padding(horizontal = 12.dp).height(68.dp)
+            .onSizeChanged { width = it.width.coerceAtLeast(1) }
             .tonal(corner = 22.dp)
             .clip(RoundedCornerShape(22.dp))
             .clickable(onClick = onOpen)
-            .pointerInput(Unit) { detectVerticalDragGestures { _, dy -> if (dy < -12) onOpen() } },
+            .pointerInput(Unit) { detectVerticalDragGestures { _, dy -> if (dy < -12) onOpen() } }
+            .pointerInput(Unit) {
+                val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                detectHorizontalDragGestures(
+                    onDragStart = { tracker.resetTracking() },
+                    onDragEnd = { settle(tracker.calculateVelocity().x) },
+                    onDragCancel = { settle(0f) },
+                ) { change, dx ->
+                    change.consume()
+                    tracker.addPosition(change.uptimeMillis, change.position)
+                    scope.launch { slide.snapTo(slide.value + dx) }
+                }
+            },
     ) {
         Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).graphicsLayer {
+                translationX = slide.value
+                alpha = 1f - (kotlin.math.abs(slide.value) / width * 1.4f).coerceIn(0f, 0.85f)
+            }, verticalAlignment = Alignment.CenterVertically) {
             TrackArt(t, 48.dp, corner = 12.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(store.edited(t).name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(t.artistLine, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             }
             IconButton(onClick = store.playback::toggle) {
                 Icon(if (now.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,

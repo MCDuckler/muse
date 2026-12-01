@@ -128,9 +128,10 @@ suspend fun Api.upload(bytes: ByteArray, filename: String): Track = withContext(
     val body = MultipartBody.Builder().setType(MultipartBody.FORM)
         .addFormDataPart("audio", filename, bytes.toRequestBody("application/octet-stream".toMediaType()))
         .build()
-    val res = http.newCall(Request.Builder().url(url("/uploads")).post(body).build()).execute()
+    val res = try { http.newCall(Request.Builder().url(url("/uploads")).post(body).build()).execute() }
+        catch (e: java.io.IOException) { throw ApiError(0, e.message ?: "No connection") }
     res.use {
-        val text = it.body.string()
+        val text = try { it.body.string() } catch (e: java.io.IOException) { throw ApiError(0, e.message ?: "The connection broke") }
         if (it.code >= 400) throw ApiError(it.code, Api.detail(text, it.code))
         Track.from(Api.JSON.parseToJsonElement(text) as kotlinx.serialization.json.JsonObject)
     }

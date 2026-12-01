@@ -80,47 +80,64 @@ object CoverColor {
             if (score > bestScore) { bestScore = score; best = b }
         }
         val centre = (best + 0.5f) * 360f / BINS
-        var wSum = 0f; var l = 0f; var a = 0f; var bb = 0f
+        // The hue: the chroma-weighted mean direction of the pixels near the peak.
+        var wSum = 0f; var a = 0f; var bb = 0f
+        val near = ArrayList<Int>()
         for (i in px.indices) {
             if (cs[i] < 0.035f || hueGap(hs[i], centre) > 15f) continue
-            val wt = cs[i]
+            near += i
             val rad = Math.toRadians(hs[i].toDouble())
-            wSum += wt; l += ls[i] * wt
-            a += (cs[i] * cos(rad)).toFloat() * wt; bb += (cs[i] * sin(rad)).toFloat() * wt
+            wSum += cs[i]; a += (cs[i] * cs[i] * cos(rad)).toFloat(); bb += (cs[i] * cs[i] * sin(rad)).toFloat()
         }
-        if (wSum == 0f) return Seed(0.75f, 0f, centre)
-        a /= wSum; bb /= wSum
+        if (near.isEmpty()) return Seed(0.75f, 0f, centre)
         val hue = ((Math.toDegrees(atan2(bb, a).toDouble()) + 360) % 360).toFloat()
-        return Seed(l / wSum, hypot(a, bb), hue)
+        // How colourful, as the eye takes it: averaging every pixel at the hue (soft edges,
+        // shadows, the paler half of a gradient) gave a washed-out version of the cover's
+        // colour. What a person names is its strong part, so the chroma is taken high up
+        // the spread (the 75th centile), and the lightness from the pixels that strong.
+        val sorted = near.map { cs[it] }.sorted()
+        val chroma = sorted[((sorted.size - 1) * 0.75f).toInt()]
+        val strong = near.filter { cs[it] >= chroma * 0.8f }
+        val light = strong.map { ls[it] }.average().toFloat()
+        return Seed(light, chroma, hue)
     }
 
-    /** The seed as the app's lit colour: Material's dark-theme primary is a light, clear tone of it. */
-    fun accent(seed: Seed): Color =
-        if (seed.grey) fromOklch(0.84f, 0.012f, seed.h)
-        else fromOklch(0.80f, (seed.c * 1.15f).coerceIn(0.08f, 0.16f), seed.h)
+    /**
+     * The seed as the app's lit colour: as close to the cover's own as reads well on the dark
+     * ground. Lightness is only kept out of the dark (where text on it would be lost) and the
+     * glare; chroma is kept as it is. Where the screen cannot show that much colour at that
+     * lightness (a deep yellow), it is lightened until it can, rather than greyed.
+     */
+    fun accent(seed: Seed): Color {
+        if (seed.grey) return fromOklch(0.84f, 0.012f, seed.h)
+        val c = seed.c.coerceIn(0.05f, 0.26f)
+        var l = seed.l.coerceIn(0.68f, 0.88f)
+        while (l < 0.92f && fits(l, c, seed.h) < c * 0.9f) l += 0.02f
+        return fromOklch(l, c, seed.h)
+    }
 
     /**
-     * A whole scheme from the seed, in the way Material You builds one: the primary a clear
-     * tone of the seed's hue, the secondary the same hue quietened, the tertiary a hue a
-     * sixth of the way round. The grounds and plates are the app's own, tinted by the primary.
+     * A whole scheme from the seed, in the way Material You builds one: the primary the
+     * cover's colour, the secondary the same hue quietened, the tertiary a hue a sixth of the
+     * way round. The grounds, plates and wells are made as every other accent's are, so what
+     * is picked (the tab bar's well) stands out from what it sits on just as much.
      */
     fun scheme(seed: Seed): ColorScheme {
         val primary = accent(seed)
         val base = schemeFor(primary)
-        val c = if (seed.grey) 0.01f else (seed.c * 1.15f).coerceIn(0.08f, 0.16f)
-        val secondary = fromOklch(0.80f, c * 0.35f, seed.h)
-        val tertiary = fromOklch(0.80f, c * 0.8f, (seed.h + 60f) % 360f)
+        val c = if (seed.grey) 0.01f else seed.c.coerceIn(0.05f, 0.26f)
         return base.copy(
-            primaryContainer = fromOklch(0.32f, c * 0.75f, seed.h),
-            onPrimaryContainer = fromOklch(0.92f, c * 0.4f, seed.h),
-            secondary = secondary,
-            secondaryContainer = fromOklch(0.29f, c * 0.45f, seed.h),
-            onSecondaryContainer = fromOklch(0.92f, c * 0.3f, seed.h),
-            tertiary = tertiary,
-            onTertiary = fromOklch(0.2f, c * 0.5f, (seed.h + 60f) % 360f),
-            tertiaryContainer = fromOklch(0.32f, c * 0.6f, (seed.h + 60f) % 360f),
-            onTertiaryContainer = fromOklch(0.92f, c * 0.35f, (seed.h + 60f) % 360f),
+            secondary = fromOklch(0.80f, c * 0.4f, seed.h),
+            tertiary = fromOklch(0.80f, c * 0.8f, (seed.h + 60f) % 360f),
+            tertiaryContainer = androidx.compose.ui.graphics.lerp(base.background, fromOklch(0.75f, c * 0.8f, (seed.h + 60f) % 360f), 0.25f),
         )
+    }
+
+    /** The most chroma the screen can show at this lightness and hue, up to [want]. */
+    private fun fits(l: Float, want: Float, h: Float): Float {
+        var c = want
+        repeat(24) { if (toRgb(l, c, h).all { it in -0.0005f..1.0005f }) return c; c *= 0.92f }
+        return 0f
     }
 
     fun pack(s: Seed) = "${s.l},${s.c},${s.h}"

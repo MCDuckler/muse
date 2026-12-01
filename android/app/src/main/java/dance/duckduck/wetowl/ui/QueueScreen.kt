@@ -433,7 +433,13 @@ internal fun QueueList(
     // Taken again whenever the list changes and whenever a row is let go: a drop that sends
     // no move (or one turned down) otherwise left the screen in the dragged order while the
     // list itself was not, and every drag after it was read against rows that weren't there.
-    LaunchedEffect(rows, heldKey) { if (heldKey == null) shown = rows }
+    // Rows swiped away: gone from the screen at once, and kept out until the list itself
+    // no longer has them (the house's answer), so they never flash back in the meantime.
+    var gone by remember { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(rows, heldKey) {
+        if (gone.isNotEmpty()) gone = gone.filter { k -> rows.any { it.rowKey == k } }.toSet()
+        if (heldKey == null) shown = rows.filter { it.rowKey !in gone }
+    }
     // What the rows' own callbacks read, always as of now. A row's grip keeps the callbacks
     // it was first given, and reading the list through them gave the order from before the
     // last move: let go, the row's old place was sent, and the house moved its neighbour.
@@ -501,7 +507,14 @@ internal fun QueueList(
                             store.playback.notes.tryEmit("Playing next: ${rowsNow[i].name}")
                         }
                     }),
-                    onRemove = if (onRemove == null) null else ({ val i = at(); if (i >= 0) removeNow?.invoke(i) }),
+                    onRemove = if (onRemove == null) null else ({
+                        val i = at()
+                        if (i >= 0) {
+                            gone = gone + t.rowKey
+                            shown = shown.filter { it.rowKey != t.rowKey }
+                            removeNow?.invoke(i)
+                        }
+                    }),
                 ) {
                     Box(Modifier.then(if (landing) Modifier.graphicsLayer { alpha = landAlpha } else Modifier)
                         .background(if (dragging) MaterialTheme.colorScheme.surfaceContainerHighest

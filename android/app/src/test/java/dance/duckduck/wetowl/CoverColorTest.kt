@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,6 +25,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -153,5 +156,60 @@ class CoverColorTest {
         }
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("build/screens/40-cover-colours.png")
+    }
+
+    /**
+     * Real sleeves, from a music folder on this computer (WETOWL_COVERS): each beside the
+     * colour taken from it and the app lit with it, to be looked at. Not run without one;
+     * the covers are read where they are, never copied into the project.
+     */
+    @Test fun realCovers() {
+        val root = System.getenv("WETOWL_COVERS")?.let { java.io.File(it) }?.takeIf { it.isDirectory }
+        org.junit.Assume.assumeTrue("no WETOWL_COVERS folder", root != null)
+        val files = root!!.walkTopDown().maxDepth(4)
+            .filter { it.isFile && it.name.equals("Folder.jpg", ignoreCase = true) }
+            .sortedBy { it.path.lowercase() }.toList()
+        // Spread through the folder rather than the first few artists alone.
+        val picked = (0 until 36).mapNotNull { files.getOrNull(it * files.size / 36) }.distinct()
+        val covers = picked.mapNotNull { f ->
+            val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+            android.graphics.BitmapFactory.decodeFile(f.path, opts)?.let { f.parentFile!!.name to it }
+        }
+        org.junit.Assert.assertTrue("covers read: ${covers.size} of ${picked.size} (${files.size} found)", covers.size >= picked.size / 2)
+        val pages = covers.chunked(12)
+        val allSeeds = pages.map { ch -> ch.map { CoverColor.seed(it.second) } }
+        var page by androidx.compose.runtime.mutableIntStateOf(0)
+        compose.setContent {
+                val chunk = pages[page]
+                val seeds = allSeeds[page]
+                MaterialTheme {
+                    Column(Modifier.background(Color(0xFF111316)).padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for ((i, c) in chunk.withIndex()) {
+                            val scheme = CoverColor.scheme(seeds[i])
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Image(c.second.asImageBitmap(), null, Modifier.size(58.dp).clip(RoundedCornerShape(8.dp)),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop)
+                                Spacer(Modifier.width(8.dp))
+                                Box(Modifier.size(width = 70.dp, height = 58.dp).clip(RoundedCornerShape(8.dp)).background(scheme.primary))
+                                Spacer(Modifier.width(8.dp))
+                                // The app's tab bar in it: the well on the bar, the lit icon.
+                                Row(Modifier.weight(1f).height(46.dp).clip(RoundedCornerShape(14.dp))
+                                    .background(scheme.surfaceContainerHigh).padding(4.dp)) {
+                                    Box(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp)).background(scheme.secondaryContainer),
+                                        contentAlignment = Alignment.Center) { Text("Home", color = scheme.primary, style = MaterialTheme.typography.labelMedium) }
+                                    Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
+                                        Text(c.first.take(14), color = scheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+        }
+        for (n in pages.indices) {
+            page = n
+            compose.waitForIdle()
+            compose.onRoot().captureRoboImage("build/screens/46-real-covers-${n + 1}.png")
+        }
     }
 }

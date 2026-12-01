@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.swipeRight
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -431,6 +432,22 @@ class ScreensTest {
         show { dance.duckduck.wetowl.ui.DiscoverScreen(PaddingValues()) }
         settle(ms = 2500)
         shot("45-made-for-you")
+    }
+
+    @Test fun miniPlayerSwipesToTheNextSongAndBack() {
+        startSignedIn()
+        show(cover = true) { Shell() }
+        settle(ms = 2500)
+        shot("47-cover-shell-tab-bar")
+        val start = store.playback.now.value.row
+        val name = store.playback.now.value.track!!.name
+        compose.onAllNodesWithText(name).onLast().performTouchInput { swipeLeft() }
+        settle(until = { store.playback.now.value.row != start }, ms = 3000)
+        org.junit.Assert.assertEquals("swiped left: the next song", start + 1, store.playback.now.value.row)
+        val next = store.playback.now.value.track!!.name
+        compose.onAllNodesWithText(next).onLast().performTouchInput { swipeRight() }
+        settle(until = { store.playback.now.value.row == start }, ms = 3000)
+        org.junit.Assert.assertEquals("swiped right: back", start, store.playback.now.value.row)
     }
 
     @Test fun playlistPicker() {
