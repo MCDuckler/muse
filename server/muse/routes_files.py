@@ -221,16 +221,74 @@ def avatar(user_id: int, size: str = "lg", v: str | None = None,
 
 @router.patch("/tracks/{track_id}")
 def edit_track(track_id: int, body: dict = Body(...), user: dict = Depends(current_user)):
-    """Manual metadata fix — tags from an uploader are a suggestion, not a fact."""
-    if not catalog.track_row(track_id):
+    """Manual metadata fix — tags from an uploader are a suggestion, not a fact.
+
+    `cover_from` (another track's id) takes that track's cover, the way a song that
+    came without one is given its record's sleeve."""
+    t = catalog.track_row(track_id)
+    if not t:
         raise HTTPException(404, "no such track")
     fields = {k: body[k] for k in
               ("title", "artists", "album", "release_year", "isrc", "mbid") if k in body}
-    if not fields:
+    donor = body.get("cover_from")
+    if not fields and donor is None:
         raise HTTPException(400, "nothing to change")
-    sets = ", ".join(f"{k}=%s" for k in fields)
-    db.run(f"update tracks set {sets} where id=%s", (*fields.values(), track_id))
+    if donor is not None:
+        d = db.one("select cover_id from tracks where id=%s", (donor,)) \
+            if isinstance(donor, int) else None
+        if not d or not d["cover_id"]:
+            raise HTTPException(400, "that song has no cover to give")
+        _give_cover(t, d["cover_id"])
+    if fields:
+        sets = ", ".join(f"{k}=%s" for k in fields)
+        db.run(f"update tracks set {sets} where id=%s", (*fields.values(), track_id))
     return catalog.public(catalog.track_row(track_id))
+
+
+MAX_COVER_BYTES = 25 * 1024 * 1024
+
+
+@router.put("/tracks/{track_id}/cover")
+async def set_track_cover(track_id: int, request: Request,
+                          user: dict = Depends(current_user)):
+    """A picture of your own for this song — and for the rest of its record that was
+    showing the same sleeve (or none): an album cover put right once, not per song.
+
+    There was no such route: the app's "Upload a cover" got 405 Method Not Allowed."""
+    from starlette.concurrency import run_in_threadpool
+
+    from . import enrich
+
+    t = catalog.track_row(track_id)
+    if not t:
+        raise HTTPException(404, "no such track")
+    raw = await request.body()
+    if not raw:
+        raise HTTPException(400, "no picture sent")
+    if len(raw) > MAX_COVER_BYTES:
+        raise HTTPException(413, "picture larger than 25 MB")
+    # Decoding, cropping and writing the picture is slow work: off the event loop.
+    cover = await run_in_threadpool(enrich.store_cover, cfg(), raw, "upload")
+    if not cover:
+        raise HTTPException(400, "that is not a picture the house can read")
+    await run_in_threadpool(_give_cover, t, cover["id"])
+    return catalog.public(catalog.track_row(track_id))
+
+
+def _give_cover(t: dict, cover_id: int) -> None:
+    """This track's cover, and the same for the songs of its record that showed what it
+    showed: a record is one sleeve. Songs of it with a sleeve of their own keep theirs."""
+    album = (t.get("album") or "").strip()
+    artists = t.get("artists") or []
+    artist = (artists[0] if artists else "") or ""
+    with db.pool().connection() as c:
+        c.execute("update tracks set cover_id=%s where id=%s", (cover_id, t["id"]))
+        if album and artist:
+            c.execute(
+                """update tracks set cover_id=%s
+                    where album=%s and coalesce(artists[1],'')=%s and id<>%s
+                      and (cover_id is null or cover_id is not distinct from %s)""",
+                (cover_id, album, artist, t["id"], t.get("cover_id")))
 
 
 @router.get("/downloads/manifest")
