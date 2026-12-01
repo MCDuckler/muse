@@ -320,3 +320,52 @@ def test_dominant_colour_survives_a_monochrome_cover(client, cfg):
 def test_display_title_drops_the_artist_it_is_already_filed_under(
         raw, artists, expected):
     assert catalog.display_title(raw, artists) == expected
+
+
+# ---------------- a cover given by hand ----------------
+def test_a_cover_can_be_uploaded_for_a_song(client, hdr, ready_track):
+    """It was a 405: the app sent PUT to a route that did not exist."""
+    tid = ready_track["id"]
+    # The size and kind of picture that failed: a square PNG of 1116 pixels.
+    r = client.put(f"/tracks/{tid}/cover", headers=hdr, content=_png(size=(1116, 1116)))
+    assert r.status_code == 200, r.text
+    got = r.json()
+    assert got["cover_url"] == f"/tracks/{tid}/cover" and got["cover_version"]
+    served = client.get(f"/tracks/{tid}/cover", headers=hdr)
+    assert served.status_code == 200 and served.headers["content-type"] == "image/jpeg"
+
+    again = client.put(f"/tracks/{tid}/cover", headers=hdr, content=_png((10, 120, 200)))
+    assert again.json()["cover_version"] != got["cover_version"], \
+        "a new picture is a new version, or the old one stays cached"
+
+
+def test_an_uploaded_cover_goes_to_the_rest_of_the_record(client, hdr, ready_track):
+    tid = ready_track["id"]
+    db.run("update tracks set album='One Record', artists='{Someone}' where id=%s", (tid,))
+    other = db.one("""insert into tracks(title, artists, album) values('Side B', '{Someone}',
+                      'One Record') returning id""")["id"]
+    stranger = db.one("""insert into tracks(title, artists, album) values('Elsewhere',
+                         '{Someone Else}', 'One Record') returning id""")["id"]
+    assert client.put(f"/tracks/{tid}/cover", headers=hdr, content=_png()).status_code == 200
+    mine = db.one("select cover_id from tracks where id=%s", (tid,))["cover_id"]
+    assert db.one("select cover_id from tracks where id=%s", (other,))["cover_id"] == mine
+    assert db.one("select cover_id from tracks where id=%s", (stranger,))["cover_id"] is None, \
+        "a record of the same name by somebody else is another record"
+
+
+def test_what_is_not_a_picture_is_refused_as_a_cover(client, hdr, ready_track):
+    r = client.put(f"/tracks/{ready_track['id']}/cover", headers=hdr, content=b"not a png")
+    assert r.status_code == 400 and "picture" in r.json()["detail"]
+    assert client.put("/tracks/999999/cover", headers=hdr, content=_png()).status_code == 404
+
+
+def test_a_cover_copied_from_another_song(client, hdr, ready_track):
+    donor = ready_track["id"]
+    client.put(f"/tracks/{donor}/cover", headers=hdr, content=_png())
+    bare = db.one("insert into tracks(title, artists) values('Bare', '{X}') returning id")["id"]
+    r = client.patch(f"/tracks/{bare}", headers=hdr, json={"cover_from": donor})
+    assert r.status_code == 200, r.text
+    assert r.json()["cover_url"] == f"/tracks/{bare}/cover"
+    none = db.one("insert into tracks(title, artists) values('None', '{Y}') returning id")["id"]
+    assert client.patch(f"/tracks/{bare}", headers=hdr,
+                        json={"cover_from": none}).status_code == 400
