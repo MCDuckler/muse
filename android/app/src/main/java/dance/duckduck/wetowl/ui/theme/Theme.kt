@@ -112,16 +112,21 @@ fun WetOwlTheme(accent: Accent, cover: CoverColor.Seed? = null, content: @Compos
 }
 
 /**
- * From one cover's colour to the next as a wave down the screen, not at a cut: each part
- * takes the new colour a moment after the part above it, over [FADE_MS] of its own, the
- * last of them [SPREAD_MS] after the first. Eased in OKLab (lightness and the two colour
- * axes), so the way between two hues goes through what lies between them rather than
- * round the long side of the circle.
+ * From one cover's colours to the next as a slow wave down the screen, not at a cut: each
+ * part fades over [FADE_MS], a little after the part above it, the last [SPREAD_MS] after
+ * the first — the delay small against the fade, so neighbours never stand far apart.
+ *
+ * What fades is the finished scheme, colour by colour (in OKLab, as Compose mixes them):
+ * the old and the new are each built once, and every colour on screen goes straight from
+ * its old to its new. Mixing the covers' seeds instead built a scheme for each moment in
+ * between, and half way from one hue to another the seed is all but grey — past the
+ * scheme's grey threshold, where the accent jumps to its pale grey and back: a flash.
  */
 @androidx.compose.runtime.Stable
 class ColorWave internal constructor(first: CoverColor.Seed) {
-    internal var from by androidx.compose.runtime.mutableStateOf(first)
     internal var to by androidx.compose.runtime.mutableStateOf(first)
+    internal var fromScheme by androidx.compose.runtime.mutableStateOf(CoverColor.scheme(first))
+    internal var toScheme by androidx.compose.runtime.mutableStateOf(fromScheme)
     internal val clock = androidx.compose.animation.core.Animatable(1f)
     /** The window's height, in px: where "down the screen" is measured against. */
     var height = 1f
@@ -133,34 +138,67 @@ class ColorWave internal constructor(first: CoverColor.Seed) {
         if (c >= 1f) return 1f
         val delay = (y / height).coerceIn(0f, 1f) * SPREAD_MS
         val t = ((c * TOTAL_MS - delay) / FADE_MS).coerceIn(0f, 1f)
-        return androidx.compose.animation.core.FastOutSlowInEasing.transform(t)
+        return EASE.transform(t)
     }
 
-    fun seed(y: Float): CoverColor.Seed {
-        val p = progress(y)
-        return if (p >= 1f) to else mix(from, to, p)
+    /** Toward [seed]: from what the middle of the screen shows now, if a wave is under way. */
+    internal fun retarget(seed: CoverColor.Seed) {
+        fromScheme = scheme(height / 2)
+        to = seed
+        toScheme = CoverColor.scheme(seed)
     }
 
-    private var memo: Pair<CoverColor.Seed, ColorScheme>? = null
-
-    /** The scheme at [y]; built once per colour, not once per row. */
+    /** The scheme at [y]. */
     fun scheme(y: Float): ColorScheme {
-        val s = seed(y)
-        memo?.let { (k, v) -> if (k == s) return v }
-        return CoverColor.scheme(s).also { if (s == to) memo = s to it }
+        val p = progress(y)
+        return when {
+            p >= 1f -> toScheme
+            p <= 0f -> fromScheme
+            else -> mix(fromScheme, toScheme, p)
+        }
     }
 
     companion object {
-        const val FADE_MS = 520f
-        const val SPREAD_MS = 420f
+        const val FADE_MS = 1100f
+        const val SPREAD_MS = 450f
         const val TOTAL_MS = FADE_MS + SPREAD_MS
 
-        private fun mix(a: CoverColor.Seed, b: CoverColor.Seed, p: Float): CoverColor.Seed {
-            val ra = Math.toRadians(a.h.toDouble()); val rb = Math.toRadians(b.h.toDouble())
-            val x = (a.c * kotlin.math.cos(ra) * (1 - p) + b.c * kotlin.math.cos(rb) * p).toFloat()
-            val y = (a.c * kotlin.math.sin(ra) * (1 - p) + b.c * kotlin.math.sin(rb) * p).toFloat()
-            val h = ((Math.toDegrees(kotlin.math.atan2(y, x).toDouble()) + 360) % 360).toFloat()
-            return CoverColor.Seed(a.l + (b.l - a.l) * p, kotlin.math.hypot(x, y), h)
+        /** Gentle at both ends, like a sine: no lurch at the start, no snap at the end. */
+        private val EASE = androidx.compose.animation.core.CubicBezierEasing(0.37f, 0f, 0.63f, 1f)
+
+        /** Every colour of [a] that far toward its own in [b]. */
+        fun mix(a: ColorScheme, b: ColorScheme, p: Float): ColorScheme {
+            fun m(x: Color, y: Color) = lerp(x, y, p)
+            return a.copy(
+                primary = m(a.primary, b.primary), onPrimary = m(a.onPrimary, b.onPrimary),
+                primaryContainer = m(a.primaryContainer, b.primaryContainer),
+                onPrimaryContainer = m(a.onPrimaryContainer, b.onPrimaryContainer),
+                inversePrimary = m(a.inversePrimary, b.inversePrimary),
+                secondary = m(a.secondary, b.secondary), onSecondary = m(a.onSecondary, b.onSecondary),
+                secondaryContainer = m(a.secondaryContainer, b.secondaryContainer),
+                onSecondaryContainer = m(a.onSecondaryContainer, b.onSecondaryContainer),
+                tertiary = m(a.tertiary, b.tertiary), onTertiary = m(a.onTertiary, b.onTertiary),
+                tertiaryContainer = m(a.tertiaryContainer, b.tertiaryContainer),
+                onTertiaryContainer = m(a.onTertiaryContainer, b.onTertiaryContainer),
+                background = m(a.background, b.background), onBackground = m(a.onBackground, b.onBackground),
+                surface = m(a.surface, b.surface), onSurface = m(a.onSurface, b.onSurface),
+                surfaceVariant = m(a.surfaceVariant, b.surfaceVariant),
+                onSurfaceVariant = m(a.onSurfaceVariant, b.onSurfaceVariant),
+                surfaceTint = m(a.surfaceTint, b.surfaceTint),
+                inverseSurface = m(a.inverseSurface, b.inverseSurface),
+                inverseOnSurface = m(a.inverseOnSurface, b.inverseOnSurface),
+                error = m(a.error, b.error), onError = m(a.onError, b.onError),
+                errorContainer = m(a.errorContainer, b.errorContainer),
+                onErrorContainer = m(a.onErrorContainer, b.onErrorContainer),
+                outline = m(a.outline, b.outline), outlineVariant = m(a.outlineVariant, b.outlineVariant),
+                scrim = m(a.scrim, b.scrim),
+                surfaceBright = m(a.surfaceBright, b.surfaceBright), surfaceDim = m(a.surfaceDim, b.surfaceDim),
+                surfaceContainer = m(a.surfaceContainer, b.surfaceContainer),
+                surfaceContainerHigh = m(a.surfaceContainerHigh, b.surfaceContainerHigh),
+                surfaceContainerHighest = m(a.surfaceContainerHighest, b.surfaceContainerHighest),
+                surfaceContainerLow = m(a.surfaceContainerLow, b.surfaceContainerLow),
+                surfaceContainerLowest = m(a.surfaceContainerLowest, b.surfaceContainerLowest),
+            )
         }
     }
 }
@@ -173,9 +211,7 @@ private fun rememberWave(cover: CoverColor.Seed): ColorWave {
     wave.height = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toFloat().coerceAtLeast(1f)
     androidx.compose.runtime.LaunchedEffect(cover) {
         if (cover == wave.to) return@LaunchedEffect
-        // Mid-wave, it sets off again from where the middle of the screen has got to.
-        wave.from = wave.seed(wave.height / 2)
-        wave.to = cover
+        wave.retarget(cover)
         wave.clock.snapTo(0f)
         wave.clock.animateTo(1f, androidx.compose.animation.core.tween(ColorWave.TOTAL_MS.toInt(),
             easing = androidx.compose.animation.core.LinearEasing))

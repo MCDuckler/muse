@@ -54,6 +54,17 @@ class Prefs(context: Context) {
         liveText[key]?.value = value
     }
 
+    private val liveNum = mutableMapOf<String, MutableStateFlow<Float>>()
+
+    /** A number on a slider that screens follow as it moves. */
+    fun liveNumber(key: String, default: Float): StateFlow<Float> =
+        liveNum.getOrPut(key) { MutableStateFlow(p.getFloat(key, default)) }
+
+    fun setLiveNumber(key: String, value: Float) {
+        p.edit().putFloat(key, value).apply()
+        liveNum[key]?.value = value
+    }
+
     fun setLiveFlag(key: String, on: Boolean) {
         setFlag(key, on)
         live[key]?.value = on

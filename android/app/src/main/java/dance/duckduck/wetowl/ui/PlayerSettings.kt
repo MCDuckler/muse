@@ -1,6 +1,10 @@
 package dance.duckduck.wetowl.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,6 +51,10 @@ fun PlayerSettingsScreen(bottom: PaddingValues) {
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
             ChoiceList("np_seekbar", "wave", SEEK_BARS)
         }
+        SectionLabel("Colour wash")
+        TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
+            WashControls()
+        }
         SectionLabel("The stage")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
             Column(Modifier.padding(vertical = 6.dp)) {
@@ -56,6 +64,45 @@ fun PlayerSettingsScreen(bottom: PaddingValues) {
             }
         }
     }
+}
+
+/** The colour behind Now playing: a preview of it with the song playing, and its two sliders. */
+@Composable
+private fun WashControls() {
+    val store = LocalStore.current
+    val now by store.playback.now.collectAsState()
+    val colour by store.prefs.liveNumber(WASH_COLOUR, WASH_COLOUR_DEFAULT).collectAsState()
+    val bright by store.prefs.liveNumber(WASH_BRIGHT, WASH_BRIGHT_DEFAULT).collectAsState()
+    val scheme = MaterialTheme.colorScheme
+    val cover = parseHex(now.track?.coverColor) ?: scheme.primary
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().height(88.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(washBrush(scheme.background, cover, colour, bright)))
+        WashSlider("Colour", "How much of the cover's colour", colour, 0f..2f) {
+            store.prefs.setLiveNumber(WASH_COLOUR, it)
+        }
+        WashSlider("Brightness", "How strongly it shows", bright, 0f..1f) {
+            store.prefs.setLiveNumber(WASH_BRIGHT, it)
+        }
+        androidx.compose.material3.TextButton(onClick = {
+            store.prefs.setLiveNumber(WASH_COLOUR, WASH_COLOUR_DEFAULT)
+            store.prefs.setLiveNumber(WASH_BRIGHT, WASH_BRIGHT_DEFAULT)
+        }, modifier = Modifier.align(Alignment.End)) { Text("Reset") }
+    }
+}
+
+@Composable
+private fun WashSlider(label: String, what: String, value: Float, range: ClosedFloatingPointRange<Float>, set: (Float) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.titleSmall)
+            Text(what, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text("${(value * 100).toInt()}%", style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    androidx.compose.material3.Slider(value, set, valueRange = range)
 }
 
 /** One of a few ways, picked with a radio button; taken up wherever it is shown, at once. */

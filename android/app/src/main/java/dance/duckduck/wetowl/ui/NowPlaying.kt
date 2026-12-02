@@ -96,6 +96,27 @@ import dance.duckduck.wetowl.ui.theme.colourEdge
 import kotlin.math.max
 import kotlin.math.min
 
+/** The wash's settings: how colourful (0 grey, 1 the cover's own, 2 twice it) and how bright (0 none, 1 full). */
+const val WASH_COLOUR = "np_wash_colour"
+const val WASH_BRIGHT = "np_wash_bright"
+const val WASH_COLOUR_DEFAULT = 1.3f
+const val WASH_BRIGHT_DEFAULT = 0.35f
+
+/**
+ * The cover's colour washed down Now playing from the top: [colour] scales its chroma (in
+ * OKLab, so the hue holds as it grows or fades), [bright] how much of it shows over [ground].
+ * It runs a good way down before it is gone, rather than a band along the top.
+ */
+internal fun washBrush(ground: Color, cover: Color, colour: Float, bright: Float): Brush {
+    val ok = cover.convert(androidx.compose.ui.graphics.colorspace.ColorSpaces.Oklab)
+    val tinted = Color(ok.red, ok.green * colour, ok.blue * colour, 1f,
+        androidx.compose.ui.graphics.colorspace.ColorSpaces.Oklab)
+        .convert(androidx.compose.ui.graphics.colorspace.ColorSpaces.Srgb)
+    val amount = bright.coerceIn(0f, 1f) * 0.8f
+    return Brush.verticalGradient(0f to lerp(ground, tinted, amount), 0.45f to lerp(ground, tinted, amount * 0.4f),
+        0.85f to ground, 1f to ground)
+}
+
 /** The song, whole: the record on its deck, its name, and the panel that plays it. */
 @Composable
 fun NowPlayingScreen(onClose: () -> Unit, onQueue: () -> Unit, bottom: Dp? = null) {
@@ -108,7 +129,13 @@ fun NowPlayingScreen(onClose: () -> Unit, onQueue: () -> Unit, bottom: Dp? = nul
     // Read where it is drawn, not here: the screen is not composed again four times a second.
     val progress = rememberProgress()
     val scheme = MaterialTheme.colorScheme
-    val wash = parseHex(t.coverColor) ?: scheme.primary
+    // The cover's own colour washed down from the top, as colourful and as bright as the
+    // settings say; faded over to the next song's at the theme's own pace, not swapped.
+    val washColour by store.prefs.liveNumber(WASH_COLOUR, WASH_COLOUR_DEFAULT).collectAsState()
+    val washBright by store.prefs.liveNumber(WASH_BRIGHT, WASH_BRIGHT_DEFAULT).collectAsState()
+    val wash by androidx.compose.animation.animateColorAsState(parseHex(t.coverColor) ?: scheme.primary,
+        androidx.compose.animation.core.tween(1300, easing = androidx.compose.animation.core.CubicBezierEasing(0.37f, 0f, 0.63f, 1f)),
+        label = "wash")
     var drag by remember { mutableFloatStateOf(0f) }
     var words by remember { mutableStateOf(false) }
     var sleeve by remember { mutableStateOf(false) }
@@ -116,7 +143,7 @@ fun NowPlayingScreen(onClose: () -> Unit, onQueue: () -> Unit, bottom: Dp? = nul
 
     Box(
         Modifier.fillMaxSize()
-            .background(Brush.verticalGradient(listOf(lerp(scheme.background, wash, 0.20f), scheme.background, scheme.background)))
+            .background(washBrush(scheme.background, wash, washColour, washBright))
             .pointerInput(Unit) {
                 detectVerticalDragGestures(onDragEnd = { if (drag > 160) onClose(); drag = 0f }) { _, dy -> drag += dy }
             },
