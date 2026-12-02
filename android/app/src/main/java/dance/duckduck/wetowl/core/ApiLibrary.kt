@@ -147,12 +147,13 @@ suspend fun Api.searchEverything(q: String, where: String, kind: String, lyrics:
     val o = obj("GET", "/search/everything", mapOf("q" to q, "where" to where, "kind" to kind,
         "lyrics" to if (lyrics) "true" else null, "limit" to if (where == "all") "40" else "50"))
     val notes = o.obj("notes")?.let { n -> n.keys.associateWith { k -> n.str(k) ?: "" } } ?: emptyMap()
-    return o.arr("items").objects(Found::from) to notes
+    // The list keys its rows by these, and one repeated is a crash, not a doubled row.
+    return o.arr("items").objects(Found::from).distinctBy { Triple(it.kind, it.place, it.id) } to notes
 }
 
 suspend fun Api.foundAlbum(place: String, id: String): FoundAlbum {
     val o = obj("GET", "/search/album", mapOf("place" to place, "id" to id))
-    return FoundAlbum(o.str("title") ?: "", o.str("artist"), o.str("year"), o.str("cover_url"), o.arr("tracks").objects(Found::from))
+    return FoundAlbum(o.str("title") ?: "", o.str("artist"), o.str("year"), o.str("cover_url"), o.arr("tracks").objects(Found::from).distinctBy { Triple(it.kind, it.place, it.id) })
 }
 
 /** One row of a search taken into the house, wherever it was found. */

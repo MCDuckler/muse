@@ -337,3 +337,20 @@ def test_your_playlists_and_folders_are_found_by_name(client, hdr, mine, monkeyp
     assert not any(r["title"] == "Favourites" for r in client.get(
         "/search/everything", headers=hdr,
         params={"q": "favour", "kind": "playlist"}).json()["items"])
+
+
+def test_a_song_with_two_files_is_one_row(client, hdr, mine, monkeypatch):
+    # Two canonical files for one song made the library's join answer it twice, and the
+    # app keys its list by kind, place and id: a repeat there is a crash.
+    monkeypatch.setattr(ytm, "search_songs", lambda q, limit=10: [])
+    monkeypatch.setattr(ytm, "search_albums", lambda q, limit=6: [])
+    monkeypatch.setattr(ytm, "search_artists", lambda q, limit=4: [])
+    song = mine[2]
+    for sha in ("aa" * 32, "bb" * 32):
+        db.run("insert into media(track_id,sha256,codec,bitrate,bytes,path,role)"
+               " values(%s,%s,'aac',128,1,%s,'canonical')", (song["id"], sha, f"/x/{sha}.m4a"))
+    items = client.get("/search/everything", headers=hdr,
+                       params={"q": "Chandelier", "kind": "song"}).json()["items"]
+    keys = [(r["kind"], r["place"], r["id"]) for r in items]
+    assert ("song", "library", str(song["id"])) in keys
+    assert len(keys) == len(set(keys))

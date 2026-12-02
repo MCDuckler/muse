@@ -649,6 +649,12 @@ def everything(cfg, user_id: int, q: str, *, where: str = "all", kind: str = "al
                 notes[name.split(":")[0]] = error
             found += rows
 
+    # One row per thing: a song with two canonical files came out of the library's join
+    # twice, and a list with the same row in it twice is one the app cannot draw.
+    seen_rows: set[tuple] = set()
+    found = [h for h in found if not ((h["kind"], h["place"], h["id"]) in seen_rows
+                                      or seen_rows.add((h["kind"], h["place"], h["id"])))]
+
     # The same video is often filed as a song as well. The song is the better copy of it,
     # so the video is only listed when there is no such song in the list.
     songs = {h["id"] for h in found if h["place"] == "ytmusic" and h["kind"] == "song"}
