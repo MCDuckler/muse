@@ -81,6 +81,7 @@ fun SettingsScreen(bottom: PaddingValues) {
     var storage by remember { mutableStateOf<dance.duckduck.wetowl.core.Storage?>(null) }
     val update by store.updater.available.collectAsState()
     val checked by store.updater.checked.collectAsState()
+    val checkFailed by store.updater.failed.collectAsState()
     val fetched by store.updater.ready.collectAsState()
     val fetching by store.updater.progress.collectAsState()
     var passwording by remember { mutableStateOf(false) }
@@ -171,6 +172,8 @@ fun SettingsScreen(bottom: PaddingValues) {
                         u.notes ?: "Fetched and ready: one tap here, one on Android's own dialog") { store.updater.install(context) }
                     u != null -> PlaceRow(Icons.Rounded.SystemUpdate, "Fetching ${u.versionName}",
                         fetching?.let { "${(it * 100).toInt()}% here" } ?: "Starting…") { store.updater.check() }
+                    checkFailed != null -> PlaceRow(Icons.Rounded.SystemUpdate, "Couldn't check for updates",
+                        "${BuildConfig.VERSION_NAME} here; $checkFailed. Tap to try again") { store.updater.check() }
                     else -> PlaceRow(Icons.Rounded.SystemUpdate, "Up to date",
                         if (checked) "${BuildConfig.VERSION_NAME} is the newest" else "Looking…") { store.updater.check() }
                 }

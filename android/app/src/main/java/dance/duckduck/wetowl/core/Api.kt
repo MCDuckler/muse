@@ -175,9 +175,10 @@ class Api(
             put("cursor_index", cursor)
         }))
 
-    suspend fun addToQueue(id: Int, trackIds: List<Int>, next: Boolean): QueueState =
+    suspend fun addToQueue(id: Int, trackIds: List<Int>, next: Boolean, origin: String? = null): QueueState =
         QueueState.from(obj("POST", "/queues/$id/items", json = buildJsonObject {
             put("track_ids", ids(trackIds)); put("mode", if (next) "next" else "end")
+            origin?.let { put("origin", it) }
         }))
 
     suspend fun moveInQueue(id: Int, from: Int, to: Int): QueueState =

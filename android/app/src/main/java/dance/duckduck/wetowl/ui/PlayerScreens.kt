@@ -160,12 +160,11 @@ fun MiniPlayer(onOpen: () -> Unit, modifier: Modifier = Modifier) {
         slide.snapTo(way * width * 0.5f)
         slide.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.8f, stiffness = 450f))
     }
+    // The finger is followed on a box that stays put, the box drawn moves under it: measured
+    // on the moving one, each step would be taken from where the last one left it.
     Box(
         modifier.fillMaxWidth().padding(horizontal = 12.dp).height(68.dp)
             .onSizeChanged { width = it.width.coerceAtLeast(1) }
-            .tonal(corner = 22.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onOpen)
             .pointerInput(Unit) { detectVerticalDragGestures { _, dy -> if (dy < -12) onOpen() } }
             .pointerInput(Unit) {
                 val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
@@ -180,11 +179,19 @@ fun MiniPlayer(onOpen: () -> Unit, modifier: Modifier = Modifier) {
                 }
             },
     ) {
-        Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).graphicsLayer {
+    // The whole box goes with the finger: its glass, its edge, the line along the bottom.
+    Box(
+        Modifier.matchParentSize()
+            .graphicsLayer {
                 translationX = slide.value
-                alpha = 1f - (kotlin.math.abs(slide.value) / width * 1.4f).coerceIn(0f, 0.85f)
-            }, verticalAlignment = Alignment.CenterVertically) {
+                alpha = 1f - (kotlin.math.abs(slide.value) / width * 1.2f).coerceIn(0f, 0.8f)
+            }
+            .tonal(corner = 22.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .clickable(onClick = onOpen),
+    ) {
+        Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             TrackArt(t, 48.dp, corner = 12.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -230,6 +237,7 @@ fun MiniPlayer(onOpen: () -> Unit, modifier: Modifier = Modifier) {
                 drawPath(part, fade, style = style)
             }
         }
+    }
     }
 }
 

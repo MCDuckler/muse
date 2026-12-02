@@ -49,6 +49,18 @@ fun Modifier.glassEdge(corner: Dp): Modifier = this.border(1.5.dp, EDGE, Rounded
 private val EDGE = androidx.compose.ui.graphics.Brush.verticalGradient(
     listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.04f)))
 
+/**
+ * The same lit edge on something filled with colour (the play button): white light on a
+ * bright fill would read as a grey ring, so the line is the fill's own colour lifted toward
+ * white along the top, sinking to a shade of it at the bottom — glass of that colour.
+ */
+fun Modifier.colourEdge(fill: Color, shape: Shape, width: Dp = 1.5.dp): Modifier = this.border(width,
+    androidx.compose.ui.graphics.Brush.verticalGradient(listOf(
+        androidx.compose.ui.graphics.lerp(fill, Color.White, 0.62f),
+        androidx.compose.ui.graphics.lerp(fill, Color.White, 0.18f).copy(alpha = 0.55f),
+        androidx.compose.ui.graphics.lerp(fill, Color.Black, 0.25f).copy(alpha = 0.35f))),
+    shape)
+
 /** A sunken track or field: a step down from the ground. */
 @Composable
 fun Modifier.well(corner: Dp = 18.dp, circle: Boolean = false): Modifier =

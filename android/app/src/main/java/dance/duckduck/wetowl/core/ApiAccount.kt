@@ -58,17 +58,20 @@ data class Update(val versionCode: Int, val versionName: String, val url: String
 /** Beside the Flutter builds on the house: the native app's newest, and what it is. */
 const val UPDATES_PATH = "/wetowl-android.json"
 
+/**
+ * The newer build, or null when this one is the newest. Not knowing is not "the newest":
+ * an answer that never came, or one that makes no sense, throws [java.io.IOException].
+ */
 suspend fun Api.checkUpdate(current: Int): Update? = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-    runCatching {
-        http.newCall(Request.Builder().url(url(UPDATES_PATH)).header("Cache-Control", "no-cache").build()).execute().use { r ->
-            if (!r.isSuccessful) return@use null
-            val o = Api.JSON.parseToJsonElement(r.body.string()) as kotlinx.serialization.json.JsonObject
-            val code = o.int("version_code") ?: return@use null
-            if (code <= current) null
-            else Update(code, o.str("version_name") ?: "", absolute(o.str("url")) ?: return@use null, o.str("notes"),
-                (o["bytes"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull())
-        }
-    }.getOrNull()
+    http.newCall(Request.Builder().url(url(UPDATES_PATH)).header("Cache-Control", "no-cache").build()).execute().use { r ->
+        if (!r.isSuccessful) throw java.io.IOException("the house said ${r.code}")
+        val o = runCatching { Api.JSON.parseToJsonElement(r.body.string()) as kotlinx.serialization.json.JsonObject }
+            .getOrElse { throw java.io.IOException("the house's answer made no sense") }
+        val code = o.int("version_code") ?: throw java.io.IOException("the house named no version")
+        if (code <= current) null
+        else Update(code, o.str("version_name") ?: "", absolute(o.str("url")) ?: throw java.io.IOException("the house named no file"),
+            o.str("notes"), (o["bytes"] as? kotlinx.serialization.json.JsonPrimitive)?.content?.toLongOrNull())
+    }
 }
 
 suspend fun Api.sendPlaybackLog(device: String, build: String, lines: List<String>) {

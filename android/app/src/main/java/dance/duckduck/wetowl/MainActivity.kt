@@ -343,8 +343,10 @@ internal fun Shell() {
                 Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).navigationBarsPadding()) {
                     val picking = store.selection.collectAsState().value.isNotEmpty()
                     if (picking) SelectionBar()
-                    else if (hasPlayer && !playerOpen) MiniPlayer(onOpen = { playerOpen = true }, modifier = Modifier.padding(bottom = 10.dp))
-                    TabBar(route, currentTab) { tab ->
+                    else if (hasPlayer && !playerOpen) dance.duckduck.wetowl.ui.theme.Wave { wave ->
+                        MiniPlayer(onOpen = { playerOpen = true }, modifier = wave.padding(bottom = 10.dp))
+                    }
+                    dance.duckduck.wetowl.ui.theme.Wave { wave -> TabBar(route, currentTab, wave) { tab ->
                         val again = !playerOpen && currentTab == tab
                         playerOpen = false
                         currentTab = tab
@@ -361,7 +363,7 @@ internal fun Shell() {
                             launchSingleTop = true
                             restoreState = true
                         }
-                    }
+                    } }
                 }
             }
 
@@ -401,11 +403,11 @@ internal fun Shell() {
  * The well is one thing that slides from tab to tab, rather than one per tab that blinks.
  */
 @Composable
-internal fun TabBar(route: String, current: Tab, onTab: (Tab) -> Unit) {
+internal fun TabBar(route: String, current: Tab, modifier: Modifier = Modifier, onTab: (Tab) -> Unit) {
     val gap = 2.dp
     val count = Tab.entries.size
     androidx.compose.foundation.layout.BoxWithConstraints(
-        Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp).height(64.dp)
+        modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 8.dp).height(64.dp)
             .tonal(corner = 24.dp).padding(5.dp),
     ) {
         val width = (maxWidth - gap * (count - 1)) / count

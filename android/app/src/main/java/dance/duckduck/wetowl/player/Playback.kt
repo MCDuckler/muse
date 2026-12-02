@@ -400,37 +400,54 @@ class Playback(
 
     private fun placed(queueId: Int, itemId: Int?) { lastPlaced = itemId?.let { queueId to it } }
 
+    /**
+     * "Play next" is straight after the song playing here, always — not after earlier
+     * play-nexts (the house's own "next" walks past those), and not after the row the
+     * house last heard was playing, which can be a song or two behind the phone.
+     */
     fun add(tracks: List<Track>, next: Boolean) {
+        if (next) return addAfter(tracks, origin = "next") { playingRow() }
         val id = _now.value.queue?.id ?: return notes.tryEmit("Put something on first").let { }
         change("Adding") {
-            val a = api.addToQueue(id, tracks.map { it.id }, next)
-            placed(id, if (next) newestRow(a) else added(a, tracks.size).lastOrNull())
+            val a = api.addToQueue(id, tracks.map { it.id }, next = false)
+            placed(id, added(a, tracks.size).lastOrNull())
             a
         }
     }
 
+    /** The row playing here, by its row id. */
+    private fun playingRow(): Int? = _now.value.track?.itemId
+
     /**
      * Below the song last added or moved, the way a run of them is built up one after
      * another; straight after the song playing when there is none yet, or when that one
-     * has already played. Added at the end, then laid down there by row id.
+     * has already played.
      */
-    fun addAfterLast(tracks: List<Track>) {
+    fun addAfterLast(tracks: List<Track>) = addAfter(tracks, origin = null) { a ->
+        // Read here, in turn: an add still on its way is the last one placed.
+        val anchor = lastPlaced?.takeIf { it.first == a.id }?.second
+        val at = a.items.indexOfFirst { it.itemId == anchor }
+        val playing = a.items.indexOfFirst { it.itemId == playingRow() }
+        // Already behind the song playing: what goes after it would never be heard.
+        val behind = at >= 0 && at < (if (playing >= 0) playing else a.cursorIndex - a.windowFrom)
+        anchor?.takeUnless { behind } ?: playingRow()
+    }
+
+    /** Added at the end, then laid down by row id straight after the row [after] names
+     *  (the house's own playing row when it names none). */
+    private fun addAfter(tracks: List<Track>, origin: String?, after: (QueueState) -> Int?) {
         if (tracks.isEmpty()) return
         val q = _now.value.queue ?: return notes.tryEmit("Put something on first").let { }
         change("Adding") {
-            // Read here, in turn: an add still on its way is the last one placed.
-            val anchor = lastPlaced?.takeIf { it.first == q.id }?.second
-            val a = api.addToQueue(q.id, tracks.map { it.id }, next = false)
+            val a = api.addToQueue(q.id, tracks.map { it.id }, next = false, origin = origin)
             val fresh = added(a, tracks.size)
             if (fresh.isEmpty()) return@change a
-            // Already behind the song playing: what goes after it would never be heard.
-            val at = a.items.indexOfFirst { it.itemId == anchor }
-            val after = anchor?.takeUnless { at >= 0 && a.windowFrom + at < a.cursorIndex }
+            val at = after(a)
             val b = try {
-                api.arrangeQueue(q.id, fresh, after)
+                api.arrangeQueue(q.id, fresh, at)
             } catch (e: ApiError) {
                 // That row is gone from the queue since: after the song playing instead.
-                if (after == null) throw e
+                if (at == null) throw e
                 api.arrangeQueue(q.id, fresh, null)
             }
             placed(q.id, fresh.last())
@@ -443,9 +460,6 @@ class Playback(
         val tail = if (a.windowFrom + a.items.size < a.total) api.queue(a.id, around = a.total - 1) else a
         return tail.items.takeLast(n).mapNotNull { it.itemId }
     }
-
-    /** Row ids only grow: the newest row on show is the one just put in. */
-    private fun newestRow(a: QueueState): Int? = a.items.mapNotNull { it.itemId }.maxOrNull()
 
     /** Play this row of the queue on now. */
     fun jumpTo(row: Int) {

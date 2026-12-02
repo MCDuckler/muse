@@ -91,6 +91,8 @@ import androidx.compose.ui.unit.sp
 import dance.duckduck.wetowl.core.RepeatMode
 import dance.duckduck.wetowl.core.Track
 import dance.duckduck.wetowl.core.peaks
+import dance.duckduck.wetowl.ui.theme.Wave
+import dance.duckduck.wetowl.ui.theme.colourEdge
 import kotlin.math.max
 import kotlin.math.min
 
@@ -125,14 +127,17 @@ fun NowPlayingScreen(onClose: () -> Unit, onQueue: () -> Unit, bottom: Dp? = nul
             .padding(horizontal = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             // The way out, the queue it is playing from (and the way into it), where it plays.
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Each part turns to a new cover's colour in its own moment, from the top down.
+            Wave { wave -> Row(wave.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose) { Icon(Icons.Rounded.KeyboardArrowDown, "Close", Modifier.size(30.dp)) }
                 Text(now.queue?.name ?: "Now playing", style = MaterialTheme.typography.titleMedium, maxLines = 1,
                     overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                     modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).clickable(onClick = onQueue).padding(6.dp))
-                if (sleeve) IconButton(onClick = { sleeve = false }) { Icon(Icons.Rounded.Draw, "Turn the sleeve back", tint = scheme.primary) }
+                if (sleeve) IconButton(onClick = { sleeve = false }) {
+                    Icon(Icons.Rounded.Draw, "Turn the sleeve back", tint = MaterialTheme.colorScheme.primary)
+                }
                 IconButton(onClick = { devicesOpen = true }) { Icon(Icons.Rounded.Devices, "Where it plays") }
-            }
+            } }
             when {
                 sleeve -> BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     SleeveBack(t.id, minOf(maxWidth, maxHeight - 64.dp))
@@ -148,10 +153,14 @@ fun NowPlayingScreen(onClose: () -> Unit, onQueue: () -> Unit, bottom: Dp? = nul
                         groove = { progress.value })
                 }
             }
-            Credits(t, onClose)
+            Wave { wave -> Box(wave, contentAlignment = Alignment.Center) { Credits(t, onClose) } }
             Spacer(Modifier.height(12.dp))
-            PlayerPanel(t, words, onWords = { words = !words; sleeve = false },
-                onSleeve = { sleeve = true; words = false })
+            Wave { wave ->
+                Box(wave, contentAlignment = Alignment.Center) {
+                    PlayerPanel(t, words, onWords = { words = !words; sleeve = false },
+                        onSleeve = { sleeve = true; words = false })
+                }
+            }
             Spacer(Modifier.height(8.dp))
         }
     }
@@ -260,8 +269,9 @@ private fun PlayerPanel(t: Track, words: Boolean, onWords: () -> Unit, onSleeve:
             IconButton(onClick = store.playback::previous, modifier = Modifier.size(56.dp)) {
                 Icon(Icons.Rounded.SkipPrevious, "Previous", Modifier.size(44.dp))
             }
-            // Plain and round, the accent's own: it sits in the glass rather than on it.
+            // Round, the accent's own, with the glass's lit edge in its own colour.
             Box(Modifier.size(64.dp).clip(androidx.compose.foundation.shape.CircleShape).background(scheme.primary)
+                .colourEdge(scheme.primary, androidx.compose.foundation.shape.CircleShape)
                 .clickable(onClick = store.playback::toggle), contentAlignment = Alignment.Center) {
                 Icon(if (now.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, if (now.playing) "Pause" else "Play",
                     tint = scheme.onPrimary, modifier = Modifier.size(36.dp))

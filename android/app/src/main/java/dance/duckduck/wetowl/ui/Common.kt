@@ -152,7 +152,7 @@ fun SongRow(
     density: Int = 0,
     /** The song's length at the end of the row (a setting, for queues and playlists). */
     showLength: Boolean = false,
-) {
+) = dance.duckduck.wetowl.ui.theme.Wave { wave ->
     val art = when (density) { 2 -> 34.dp; 1 -> 40.dp; else -> 48.dp }
     val store = LocalStore.current
     val edits by store.edited.collectAsState()
@@ -167,6 +167,7 @@ fun SongRow(
     val row: @Composable () -> Unit = {
         Row(
             modifier
+                .then(wave)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(when {

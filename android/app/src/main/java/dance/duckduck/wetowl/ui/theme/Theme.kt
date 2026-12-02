@@ -9,10 +9,14 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
@@ -92,31 +96,105 @@ private val shapes = Shapes(
 @Composable
 fun WetOwlTheme(accent: Accent, cover: CoverColor.Seed? = null, content: @Composable () -> Unit) {
     val context = LocalContext.current
+    val wave = if (accent == Accent.COVER && cover != null) rememberWave(cover) else null
     val scheme = when {
         accent == Accent.WALLPAPER && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> dynamicDarkColorScheme(context)
-        accent == Accent.COVER && cover != null -> CoverColor.scheme(glide(cover))
+        // What is not in a wave of its own turns a little way down the screen.
+        wave != null -> wave.scheme(wave.height * 0.35f)
         else -> schemeFor(accentColor(if (accent == Accent.COVER) Accent.EMBER else accent))
     }
     MaterialTheme(colorScheme = scheme, typography = type, shapes = shapes) {
         // Text and icons on the ground are the ground's ink, without a Surface
         // around every screen to say so.
         CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides scheme.onBackground,
-            content = content)
+            LocalWave provides wave, content = content)
     }
 }
 
 /**
- * From one cover's colour to the next over a moment, not at a cut: eased in OKLab (lightness
- * and the two colour axes), so the way between two hues goes through what lies between
- * them rather than round the long side of the circle.
+ * From one cover's colour to the next as a wave down the screen, not at a cut: each part
+ * takes the new colour a moment after the part above it, over [FADE_MS] of its own, the
+ * last of them [SPREAD_MS] after the first. Eased in OKLab (lightness and the two colour
+ * axes), so the way between two hues goes through what lies between them rather than
+ * round the long side of the circle.
+ */
+@androidx.compose.runtime.Stable
+class ColorWave internal constructor(first: CoverColor.Seed) {
+    internal var from by androidx.compose.runtime.mutableStateOf(first)
+    internal var to by androidx.compose.runtime.mutableStateOf(first)
+    internal val clock = androidx.compose.animation.core.Animatable(1f)
+    /** The window's height, in px: where "down the screen" is measured against. */
+    var height = 1f
+        internal set
+
+    /** How far along the colour is at [y] (px from the top of the window), 0 to 1. */
+    fun progress(y: Float): Float {
+        val c = clock.value
+        if (c >= 1f) return 1f
+        val delay = (y / height).coerceIn(0f, 1f) * SPREAD_MS
+        val t = ((c * TOTAL_MS - delay) / FADE_MS).coerceIn(0f, 1f)
+        return androidx.compose.animation.core.FastOutSlowInEasing.transform(t)
+    }
+
+    fun seed(y: Float): CoverColor.Seed {
+        val p = progress(y)
+        return if (p >= 1f) to else mix(from, to, p)
+    }
+
+    private var memo: Pair<CoverColor.Seed, ColorScheme>? = null
+
+    /** The scheme at [y]; built once per colour, not once per row. */
+    fun scheme(y: Float): ColorScheme {
+        val s = seed(y)
+        memo?.let { (k, v) -> if (k == s) return v }
+        return CoverColor.scheme(s).also { if (s == to) memo = s to it }
+    }
+
+    companion object {
+        const val FADE_MS = 520f
+        const val SPREAD_MS = 420f
+        const val TOTAL_MS = FADE_MS + SPREAD_MS
+
+        private fun mix(a: CoverColor.Seed, b: CoverColor.Seed, p: Float): CoverColor.Seed {
+            val ra = Math.toRadians(a.h.toDouble()); val rb = Math.toRadians(b.h.toDouble())
+            val x = (a.c * kotlin.math.cos(ra) * (1 - p) + b.c * kotlin.math.cos(rb) * p).toFloat()
+            val y = (a.c * kotlin.math.sin(ra) * (1 - p) + b.c * kotlin.math.sin(rb) * p).toFloat()
+            val h = ((Math.toDegrees(kotlin.math.atan2(y, x).toDouble()) + 360) % 360).toFloat()
+            return CoverColor.Seed(a.l + (b.l - a.l) * p, kotlin.math.hypot(x, y), h)
+        }
+    }
+}
+
+val LocalWave = staticCompositionLocalOf<ColorWave?> { null }
+
+@Composable
+private fun rememberWave(cover: CoverColor.Seed): ColorWave {
+    val wave = androidx.compose.runtime.remember { ColorWave(cover) }
+    wave.height = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.toFloat().coerceAtLeast(1f)
+    androidx.compose.runtime.LaunchedEffect(cover) {
+        if (cover == wave.to) return@LaunchedEffect
+        // Mid-wave, it sets off again from where the middle of the screen has got to.
+        wave.from = wave.seed(wave.height / 2)
+        wave.to = cover
+        wave.clock.snapTo(0f)
+        wave.clock.animateTo(1f, androidx.compose.animation.core.tween(ColorWave.TOTAL_MS.toInt(),
+            easing = androidx.compose.animation.core.LinearEasing))
+    }
+    return wave
+}
+
+/**
+ * A part of the screen that turns to a new cover colour in its own moment of the wave,
+ * by where it is. [content] puts the modifier it is handed on its outermost element.
+ * Where to measures position on every scroll is kept out of state: it is only read while a
+ * wave runs, so scrolling never recomposes for it.
  */
 @Composable
-private fun glide(to: CoverColor.Seed): CoverColor.Seed {
-    val rad = Math.toRadians(to.h.toDouble())
-    val spec = androidx.compose.animation.core.tween<Float>(900)
-    val l by androidx.compose.animation.core.animateFloatAsState(to.l, spec, label = "l")
-    val a by androidx.compose.animation.core.animateFloatAsState((to.c * kotlin.math.cos(rad)).toFloat(), spec, label = "a")
-    val b by androidx.compose.animation.core.animateFloatAsState((to.c * kotlin.math.sin(rad)).toFloat(), spec, label = "b")
-    val h = ((Math.toDegrees(kotlin.math.atan2(b, a).toDouble()) + 360) % 360).toFloat()
-    return CoverColor.Seed(l, kotlin.math.hypot(a, b), h)
+fun Wave(content: @Composable (Modifier) -> Unit) {
+    val wave = LocalWave.current ?: return content(Modifier)
+    val at = androidx.compose.runtime.remember { floatArrayOf(Float.NaN) }
+    val y = at[0].takeUnless { it.isNaN() } ?: (wave.height * 0.35f)
+    MaterialTheme(colorScheme = wave.scheme(y)) {
+        content(Modifier.onGloballyPositioned { at[0] = it.boundsInWindow().center.y })
+    }
 }

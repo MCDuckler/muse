@@ -5,6 +5,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.StopCircle
+import dance.duckduck.wetowl.ui.theme.tonal
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -695,8 +696,9 @@ private fun QueueChooser(queues: List<QueueState>, shownId: Int?, playingId: Int
     var open by remember { mutableStateOf(false) }
     val shown = queues.firstOrNull { it.id == shownId }
     val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 180f else 0f, label = "chevron")
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(18.dp))
-        .border(1.dp, scheme.outlineVariant, RoundedCornerShape(18.dp))) {
+    // A raised glass block like every other box: lit along its top edge.
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+        .tonal(corner = 18.dp, color = scheme.surfaceContainer)) {
         Row(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
             if (shown != null && shown.id == playingId) { PlayingBars(playingNow, scheme.primary); Spacer(Modifier.width(8.dp)) }

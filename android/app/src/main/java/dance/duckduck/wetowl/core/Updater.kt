@@ -31,6 +31,8 @@ class Updater(private val context: Context, private val api: Api, private val sc
     /** How much of it is here, 0 to 1, while it is being fetched. */
     val progress = MutableStateFlow<Float?>(null)
     val checked = MutableStateFlow(false)
+    /** Why the last check got no answer; null when it did. */
+    val failed = MutableStateFlow<String?>(null)
 
     private val dir = File(context.cacheDir, "updates")
     private var job: Job? = null
@@ -38,7 +40,17 @@ class Updater(private val context: Context, private val api: Api, private val sc
     fun check() {
         if (job?.isActive == true) return
         job = scope.launch {
-            val u = api.checkUpdate(BuildConfig.VERSION_CODE)
+            val u = try {
+                api.checkUpdate(BuildConfig.VERSION_CODE)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                // What was found before stays found; it is only not known whether there is more.
+                failed.value = e.message ?: "no answer"
+                checked.value = true
+                log("update check failed: ${e.message}")
+                return@launch
+            }
+            failed.value = null
             checked.value = true
             available.value = u
             if (u == null) { ready.value = null; dir.listFiles()?.forEach { it.delete() }; return@launch }
