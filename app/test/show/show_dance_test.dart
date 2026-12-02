@@ -134,8 +134,11 @@ void main() {
           hi = math.max(hi, pos[v * 3 + 2]);
           expect(pos[v * 3].abs(), lessThan(3), reason: m.id);
         }
-        expect(lo, closeTo(0, 0.35), reason: '${m.id} feet');
-        expect(hi, inInclusiveRange(1.0, 2.3), reason: '${m.id} head');
+        // The crowd's rave moves jump: off the floor, but not flying, and still a body
+        // a person's height from the feet to the top of the head.
+        final air = m.id.startsWith('mx_rv_');
+        expect(lo, air ? inInclusiveRange(-0.35, 1.0) : closeTo(0, 0.35), reason: '${m.id} feet');
+        expect(air ? hi - lo : hi, inInclusiveRange(1.0, 2.3), reason: '${m.id} head');
       }
     }
   });
@@ -168,7 +171,9 @@ void main() {
 
   test('a step into a new move starts in the old pose, carries its motion, and ends in the new move', () {
     final from = DancePose(rig.bones), fromWas = DancePose(rig.bones), to = DancePose(rig.bones), toWas = DancePose(rig.bones);
-    final a = rig.moves.first, b = rig.moves[rig.moves.length ~/ 2];
+    // Named, as the Desk's own test names it: the move half way down the list changed when
+    // the rave moves came, and a fast swing met near its pose is held in on purpose.
+    final a = rig.moves.first, b = rig.moves.firstWhere((m) => m.id == 'mx_hh_side_to_side_10');
     rig.sample(a, 3, from);
     rig.sample(a, 3 - 1 / 16, fromWas);
     rig.sample(b, 0, to);
