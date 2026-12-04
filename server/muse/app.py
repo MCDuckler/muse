@@ -827,6 +827,7 @@ def create_app(configuration: config.Config, start_workers: bool = False) -> Fas
             (track_id, digest, str(codec)[:32] if codec is not None else None,
              _number(info, "bitrate", int), size, str(path)),
         )
+        catalog.one_file(track_id, digest)
         db.run(
             """update tracks set state='ready', fail_reason=null,
                       duration_ms=coalesce(%s,duration_ms),

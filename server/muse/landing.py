@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pathlib
 
-from . import db, failures, jobs, loudness, progress, sources, storage
+from . import catalog, db, failures, jobs, loudness, progress, sources, storage
 
 
 def land(cfg, job_id: int, track_id: int, path: pathlib.Path, publish=None,
@@ -33,6 +33,7 @@ def land(cfg, job_id: int, track_id: int, path: pathlib.Path, publish=None,
            on conflict (track_id,sha256) do nothing""",
         (track_id, digest, info.get("codec"), info.get("bitrate"), size, str(stored)),
     )
+    catalog.one_file(track_id, digest)
     db.run(
         """update tracks set state='ready', fail_reason=null, fail_code=null,
                   duration_ms=coalesce(%s,duration_ms),

@@ -97,6 +97,17 @@ def display_title(raw: str | None, artists: list[str] | None = None) -> str:
     return _without_the_artist(cleaned, artists) or cleaned
 
 
+def one_file(track_id: int, sha256: str) -> None:
+    """The file just landed is the song's one canonical file; any older one is marked
+    replaced (kept on disk, read by nothing). Two canonical files for one song — fetched
+    twice, the bytes a little different — made every list that joins a song to its file
+    answer that song twice."""
+    db.run("""update media set role='replaced'
+               where track_id=%s and role='canonical' and sha256<>%s""", (track_id, sha256))
+    db.run("""update media set role='canonical'
+               where track_id=%s and sha256=%s and role='replaced'""", (track_id, sha256))
+
+
 def track_row(track_id: int) -> dict | None:
     return db.one(
         """select t.*, m.bytes, m.path, m.sha256, m.codec, m.bitrate,

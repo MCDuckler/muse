@@ -354,3 +354,19 @@ def test_a_song_with_two_files_is_one_row(client, hdr, mine, monkeypatch):
     keys = [(r["kind"], r["place"], r["id"]) for r in items]
     assert ("song", "library", str(song["id"])) in keys
     assert len(keys) == len(set(keys))
+
+
+def test_a_song_fetched_again_keeps_one_file(mine):
+    # The second file to land is the song's file; the first is kept but no longer the
+    # canonical one, so no list joins the song to two files.
+    song = mine[0]
+    for sha in ("cc" * 32, "dd" * 32):
+        db.run("insert into media(track_id,sha256,codec,bitrate,bytes,path,role)"
+               " values(%s,%s,'aac',128,1,%s,'canonical')", (song["id"], sha, f"/x/{sha}.m4a"))
+        catalog.one_file(song["id"], sha)
+    rows = db.all_("select sha256, role from media where track_id=%s order by sha256", (song["id"],))
+    assert [(r["sha256"][:2], r["role"]) for r in rows] == [("cc", "replaced"), ("dd", "canonical")]
+    # Fetched once more with the first file's bytes: that one is the song's again.
+    catalog.one_file(song["id"], "cc" * 32)
+    rows = db.all_("select sha256, role from media where track_id=%s order by sha256", (song["id"],))
+    assert [r["role"] for r in rows] == ["canonical", "replaced"]
