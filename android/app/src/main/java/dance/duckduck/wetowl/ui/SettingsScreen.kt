@@ -200,6 +200,13 @@ fun SettingsScreen(bottom: PaddingValues) {
                 default = false)
             }
         }
+        SectionLabel("Swiping a song right")
+        TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
+            ChoiceList(SWIPE_RIGHT, "after_last", listOf(
+                "after_last" to ("After the last one added" to "A run of songs builds up in the order they were swiped"),
+                "next" to ("Next" to "Straight after the song playing"),
+            ))
+        }
         SectionLabel("Choosing a queue")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
             ChoiceList("queue_picker", "row", listOf(

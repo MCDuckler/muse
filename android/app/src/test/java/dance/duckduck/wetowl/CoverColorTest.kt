@@ -159,6 +159,28 @@ class CoverColorTest {
     }
 
     /**
+     * A deep blue cover (big blue letters and a red face on black, as on RETOX DETOX) came
+     * out nearly white: a blue that light cannot hold its colour, and it was only ever made
+     * lighter. It stays a blue a person would call blue.
+     */
+    @Test fun aDeepBlueStaysBlue() {
+        val b = cover { s ->
+            drawRect(0f, 0f, s.toFloat(), s.toFloat(), p(0xFF000000))
+            drawRect(20f, 20f, s - 20f, 90f, p(0xFF0A10F0))
+            drawRect(20f, s - 90f, s - 20f, s - 20f, p(0xFF0A10F0))
+            drawCircle(s / 2f, s / 2f, 60f, p(0xFF902020))
+        }
+        val seed = CoverColor.seed(b)
+        assertTrue("seed $seed is blue", !seed.grey && seed.h in 240f..290f)
+        val accent = CoverColor.accent(seed)
+        val lab = accent.convert(androidx.compose.ui.graphics.colorspace.ColorSpaces.Oklab)
+        val chroma = kotlin.math.hypot(lab.green, lab.blue)
+        assertTrue("accent $accent has colour: chroma $chroma", chroma >= 0.1f)
+        assertTrue("accent $accent is not near white: L ${lab.red}", lab.red <= 0.8f)
+        assertTrue("accent $accent is blue, not purple or grey", accent.blue > accent.red && accent.blue > accent.green)
+    }
+
+    /**
      * Real sleeves, from a music folder on this computer (WETOWL_COVERS): each beside the
      * colour taken from it and the app lit with it, to be looked at. Not run without one;
      * the covers are read where they are, never copied into the project.

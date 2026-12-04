@@ -9,6 +9,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.LowPriority
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.material3.SwipeToDismissBoxValue
@@ -248,10 +249,8 @@ fun SongRow(
             end?.invoke()
         }
     }
-    if (swipeNext && !selecting) SwipeRow(onNext = {
-        store.playback.playNext(t)
-        store.playback.notes.tryEmit("Playing next: ${t.name}")
-    }) { row() } else row()
+    if (swipeNext && !selecting) SwipeRow(onNext = { swipeAdd(store, listOf(t), t.name) },
+        afterLast = swipeAfterLast()) { row() } else row()
     if (menu) SongSheet(t, onDismiss = { menu = false }, extra = extraActions)
 }
 
@@ -294,7 +293,8 @@ fun Empty(text: String, modifier: Modifier = Modifier) {
  * is taken off.
  */
 @Composable
-fun SwipeRow(onNext: (() -> Unit)?, onRemove: (() -> Unit)? = null, content: @Composable () -> Unit) {
+fun SwipeRow(onNext: (() -> Unit)?, onRemove: (() -> Unit)? = null, afterLast: Boolean = false,
+             content: @Composable () -> Unit) {
     // The pull is kept as a plain number, moved straight by the finger: no coroutine per
     // movement, so nothing can land after letting go and leave the row stuck out.
     var pull by remember { mutableFloatStateOf(0f) }
@@ -346,7 +346,7 @@ fun SwipeRow(onNext: (() -> Unit)?, onRemove: (() -> Unit)? = null, content: @Co
             },
         )) {
         Box(Modifier.matchParentSize()) {
-            if (pull > 0f) NextBack(armed = pull >= nextAt) else if (pull < 0f) RemoveBack()
+            if (pull > 0f) NextBack(armed = pull >= nextAt, afterLast = afterLast) else if (pull < 0f) RemoveBack()
         }
         Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(shown(pull).toInt(), 0) }
             .background(MaterialTheme.colorScheme.background, RoundedCornerShape(16.dp))) { content() }
@@ -363,14 +363,36 @@ fun RemoveBack() {
     }
 }
 
-/** What a swipe right uncovers: the song going on next, its icon lit once letting go will do it. */
+/** Where a swipe right puts a song: after the last one added (the default), or next. */
+const val SWIPE_RIGHT = "swipe_right"
+
+/** Whether a swipe right puts songs after the last one added, as set. */
 @Composable
-fun NextBack(armed: Boolean = false) {
+fun swipeAfterLast(): Boolean =
+    LocalStore.current.prefs.liveChoice(SWIPE_RIGHT, "after_last").collectAsState().value == "after_last"
+
+/** A swipe right: [tracks] after the last one added, or next, as set; [what] said so. */
+fun swipeAdd(store: dance.duckduck.wetowl.Store, tracks: List<Track>, what: String) {
+    if (store.prefs.liveChoice(SWIPE_RIGHT, "after_last").value == "after_last") {
+        store.playback.addAfterLast(tracks)
+        store.playback.notes.tryEmit("Added after the last: $what")
+    } else {
+        store.playback.add(tracks, next = true)
+        store.playback.notes.tryEmit("Playing next: $what")
+    }
+}
+
+/** What a swipe right uncovers: the song going on next (or after the last one added),
+ *  its icon lit once letting go will do it. */
+@Composable
+fun NextBack(armed: Boolean = false, afterLast: Boolean = false) {
     val scheme = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp))
         .background(if (armed) scheme.primary else scheme.primaryContainer)
         .padding(start = 22.dp), contentAlignment = Alignment.CenterStart) {
-        Icon(Icons.Rounded.SkipNext, "Play next", tint = if (armed) scheme.onPrimary else scheme.onPrimaryContainer)
+        Icon(if (afterLast) Icons.Rounded.LowPriority else Icons.Rounded.SkipNext,
+            if (afterLast) "Add after last" else "Play next",
+            tint = if (armed) scheme.onPrimary else scheme.onPrimaryContainer)
     }
 }
 

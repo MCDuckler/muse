@@ -279,7 +279,8 @@ private fun FeedRow(f: FeedItem) {
     val go = LocalGo.current
     var menu by remember { mutableStateOf(false) }
     // A record, but a row like any other: swiped right it goes on next, and it has the menu.
-    SwipeRow(onNext = { queueRecord(store, f, Place.NEXT) }) {
+    val afterLast = swipeAfterLast()
+    SwipeRow(onNext = { queueRecord(store, f, if (afterLast) Place.AFTER_LAST else Place.NEXT) }, afterLast = afterLast) {
         Row(Modifier.fillMaxWidth().clickable {
             openFeedItem(go, f)
         }.padding(start = 18.dp, end = 4.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -58,7 +58,9 @@ object CoverColor {
         }
         if (all == 0f) return Seed(0.75f, 0f, 0f)
         // Hardly any colour at all: a grey seed carrying the faint cast the cover has.
-        if (colourful / all < 0.03f) {
+        // Only a cover with next to no colour in it at all: any real colour wins over the
+        // white or black ground, however much of the cover that ground is.
+        if (colourful / all < 0.015f) {
             val hue = ((Math.toDegrees(atan2(sumB, sumA).toDouble()) + 360) % 360).toFloat()
             return Seed(sumL / all, 0.012f, hue)
         }
@@ -111,8 +113,16 @@ object CoverColor {
     fun accent(seed: Seed): Color {
         if (seed.grey) return fromOklch(0.84f, 0.012f, seed.h)
         val c = seed.c.coerceIn(0.05f, 0.26f)
-        var l = seed.l.coerceIn(0.68f, 0.88f)
-        while (l < 0.92f && fits(l, c, seed.h) < c * 0.9f) l += 0.02f
+        var l = seed.l.coerceIn(0.66f, 0.88f)
+        if (fits(l, c, seed.h) < c * 0.9f) {
+            // Too much colour for the screen at this lightness. Only ever lightened, a deep
+            // blue went up and up until it was nearly white; instead the lightness (in the
+            // range that reads on the dark ground) that keeps the most of it — up for a
+            // yellow, down for a blue — and, near enough a tie, the one closer to the cover's.
+            val tries = (0..14).map { 0.62f + it * 0.02f }
+            val most = tries.maxOf { fits(it, c, seed.h) }
+            l = tries.filter { fits(it, c, seed.h) >= most - 0.004f }.minBy { kotlin.math.abs(it - seed.l) }
+        }
         return fromOklch(l, c, seed.h)
     }
 

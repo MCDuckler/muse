@@ -18,6 +18,7 @@ import dance.duckduck.wetowl.core.ApiError
 import dance.duckduck.wetowl.core.QueueState
 import dance.duckduck.wetowl.core.RepeatMode
 import dance.duckduck.wetowl.core.Track
+import dance.duckduck.wetowl.core.promote
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -101,6 +102,21 @@ class Playback(
                 note("song → ${item?.mediaMetadata?.title} (${item?.mediaId}) reason=$reason")
                 closeListen(completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
                 val row = rowOf(item)
+                val before = lastRow
+                lastRow = row
+                // On by itself past a song still on its way (the player only holds the
+                // ones that are here): back to that one, held for until it lands.
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO && waiting == null) {
+                    val q = _now.value.queue
+                    val skipped = if (q != null && before >= 0 && row > before + 1)
+                        (before + 1 until row).firstOrNull { r -> q.items.getOrNull(r)?.let { !here(it) && !it.isFailed } == true }
+                    else null
+                    if (q != null && skipped != null) {
+                        note("held for ${q.items[skipped].name}: still on its way")
+                        scope.launch { ops.withLock { _now.value.queue?.let { reconcile(it, startRow = skipped, autoplay = true) } } }
+                    }
+                }
+                lookAhead()
                 publish(row = row)
                 openListen()
                 applyGain()
@@ -208,6 +224,30 @@ class Playback(
     }
 
     // ------------------------------------------------------------------ songs on their way
+    /** The row the player was last on: what an automatic move to the next one passed over. */
+    private var lastRow = -1
+
+    private var askedAhead: List<Int> = emptyList()
+    private var askedAheadAt = 0L
+
+    /**
+     * The songs about to play that are not here yet, asked for now, in playing order.
+     * The house fetches them first — through this phone's own door when it is open,
+     * rather than waiting for a computer at home to be switched on.
+     */
+    private fun lookAhead() {
+        val q = _now.value.queue?.takeIf { it.id > 0 } ?: return
+        val from = (waiting?.let { k -> q.items.indexOfFirst { it.rowKey == k } }?.takeIf { it >= 0 }
+            ?: _now.value.row).coerceAtLeast(0)
+        val ids = q.items.drop(from).take(8).filter { !here(it) && !it.isFailed }.map { it.id }.distinct()
+        if (ids.isEmpty()) return
+        val now = SystemClock.elapsedRealtime()
+        // The same few again only after a while: the house is already on them.
+        if (ids == askedAhead && now - askedAheadAt < 60_000) return
+        askedAhead = ids; askedAheadAt = now
+        scope.launch { runCatching { api.promote(ids) }.onFailure { note("asking ahead: ${it.message}") } }
+    }
+
     /** Songs this phone fetched itself (the door), by track: a file to play from. */
     private val local = java.util.concurrent.ConcurrentHashMap<Int, String>()
 
@@ -291,7 +331,7 @@ class Playback(
                 waitingJob?.cancel()
                 waitingJob = scope.launch {
                     delay(90_000)
-                    if (waiting == asked.rowKey) { stopWaiting(); exo.play(); publish() }
+                    if (waiting == asked.rowKey) { stopWaiting(); exo.play(); publish(); lastRow = _now.value.row }
                 }
             } else if (play) exo.play()
         }
@@ -302,6 +342,8 @@ class Playback(
         }
         publish(queue = q)
         applyGain()
+        lastRow = _now.value.row
+        lookAhead()
     }
 
     /**
@@ -393,12 +435,17 @@ class Playback(
     fun addAfterLast(t: Track) = addAfterLast(listOf(t))
 
     /**
-     * The row last added or moved by hand, by its row id (which no insert or move
-     * changes), in the queue it was in: where "after last" puts the next ones.
+     * The row last added or moved by hand in each queue, by its row id (which no insert
+     * or move changes): where "after last" puts the next ones in that queue. Each queue
+     * keeps its own, and keeps it when the app is closed.
      */
-    private var lastPlaced: Pair<Int, Int>? = null
+    private val lastPlaced = context.getSharedPreferences("after_last", Context.MODE_PRIVATE)
 
-    private fun placed(queueId: Int, itemId: Int?) { lastPlaced = itemId?.let { queueId to it } }
+    private fun placed(queueId: Int, itemId: Int?) {
+        if (itemId != null) lastPlaced.edit().putInt("q$queueId", itemId).apply()
+    }
+
+    private fun lastPlacedIn(queueId: Int): Int? = lastPlaced.getInt("q$queueId", -1).takeIf { it >= 0 }
 
     /**
      * "Play next" is straight after the song playing here, always — not after earlier
@@ -425,7 +472,7 @@ class Playback(
      */
     fun addAfterLast(tracks: List<Track>) = addAfter(tracks, origin = null) { a ->
         // Read here, in turn: an add still on its way is the last one placed.
-        val anchor = lastPlaced?.takeIf { it.first == a.id }?.second
+        val anchor = lastPlacedIn(a.id)
         val at = a.items.indexOfFirst { it.itemId == anchor }
         val playing = a.items.indexOfFirst { it.itemId == playingRow() }
         // Already behind the song playing: what goes after it would never be heard.

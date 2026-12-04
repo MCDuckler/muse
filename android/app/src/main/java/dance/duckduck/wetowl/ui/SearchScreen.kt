@@ -23,6 +23,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.background
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
@@ -210,17 +212,23 @@ private fun playFound(store: dance.duckduck.wetowl.Store, f: Found) {
 }
 
 @Composable
-private fun FoundRow(f: Found, onUsed: () -> Unit) {
+private fun FoundRow(f: Found, onTaken: (Track) -> Unit = {}, onUsed: () -> Unit) {
     val store = LocalStore.current
     val go = LocalGo.current
     val now by store.playback.now.collectAsState()
+    var menuFor by remember { mutableStateOf<Track?>(null) }
+    // A song not taken in yet is taken in first, then treated like any other.
+    fun taken(then: (Track) -> Unit) = store.launch {
+        val t = f.track ?: store.api.addFound(f).also(onTaken)
+        then(t)
+    }
     if (f.track != null && f.plays) {
         SongRow(f.track, onClick = { onUsed(); store.play(listOf(f.track), 0, "Search") }, lit = f.track.id == now.track?.id,
             subtitle = f.lyric?.let { "“$it”" }, modifier = Modifier.padding(horizontal = 8.dp))
         return
     }
     val round = f.kind == "artist" || f.kind == "label"
-    Row(Modifier.fillMaxWidth().clickable {
+    val body: @Composable () -> Unit = { Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).clickable {
         onUsed()
         when (f.kind) {
             "artist" -> go.artist(f.title)
@@ -255,13 +263,19 @@ private fun FoundRow(f: Found, onUsed: () -> Unit) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             IconButton(onClick = {
                 onUsed()
-                store.launch {
-                    store.playback.playNext(f.track ?: store.api.addFound(f))
+                taken { t ->
+                    store.playback.playNext(t)
                     store.playback.notes.tryEmit("Playing ${f.title} next")
                 }
             }) { Icon(Icons.Rounded.Add, "Play next", tint = MaterialTheme.colorScheme.primary) }
+            IconButton(onClick = { taken { menuFor = it } }) {
+                Icon(Icons.Rounded.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
-    }
+    } }
+    if (f.plays) SwipeRow(onNext = { onUsed(); taken { swipeAdd(store, listOf(it), f.title) } },
+        afterLast = swipeAfterLast()) { body() } else body()
+    menuFor?.let { SongSheet(it, onDismiss = { menuFor = null }) }
 }
 
 /** A record found somewhere else, opened: what is on it, to play or take in whole. */
@@ -280,7 +294,14 @@ fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues) {
         if (al == null) Box(Modifier.statusBarsPadding().padding(top = 56.dp)) {
             if (error != null) ErrorRetry(error!!, { attempt++ }) else Loading()
         } else {
-            suspend fun takeAll(): List<Track> = al.tracks.filter { it.plays }.map { it.track ?: store.api.addFound(it) }
+            fun took(f: Found, t: Track) {
+                a = a?.let { cur -> cur.copy(tracks = cur.tracks.map { if (it.place == f.place && it.id == f.id) it.copy(track = t, known = true) else it }) }
+            }
+            // Each song as it is taken in shows as the library's own row, there and then:
+            // playable, swipeable, with its menu, without opening the record again.
+            suspend fun takeAll(): List<Track> = al.tracks.filter { it.plays }.map { f ->
+                f.track ?: store.api.addFound(f).also { took(f, it) }
+            }
             LazyColumn(contentPadding = bottom) {
                 item {
                     CollectionHead(store.api.absolute(al.coverUrl), al.title,
@@ -301,7 +322,7 @@ fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues) {
                             }, size = 52.dp, enabled = !taking)
                         })
                 }
-                items(al.tracks, key = { "t" + it.id }) { f -> FoundRow(f) {} }
+                items(al.tracks, key = { "t" + it.id }) { f -> FoundRow(f, onTaken = { took(f, it) }) {} }
             }
         }
         FloatingTop()
