@@ -134,3 +134,15 @@ def test_two_records_are_not_the_same_record(client, hdr):
     assert len({e["light"] for e in editions}) > 50
     assert sleeve.edition("abc123abc123")["condition"] == \
         sleeve.edition("abc123abc123")["condition"]
+
+
+def test_black_on_the_cover_stays_black_on_the_label(tmp_path):
+    # Tinted toward a bright blue, black came out the navy of the screen behind the
+    # record, and the label looked see-through wherever the picture was dark.
+    cover = tmp_path / "black.png"
+    Image.new("RGB", (400, 400), (0, 0, 0)).save(cover)
+    disc = sleeve.render_disc(cover, (40, 90, 230), "ab" * 32, size=300)
+    # Between the spindle and the press ring, on the picture itself.
+    r, g, b, a = disc.getpixel((150 + int(150 * 0.2), 150))
+    assert a == 255
+    assert max(r, g, b) < 24 and abs(b - r) < 10, (r, g, b)

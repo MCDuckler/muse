@@ -225,7 +225,9 @@ def render_disc(cover: pathlib.Path, colour: tuple[int, int, int], seed: str,
     art = art.crop(((w - int(label_r * 2)) // 2, (h - int(label_r * 2)) // 2,
                     (w - int(label_r * 2)) // 2 + int(label_r * 2),
                     (h - int(label_r * 2)) // 2 + int(label_r * 2)))
-    art = Image.blend(art, Image.new("RGB", art.size, colour), 0.25)
+    # As printed: not tinted toward the cover's colour. A quarter of that colour in the
+    # black of a picture turned it the colour of the screen behind the record, and the
+    # label looked see-through wherever it was dark.
     label_mask = Image.new("L", art.size, 0)
     ImageDraw.Draw(label_mask).ellipse((0, 0, art.size[0] - 1, art.size[1] - 1), fill=255)
     disc.paste(art, (int(size / 2 - label_r), int(size / 2 - label_r)), label_mask)
@@ -324,7 +326,7 @@ SIZES = {"lg": CANVAS, "sm": 320}
 # Bumped whenever the drawing changes. The art is cached under the cover's hash, which
 # does not change when the *renderer* does — so without this, a fix to how a record is
 # drawn only reaches records nobody has looked at yet.
-VERSION = 7
+VERSION = 8
 
 
 def path_for(root: pathlib.Path, sha: str, size: str, part: str = "sleeve",
