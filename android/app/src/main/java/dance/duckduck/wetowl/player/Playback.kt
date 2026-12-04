@@ -472,12 +472,36 @@ class Playback(
      */
     fun addAfterLast(tracks: List<Track>) = addAfter(tracks, origin = null) { a ->
         // Read here, in turn: an add still on its way is the last one placed.
-        val anchor = lastPlacedIn(a.id)
+        afterLastIn(a)
+    }
+
+    /** The row "after last" goes after in [a]: the one last placed there, while it is
+     *  still to come; else the song playing. Never [except] (the row being moved). */
+    private fun afterLastIn(a: QueueState, except: Int? = null): Int? {
+        val anchor = lastPlacedIn(a.id)?.takeIf { it != except }
         val at = a.items.indexOfFirst { it.itemId == anchor }
         val playing = a.items.indexOfFirst { it.itemId == playingRow() }
-        // Already behind the song playing: what goes after it would never be heard.
-        val behind = at >= 0 && at < (if (playing >= 0) playing else a.cursorIndex - a.windowFrom)
-        anchor?.takeUnless { behind } ?: playingRow()
+        // Already behind the song playing: what goes after it would never be heard. Not in
+        // the slice held here at all (kept from long ago, the queue moved on): where it is
+        // cannot be told, so after the song playing rather than perhaps into the past.
+        val behind = at < 0 || at < (if (playing >= 0) playing else a.cursorIndex - a.windowFrom)
+        return anchor?.takeUnless { behind } ?: playingRow()
+    }
+
+    /** A row already in this queue, moved below the song last added or moved — the
+     *  queue's own swipe, when swipes go "after last". */
+    fun moveAfterLast(row: Int) {
+        val q = _now.value.queue ?: return
+        val item = q.items.getOrNull(row)?.itemId ?: return
+        if (item == playingRow()) return
+        change("Moving") {
+            val a = _now.value.queue ?: q
+            val after = afterLastIn(a, except = item)
+            val b = try { api.arrangeQueue(a.id, listOf(item), after) }
+                catch (e: ApiError) { if (after == null) throw e else api.arrangeQueue(a.id, listOf(item), null) }
+            placed(a.id, item)
+            b
+        }
     }
 
     /** Added at the end, then laid down by row id straight after the row [after] names

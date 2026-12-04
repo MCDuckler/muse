@@ -218,10 +218,14 @@ private fun PlayingQueue(overlay: Dp, onRename: (QueueState) -> Unit) {
         onMove = { from, to -> store.playback.move(from, to) },
         onRemove = { store.playback.remove(it) },
         onMoveMany = { froms, to -> store.playback.moveMany(froms, to) },
-        // Already in this queue: moved to just after the song playing, not added again.
+        // Already in this queue: moved, not added again — below the song last added or
+        // moved, or just after the song playing, as swipes are set to go.
         onNext = { at ->
             val cur = now.row
-            if (at != cur) store.playback.move(at, if (at < cur) cur else cur + 1)
+            if (at != cur) {
+                if (store.prefs.liveChoice(SWIPE_RIGHT, "after_last").value == "after_last") store.playback.moveAfterLast(at)
+                else store.playback.move(at, if (at < cur) cur else cur + 1)
+            }
         },
         extraActions = { t ->
             val stopping = stopAfter == t.rowKey
@@ -449,6 +453,7 @@ internal fun QueueList(
     val moveManyNow by androidx.compose.runtime.rememberUpdatedState(onMoveMany)
     val removeNow by androidx.compose.runtime.rememberUpdatedState(onRemove)
     val nextNow by androidx.compose.runtime.rememberUpdatedState(onNext)
+    val afterLast = swipeAfterLast()
     val tapNow by androidx.compose.runtime.rememberUpdatedState(onTap)
     val list = rememberLazyListState()
     val reorder = rememberReorderableLazyListState(
@@ -504,10 +509,13 @@ internal fun QueueList(
                         val i = at()
                         if (i >= 0) {
                             val n = nextNow
-                            if (n != null) n(i) else store.playback.playNext(rowsNow[i])
-                            store.playback.notes.tryEmit("Playing next: ${rowsNow[i].name}")
+                            if (n != null) {
+                                n(i)
+                                store.playback.notes.tryEmit((if (afterLast) "After the last: " else "Playing next: ") + rowsNow[i].name)
+                            } else swipeAdd(store, listOf(rowsNow[i]), rowsNow[i].name)
                         }
                     }),
+                    afterLast = afterLast,
                     onRemove = if (onRemove == null) null else ({
                         val i = at()
                         if (i >= 0) {
