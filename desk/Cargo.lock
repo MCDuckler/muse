@@ -4822,6 +4822,7 @@ dependencies = [
  "wo-deskcore",
  "wo-house",
  "wo-update",
+ "zbus",
 ]
 
 [[package]]

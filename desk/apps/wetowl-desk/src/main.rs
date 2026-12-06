@@ -46,6 +46,9 @@ mod wave;
 mod type3d;
 mod video;
 mod ui;
+#[cfg(target_os = "linux")]
+mod mpris;
+mod listen;
 
 use paint::fonts;
 use ui::motion::{self, Ease};
@@ -92,6 +95,8 @@ pub(crate) struct App {
     clock: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     /// The stage's picture, and which of its pictures it is.
     pub(crate) stage_pic: Option<(u64, TextureHandle)>,
+    /// The Listen page's cover, by record id.
+    pub(crate) listen_cover: Option<(i64, TextureHandle)>,
     /// The stage's picture shown in the booth this frame (it is then asked for often).
     pub(crate) preview_seen: bool,
     /// The light behind the glass.
@@ -284,6 +289,7 @@ impl App {
             Some("show") => show::Page::Show,
             Some("kit") => show::Page::Kit,
             Some("board") => show::Page::Board,
+            Some("listen") => show::Page::Listen,
             _ => show::Page::Booth,
         };
         // --board-pad N: the BOARD page with pad N's card open (screenshots)
@@ -422,6 +428,10 @@ impl App {
             ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([b.width as usize, b.height as usize], &b.rgba), TextureOptions::LINEAR)
         };
         let desk = Arc::new(Mutex::new(desk));
+        #[cfg(target_os = "linux")]
+        if clock {
+            mpris::start(desk.clone(), ctx.clone());
+        }
         App {
             clock: clock.then(|| keep_time(desk.clone(), ctx.clone())),
             desk,
@@ -449,6 +459,7 @@ impl App {
             load_pressed: [None; 2],
             found_tab: 0,
             page: show::Page::Booth,
+            listen_cover: None,
             said: (0, None),
             strobe: false,
             show_tab: 0,
@@ -919,6 +930,22 @@ impl App {
     /// B its blackout, ? the keys, ⌘, (Ctrl ,) the settings, Esc closes what is over the page.
     fn key(&mut self, d: &mut Desk, k: egui::Key, m: egui::Modifiers, ctx: &egui::Context) {
         use egui::Key as K;
+        // Listening: Space plays / pauses, ← → 10 s, ⌘← ⌘→ the record before / after.
+        if self.page == show::Page::Listen && d.player().is_some() {
+            match k {
+                K::Space => return d.list_toggle_play(),
+                K::ArrowLeft if m.command => return d.list_back(),
+                K::ArrowRight if m.command => return d.list_next(),
+                K::ArrowLeft | K::ArrowRight => {
+                    if let Some(pl) = d.player() {
+                        let to = pl.position + if k == K::ArrowLeft { -10.0 } else { 10.0 };
+                        d.list_seek(to.clamp(0.0, (pl.length - 1.0).max(0.0)));
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
         match k {
             K::Num1 => d.toggle_play(0),
             K::Num2 => d.toggle_play(1),

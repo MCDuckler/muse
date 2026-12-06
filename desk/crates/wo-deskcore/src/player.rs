@@ -18,6 +18,15 @@ const COLD: f64 = 0.4;
 /// Back within the first seconds of a record goes to the one before; later, to its start.
 const BACK_RESTARTS: f64 = 4.0;
 
+/// Repeat, as a music player's: off, the whole list, the record playing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Repeat {
+    #[default]
+    Off,
+    All,
+    One,
+}
+
 /// The list being played.
 #[derive(Clone, Debug)]
 pub(crate) struct Player {
@@ -25,6 +34,24 @@ pub(crate) struct Player {
     pub list: Vec<Record>,
     /// The record on the master's place in the list.
     pub at: usize,
+    /// The crossfade between records, seconds (0: straight on, gapless).
+    pub fade: f64,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    /// The list as given, while shuffled (to go back to).
+    pub orig: Vec<Record>,
+}
+
+/// A stable shuffle (xorshift, seeded by the clock): no dependency for a coin.
+fn shuffled<T>(mut v: Vec<T>) -> Vec<T> {
+    let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
+    for i in (1..v.len()).rev() {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.swap(i, (x % (i as u64 + 1)) as usize);
+    }
+    v
 }
 
 /// The list playing, for the window.
@@ -36,12 +63,29 @@ pub struct PlayerView {
     pub len: usize,
     /// The record after this one (none: this is the last).
     pub next: Option<Record>,
+    /// The record playing, whether it plays (not paused), where in it and how long it is.
+    pub record: Record,
+    pub playing: bool,
+    pub position: f64,
+    pub length: f64,
+    pub shuffle: bool,
+    pub repeat: Repeat,
+    pub fade: f64,
+    /// Up next: (index in the list, record), in the order they will play.
+    pub upcoming: Vec<(usize, Record)>,
 }
 
 impl Player {
-    /// The first playable record after `i`.
+    /// The first playable record after `i` (with repeat: the same one, or round again).
     fn after(&self, i: usize) -> Option<usize> {
-        (i + 1..self.list.len()).find(|&j| self.list[j].playable())
+        if self.repeat == Repeat::One && self.list.get(i).is_some_and(|r| r.playable()) {
+            return Some(i);
+        }
+        let later = (i + 1..self.list.len()).find(|&j| self.list[j].playable());
+        if later.is_none() && self.repeat == Repeat::All {
+            return (0..=i.min(self.list.len().saturating_sub(1))).find(|&j| self.list[j].playable());
+        }
+        later
     }
 
     fn before(&self, i: usize) -> Option<usize> {
@@ -67,7 +111,8 @@ impl Desk {
     /// `list` played in order from `start`: its record on the master deck from its start,
     /// the next waiting on the other, the Auto DJ on and plain.
     pub fn play_list(&mut self, name: String, list: Vec<Record>, start: usize) {
-        let mut p = Player { name, list, at: start };
+        let fade = self.player.as_ref().map(|p| p.fade).unwrap_or(self.listen_fade);
+        let mut p = Player { name, list, at: start, fade, shuffle: false, repeat: Repeat::Off, orig: Vec::new() };
         let Some(first) = (start..p.list.len()).find(|&j| p.list[j].playable()) else { return };
         p.at = first;
         let n = p.list.len();
@@ -206,14 +251,151 @@ impl Desk {
     pub(crate) fn plain_out(&self, from: usize) -> (f64, f64) {
         let t = &self.slots[from].timing;
         let end = t.sound_end.filter(|&e| e > 1.0).unwrap_or(t.duration.max(self.slots[from].record.seconds as f64));
-        let length = if t.ends == "cold" { COLD } else { FADE.min(end / 4.0) };
+        let fade = self.player.as_ref().map(|p| p.fade).unwrap_or(FADE);
+        let length = if t.ends == "cold" || fade <= COLD { COLD.min(fade.max(0.0)) } else { fade.min(end / 4.0) };
         ((end - length).max(0.0), length)
     }
 
     /// The list playing, for the window.
     pub fn player(&self) -> Option<PlayerView> {
         let p = self.player.as_ref()?;
-        Some(PlayerView { name: p.name.clone(), at: p.at, len: p.list.len(), next: p.after(p.at).map(|j| p.list[j].clone()) })
+        let d = self.engine.deck(DeckId::new(self.master).unwrap());
+        let record = self.slots[self.master].record.clone();
+        let length = self.slots[self.master].timing.duration.max(record.seconds as f64);
+        Some(PlayerView {
+            name: p.name.clone(),
+            at: p.at,
+            len: p.list.len(),
+            next: p.after(p.at).map(|j| p.list[j].clone()),
+            record,
+            playing: d.read().playing,
+            position: d.position(),
+            length,
+            shuffle: p.shuffle,
+            repeat: p.repeat,
+            fade: p.fade,
+            upcoming: {
+                let mut v = Vec::new();
+                let mut i = p.at;
+                while v.len() < 12 {
+                    match p.after(i) {
+                        Some(j) if j != p.at && !v.iter().any(|(k, _)| *k == j) => {
+                            v.push((j, p.list[j].clone()));
+                            i = j;
+                        }
+                        _ => break,
+                    }
+                }
+                v
+            },
+        })
+    }
+
+    /// What the room hears (the master deck): its record, whether it plays, where, how long —
+    /// for the system's Now Playing whether or not a list plays.
+    pub fn now_playing(&self) -> Option<(Record, bool, f64, f64)> {
+        let record = self.slots[self.master].record.clone();
+        if !record.playable() {
+            return None;
+        }
+        let d = self.engine.deck(DeckId::new(self.master).unwrap());
+        let length = self.slots[self.master].timing.duration.max(record.seconds as f64);
+        Some((record, d.read().playing, d.position(), length))
+    }
+
+    /// Play / pause the list (the master deck; a planned crossfade waits with it).
+    pub fn list_toggle_play(&mut self) {
+        if self.player.is_none() {
+            return;
+        }
+        let d = self.engine.deck(DeckId::new(self.master).unwrap());
+        let on = !d.read().playing;
+        d.play(on);
+        self.changes += 1;
+    }
+
+    pub fn list_set_playing(&mut self, on: bool) {
+        if self.player.is_none() {
+            return;
+        }
+        let d = self.engine.deck(DeckId::new(self.master).unwrap());
+        if d.read().playing != on {
+            d.play(on);
+            self.changes += 1;
+        }
+    }
+
+    /// To `at` seconds into the record playing; a crossfade planned before that point is
+    /// planned again from there.
+    pub fn list_seek(&mut self, at: f64) {
+        if self.player.is_none() {
+            return;
+        }
+        let m = self.master;
+        self.engine.deck(DeckId::new(m).unwrap()).seek(at.max(0.0));
+        if self.mix.as_ref().is_some_and(|x| !x.started) {
+            self.mix = None;
+        }
+        self.changes += 1;
+    }
+
+    /// Shuffle on: the rest of the list in a random order (the one playing stays); off: the
+    /// list as it was, from the one playing.
+    pub fn list_set_shuffle(&mut self, on: bool) {
+        let Some(p) = self.player.as_mut() else { return };
+        if p.shuffle == on {
+            return;
+        }
+        let cur = p.list.get(p.at).cloned();
+        if on {
+            p.orig = p.list.clone();
+            let mut rest: Vec<Record> = p.list.iter().enumerate().filter(|(j, _)| *j != p.at).map(|(_, r)| r.clone()).collect();
+            rest = shuffled(rest);
+            p.list = cur.into_iter().chain(rest).collect();
+            p.at = 0;
+        } else {
+            let id = cur.map(|r| r.id);
+            p.list = std::mem::take(&mut p.orig);
+            p.at = id.and_then(|id| p.list.iter().position(|r| r.id == id)).unwrap_or(0);
+        }
+        p.shuffle = on;
+        self.requeue_next();
+    }
+
+    pub fn list_set_repeat(&mut self, repeat: Repeat) {
+        let Some(p) = self.player.as_mut() else { return };
+        p.repeat = repeat;
+        self.requeue_next();
+    }
+
+    /// The crossfade between records (0: gapless); kept for the next list too.
+    pub fn list_set_fade(&mut self, secs: f64) {
+        self.listen_fade = secs.clamp(0.0, 12.0);
+        if let Some(p) = self.player.as_mut() {
+            p.fade = self.listen_fade;
+        }
+        if self.mix.as_ref().is_some_and(|x| !x.started) {
+            self.mix = None;
+        }
+        self.changes += 1;
+    }
+
+    /// The record waiting on the other deck put right after the order changed.
+    fn requeue_next(&mut self) {
+        let Some(p) = self.player.as_ref() else { return };
+        let next = p.after(p.at).map(|j| p.list[j].clone());
+        if self.mix.as_ref().is_some_and(|x| x.started) {
+            self.changes += 1;
+            return;
+        }
+        self.mix = None;
+        let o = 1 - self.master;
+        if let Some(next) = next {
+            if self.slots[o].record.id != next.id {
+                self.load(o, next);
+            }
+        }
+        self.changes += 1;
     }
 
     /// The list's records still to come, in order (Up next while one plays).

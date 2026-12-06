@@ -53,7 +53,7 @@ pub mod videos;
 pub use backdrop::Backdrop;
 pub use covers::Cover;
 pub use prefs::{DeskLayout, Prefs, WaveStyle, XfSide};
-pub use player::PlayerView;
+pub use player::{PlayerView, Repeat};
 pub use library::{GRID_VERDICTS, Library, Shelf, StickView, verdict_word};
 pub use records::{Audio, Loudness, Record, Tags};
 pub use show::{MilkFilter, FaveEdit, FaveRow, FavesView, SetEdit, SetRow, SetsView, FinishView, LooksGrid, MilkHand, MilkRow, MilkView, MoveRow, MovesView, OwnRows, RotationRow, RotationView, ScenePage, ShowBoard, ShowEdit, ShowHands, Square, SquareDo, StyleRow, TuneRow, Variants, shot_name, value_name};
@@ -477,6 +477,8 @@ pub struct Desk {
     set: set::SetState,
     /// A list played in order, plainly (player.rs).
     player: Option<player::Player>,
+    /// Listen mode's crossfade between records, seconds (0: gapless).
+    listen_fade: f64,
     /// Records a hand queued for the Auto DJ (crate_.rs).
     hand_queue: Vec<Record>,
     /// The library's next page asked for at this many rows.
@@ -649,6 +651,7 @@ impl Desk {
             set: Default::default(),
             hand_queue: vec![],
             player: None,
+            listen_fade: player::FADE,
             more_asked: None,
             control_lines: Default::default(),
             session_kept: None,

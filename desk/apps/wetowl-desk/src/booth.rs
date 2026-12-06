@@ -45,6 +45,11 @@ impl App {
             ui.set_opacity(1.0);
             return;
         }
+        if self.page == Page::Listen {
+            self.listen_page(desk, ui, p, l.page, s);
+            ui.set_opacity(1.0);
+            return;
+        }
         if self.plan_open {
             self.plan(desk, ui, p, l.waves, s);
         } else {
@@ -74,7 +79,7 @@ impl App {
         // the rooms, an underline gliding to the one up
         let mut x = logo.right() + 18.0;
         let mut here = None;
-        for (i, (word, page)) in [("Booth", Page::Booth), ("Board", Page::Board), ("Show", Page::Show)].into_iter().enumerate() {
+        for (i, (word, page)) in [("Booth", Page::Booth), ("Listen", Page::Listen), ("Board", Page::Board), ("Show", Page::Show)].into_iter().enumerate() {
             let tr = Rect::from_min_size(pos2(x, r.top()), vec2(label_width(p, word, 13.0) + 32.0, r.height()));
             let resp = ui.interact(tr, ui.scope_id().with(("tab", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let h = motion::tween_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), motion::QUICK, motion::STANDARD);
@@ -152,24 +157,45 @@ impl App {
             }
         }
         // a list playing in order: where it is, back, next, let go
-        if let Some(pl) = s.player.as_ref() {
+        if let Some(pl) = s.player.as_ref().filter(|_| self.page != Page::Listen) {
             // between the rooms and the master's tempo, 380 wide at most
             let left = tabs_end + 24.0;
-            let w = (master_label.left() - 24.0 - left).clamp(120.0, 380.0);
+            let w = (master_label.left() - 24.0 - left).clamp(240.0, 520.0);
             let strip = Rect::from_min_size(pos2(left, y - 15.0), vec2(w, 30.0));
             let b = |i: f32| Rect::from_min_size(pos2(strip.left() + i * 30.0, strip.top()), vec2(28.0, 30.0));
             if Btn::new("").icon(Icon::Previous).quiet().show(ui, p, b(0.0), "list-back").on_hover_text("Back: this record from its start, or the one before").clicked() {
                 desk.list_back();
             }
-            if Btn::new("").icon(Icon::Next).quiet().show(ui, p, b(1.0), "list-next").on_hover_text("The next record now (a short fade into it)").clicked() {
+            let (pi, ptip) = if pl.playing { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
+            if Btn::new("").icon(pi).quiet().show(ui, p, b(1.0), "list-play").on_hover_text(ptip).clicked() {
+                desk.list_toggle_play();
+            }
+            if Btn::new("").icon(Icon::Next).quiet().show(ui, p, b(2.0), "list-next").on_hover_text("The next record now (a short fade into it)").clicked() {
                 desk.list_next();
+            }
+            if Btn::new("").icon(Icon::Shuffle).quiet().on(pl.shuffle).show(ui, p, b(3.0), "list-shuffle").on_hover_text(if pl.shuffle { "Shuffle on: back to the list's order" } else { "Shuffle the rest of the list" }).clicked() {
+                desk.list_set_shuffle(!pl.shuffle);
+            }
+            let (rtip, next) = match pl.repeat {
+                wo_deskcore::Repeat::Off => ("Repeat: off (click: the whole list)", wo_deskcore::Repeat::All),
+                wo_deskcore::Repeat::All => ("Repeat: the whole list (click: this record)", wo_deskcore::Repeat::One),
+                wo_deskcore::Repeat::One => ("Repeat: this record (click: off)", wo_deskcore::Repeat::Off),
+            };
+            if Btn::new(if pl.repeat == wo_deskcore::Repeat::One { "1" } else { "" }).icon(Icon::Loop).quiet().on(pl.repeat != wo_deskcore::Repeat::Off).size(9.0).show(ui, p, b(4.0), "list-repeat").on_hover_text(rtip).clicked() {
+                desk.list_set_repeat(next);
+            }
+            // the crossfade between records: gapless, 3 s, 6 s
+            let fade_label = if pl.fade <= 0.05 { "0s".to_owned() } else { format!("{:.0}s", pl.fade) };
+            let fade_r = Rect::from_min_size(pos2(b(5.0).left(), strip.top()), vec2(34.0, 30.0));
+            if Btn::new(&fade_label).quiet().size(10.0).show(ui, p, fade_r, "list-fade").on_hover_text("Between records: gapless (0 s), or a crossfade of 3 or 6 s").clicked() {
+                desk.list_set_fade(if pl.fade <= 0.05 { 3.0 } else if pl.fade <= 3.5 { 6.0 } else { 0.0 });
             }
             let close = Rect::from_min_size(pos2(strip.right() - 28.0, strip.top()), vec2(28.0, 30.0));
             if Btn::new("").icon(Icon::Close).quiet().show(ui, p, close, "list-stop").on_hover_text("Stop playing it in order: the Auto DJ mixes again (Pause it for the decks to be yours)").clicked() {
                 desk.stop_list();
                 self.toasts.say(format!("{} let go of", pl.name), Tone::Neutral);
             }
-            let tx = b(2.0).right() + 6.0;
+            let tx = fade_r.right() + 6.0;
             let words = match &pl.next {
                 Some(n) => format!("{}  {}/{}  ·  next {}", pl.name, pl.at + 1, pl.len, n.title),
                 None => format!("{}  {}/{}  ·  the last", pl.name, pl.at + 1, pl.len),

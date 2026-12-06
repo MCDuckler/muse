@@ -32,6 +32,8 @@ pub(crate) enum Page {
     Show,
     /// The board: the soundboard's pads.
     Board,
+    /// Plain listening: a list played in order, big (cover, scrubber, up next).
+    Listen,
     /// Every control of the kit in every state (`--page kit`): the design's review page.
     Kit,
 }
