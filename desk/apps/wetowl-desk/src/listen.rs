@@ -33,7 +33,7 @@ impl App {
         };
 
         // the cover: as big as fits on the left
-        let side = (inner.height() - 150.0).min(inner.width() * 0.42).clamp(160.0, 460.0);
+        let side = (inner.height() - 250.0).min(inner.width() * 0.42).clamp(160.0, 460.0);
         let cover_r = Rect::from_min_size(pos2(inner.left(), inner.top() + 4.0), vec2(side, side));
         let rid = pl.record.id;
         if self.listen_cover.as_ref().is_none_or(|(id, _)| *id != rid) {
@@ -116,6 +116,21 @@ impl App {
             desk.list_set_fade(if pl.fade <= 0.05 { 3.0 } else if pl.fade <= 3.5 { 6.0 } else { 0.0 });
         }
 
+        // the room's level (the master knob: unity at three quarters)
+        let vy = y + 82.0;
+        let vt = Rect::from_min_size(pos2(cx - 110.0, vy - 2.0), vec2(220.0, 4.0));
+        kit::text(p, pos2(vt.left() - 12.0, vy), Align2::RIGHT_CENTER, "−", 14.0, "", t::soft());
+        kit::text(p, pos2(vt.right() + 12.0, vy), Align2::LEFT_CENTER, "+", 14.0, "", t::soft());
+        let vresp = ui.interact(vt.expand2(vec2(6.0, 10.0)), ui.scope_id().with("listen-vol"), Sense::click_and_drag()).on_hover_text("The room's level (the master)");
+        let mut lv = s.master_level;
+        if let Some(pos) = vresp.interact_pointer_pos().filter(|_| vresp.dragged() || vresp.clicked()) {
+            lv = ((pos.x - vt.left()) / vt.width()).clamp(0.0, 1.0);
+            desk.set_master_level(lv);
+        }
+        p.rect_filled(vt, CornerRadius::same(2), Color32::from_white_alpha(30));
+        p.rect_filled(Rect::from_min_max(vt.min, pos2(vt.left() + vt.width() * lv, vt.bottom())), CornerRadius::same(2), t::soft());
+        p.circle_filled(pos2(vt.left() + vt.width() * lv, vt.center().y), 7.0, t::text());
+
         // up next, on the right
         let list_r = Rect::from_min_max(pos2(cover_r.left() + col_w + 48.0, inner.top()), inner.max);
         if list_r.width() < 220.0 {
@@ -147,6 +162,21 @@ impl App {
             kit::text(p, pos2(rr.right() - 10.0, rr.center().y), Align2::RIGHT_CENTER, &mmss(rec.seconds as f64), 11.5, "mono", t::soft());
             if resp.clicked() {
                 desk.play_at(*i);
+            }
+            let mut out = false;
+            resp.context_menu(|ui| {
+                if ui.button("Play now").clicked() {
+                    desk.play_at(*i);
+                    ui.close();
+                }
+                if ui.button("Remove from Up Next").clicked() {
+                    out = true;
+                    ui.close();
+                }
+            });
+            if out {
+                desk.list_remove(*i);
+                break;
             }
             ry += row_h;
         }

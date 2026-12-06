@@ -1352,6 +1352,8 @@ a click: following rekordbox")).clicked() {
         let mut from: Option<Rect> = None;
         let mut queue_it: Option<Record> = None;
         let mut play_from: Option<Record> = None;
+        let mut play_next: Option<(Record, bool)> = None;
+        let listing = s.player.is_some();
         let mut unqueue: Option<i64> = None;
         let mut load_on: Option<(usize, Record)> = None;
         let mut near_end = false;
@@ -1468,6 +1470,16 @@ a click: following rekordbox")).clicked() {
                         play_from = Some(rec.clone());
                         ui.close();
                     }
+                    if rec.playable() && listing {
+                        if ui.button("Play next").clicked() {
+                            play_next = Some((rec.clone(), true));
+                            ui.close();
+                        }
+                        if ui.button("Add to Up Next").clicked() {
+                            play_next = Some((rec.clone(), false));
+                            ui.close();
+                        }
+                    }
                     if on_similar && ui.button("Not for me: never offered again").clicked() {
                         dismiss = Some(rec.id);
                         ui.close();
@@ -1532,6 +1544,10 @@ a click: following rekordbox")).clicked() {
         }
         if let Some(i) = clicked {
             self.cursor = i;
+        }
+        if let Some((r, next)) = play_next {
+            self.toasts.say(if next { format!("{} plays next", r.title) } else { format!("{} added to Up Next", r.title) }, Tone::Ok);
+            if next { desk.list_play_next(r) } else { desk.list_add(r) }
         }
         if let Some(r) = play_from {
             self.toasts.say(format!("Playing in order from {}", r.title), Tone::Ok);

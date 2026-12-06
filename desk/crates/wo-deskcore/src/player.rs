@@ -381,6 +381,50 @@ impl Desk {
     }
 
     /// The record waiting on the other deck put right after the order changed.
+    /// `rec` right after the record playing ("Play Next"); without a list playing, a list of
+    /// just it, now.
+    pub fn list_play_next(&mut self, rec: Record) {
+        let Some(p) = self.player.as_mut() else {
+            return self.play_list(rec.title.clone(), vec![rec], 0);
+        };
+        let at = p.at + 1;
+        p.list.insert(at.min(p.list.len()), rec.clone());
+        if p.shuffle {
+            p.orig.push(rec);
+        }
+        self.requeue_next();
+    }
+
+    /// `rec` at the end of the list ("Add to Up Next").
+    pub fn list_add(&mut self, rec: Record) {
+        let Some(p) = self.player.as_mut() else {
+            return self.play_list(rec.title.clone(), vec![rec], 0);
+        };
+        p.list.push(rec.clone());
+        if p.shuffle {
+            p.orig.push(rec);
+        }
+        self.requeue_next();
+    }
+
+    /// Takes the record at `i` out of the list (not the one playing).
+    pub fn list_remove(&mut self, i: usize) {
+        let Some(p) = self.player.as_mut() else { return };
+        if i == p.at || i >= p.list.len() {
+            return;
+        }
+        let id = p.list.remove(i).id;
+        if i < p.at {
+            p.at -= 1;
+        }
+        if p.shuffle {
+            if let Some(k) = p.orig.iter().position(|r| r.id == id) {
+                p.orig.remove(k);
+            }
+        }
+        self.requeue_next();
+    }
+
     fn requeue_next(&mut self) {
         let Some(p) = self.player.as_ref() else { return };
         let next = p.after(p.at).map(|j| p.list[j].clone());
