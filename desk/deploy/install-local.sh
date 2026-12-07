@@ -46,9 +46,14 @@ Exec=sh -c "exec $dest/wetowl-desk >> $HOME/.local/state/wetowl-desk.log 2>&1"
 Icon=io.wetowl.desk
 Terminal=false
 Categories=AudioVideo;Audio;Music;
-Keywords=dj;booth;mix;wetowl;
+Keywords=dj;booth;mix;wetowl;music;listen;player;
 StartupNotify=true
 StartupWMClass=wetowl-desk
+Actions=listen;
+
+[Desktop Action listen]
+Name=Listen
+Exec=sh -c "exec $dest/wetowl-desk --page listen >> $HOME/.local/state/wetowl-desk.log 2>&1"
 DESKTOP
 
 update-desktop-database -q "$HOME/.local/share/applications" 2>/dev/null || true

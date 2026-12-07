@@ -200,7 +200,17 @@ impl App {
                 Some(n) => format!("{}  {}/{}  ·  next {}", pl.name, pl.at + 1, pl.len, n.title),
                 None => format!("{}  {}/{}  ·  the last", pl.name, pl.at + 1, pl.len),
             };
-            kit::clipped(p, pos2(tx, y), &words, 11.5, "", t::soft(), close.left() - tx - 4.0);
+            // the words open the Listen page: cover, scrubber, up next
+            let words_r = Rect::from_min_max(pos2(tx - 2.0, strip.top()), pos2(close.left() - 2.0, strip.bottom()));
+            let go = ui.interact(words_r, ui.scope_id().with("list-words"), egui::Sense::click()).on_hover_text("Open Listen: the cover, the scrubber, what's up next");
+            let ink = if go.hovered() { t::text() } else { t::soft() };
+            if go.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            kit::clipped(p, pos2(tx, y), &words, 11.5, "", ink, close.left() - tx - 4.0);
+            if go.clicked() {
+                self.page = Page::Listen;
+            }
         }
         // a mix under way: its progress along the button's foot, in the deck it goes to
         if let Some(m) = s.mix.as_ref().filter(|m| m.mixing && s.auto) {

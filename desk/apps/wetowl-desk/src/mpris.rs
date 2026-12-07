@@ -138,6 +138,52 @@ impl Root {
     }
 }
 
+/// A page another launch asked for ("listen", "booth"…), taken by the next frame.
+static PAGE_REQUEST: Mutex<Option<String>> = Mutex::new(None);
+
+/// The page a second launch (`wetowl-desk --page listen`, the launcher's Listen action) asked
+/// this Desk to show; the frame takes it.
+pub fn take_page_request() -> Option<String> {
+    PAGE_REQUEST.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+/// The Desk's own door, beside MPRIS: a later launch hands its page over and quits, so one
+/// Desk (one engine, one sound card) runs.
+struct DeskDoor {
+    ctx: egui::Context,
+}
+
+#[zbus::interface(name = "io.wetowl.Desk")]
+impl DeskDoor {
+    /// Show `page` (booth, listen, board, show, kit; empty: as it is) and come to the front.
+    fn show_page(&self, page: &str) {
+        if !page.is_empty() {
+            *PAGE_REQUEST.lock().unwrap_or_else(|e| e.into_inner()) = Some(page.to_owned());
+        }
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        self.ctx.request_repaint();
+    }
+}
+
+const NAME: &str = "org.mpris.MediaPlayer2.wetowl";
+const DOOR: &str = "/io/wetowl/Desk";
+
+/// A Desk already runs: ask it to show `page` and come forward. True when one answered (this
+/// launch then quits). An older Desk without the door is only raised.
+pub fn hand_off(page: &str) -> bool {
+    let Ok(conn) = zbus::blocking::Connection::session() else { return false };
+    let Ok(bus) = zbus::blocking::fdo::DBusProxy::new(&conn) else { return false };
+    let Ok(name) = zbus::names::BusName::try_from(NAME) else { return false };
+    if !bus.name_has_owner(name).unwrap_or(false) {
+        return false;
+    }
+    if conn.call_method(Some(NAME), DOOR, Some("io.wetowl.Desk"), "ShowPage", &(page,)).is_ok() {
+        return true;
+    }
+    conn.call_method(Some(NAME), PATH, Some("org.mpris.MediaPlayer2"), "Raise", &()).is_ok()
+}
+
 struct Player {
     desk: Arc<Mutex<Desk>>,
     now: Arc<Mutex<Now>>,
@@ -292,7 +338,8 @@ pub fn start(desk: Arc<Mutex<Desk>>, ctx: egui::Context) {
 fn run(desk: Arc<Mutex<Desk>>, ctx: egui::Context) -> zbus::Result<()> {
     let now = Arc::new(Mutex::new(Now::default()));
     let conn = zbus::blocking::connection::Builder::session()?
-        .name("org.mpris.MediaPlayer2.wetowl")?
+        .name(NAME)?
+        .serve_at(DOOR, DeskDoor { ctx: ctx.clone() })?
         .serve_at(PATH, Root { ctx: ctx.clone() })?
         .serve_at(PATH, Player { desk: desk.clone(), now: now.clone(), ctx })?
         .build()?;

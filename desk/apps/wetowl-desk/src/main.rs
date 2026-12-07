@@ -285,13 +285,7 @@ impl App {
         let mut app = App::with(&cc.egui_ctx, desk, bench, true);
         app.follow_failed = follow_failed;
         // --page show: open on the Show page (screenshots, a show-only night)
-        app.page = match arg("--page").as_deref() {
-            Some("show") => show::Page::Show,
-            Some("kit") => show::Page::Kit,
-            Some("board") => show::Page::Board,
-            Some("listen") => show::Page::Listen,
-            _ => show::Page::Booth,
-        };
+        app.page = arg("--page").as_deref().and_then(page_named).unwrap_or(show::Page::Booth);
         // --board-pad N: the BOARD page with pad N's card open (screenshots)
         if let Some(n) = arg("--board-pad").and_then(|n| n.parse::<usize>().ok()) {
             app.board.edit = Some((0, n.min(15)));
@@ -613,6 +607,11 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let t0 = Instant::now();
+        // another launch asked for a page (the launcher's Listen action)
+        #[cfg(target_os = "linux")]
+        if let Some(p) = mpris::take_page_request().as_deref().and_then(page_named) {
+            self.page = p;
+        }
         let (full, moving, stage) = self.frame(ui);
         let work = t0.elapsed().as_secs_f32() * 1000.0;
         if let Some(b) = &mut self.bench {
@@ -876,9 +875,40 @@ fn log_to_file() {
     eprintln!("---- WetOwl Desk {} started", env!("CARGO_PKG_VERSION"));
 }
 
+/// A page by its name on the command line or over D-Bus.
+fn page_named(name: &str) -> Option<show::Page> {
+    Some(match name {
+        "booth" => show::Page::Booth,
+        "show" => show::Page::Show,
+        "kit" => show::Page::Kit,
+        "board" => show::Page::Board,
+        "listen" => show::Page::Listen,
+        _ => return None,
+    })
+}
+
 fn main() -> eframe::Result {
     #[cfg(target_os = "macos")]
     log_to_file();
+    // Started again while a Desk runs (the launcher, its Listen action): that Desk shows the
+    // page and comes forward, this one quits. Only for a plain start or `--page X`, so test
+    // and screenshot runs (other flags, or WETOWL_DESK_NEW=1) still start their own.
+    #[cfg(target_os = "linux")]
+    {
+        let a: Vec<String> = std::env::args().skip(1).collect();
+        let page = match a.as_slice() {
+            [] => Some(String::new()),
+            [f, p] if f == "--page" => Some(p.clone()),
+            _ => None,
+        };
+        if let Some(page) = page
+            && std::env::var_os("WETOWL_DESK_NEW").is_none()
+            && mpris::hand_off(&page)
+        {
+            eprintln!("a Desk already runs: handed it {page:?}");
+            return Ok(());
+        }
+    }
     // a newer build fetched last time goes in now (and is started instead of this one)
     wo_update::at_start();
     let updates = wo_update::Updater::start();
