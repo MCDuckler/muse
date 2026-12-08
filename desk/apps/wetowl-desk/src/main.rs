@@ -417,6 +417,9 @@ impl App {
         let prefs = Prefs::read();
         desk.set_crossfader_assign(prefs.xf_assign());
         desk.set_auto_gain_on(prefs.auto_gain);
+        desk.set_fade_secs(prefs.auto_dj_fade);
+        desk.set_tempo_return_secs(prefs.tempo_return_secs);
+        desk.set_in_order(prefs.auto_dj_in_order);
         motion::set_reduced(ctx, prefs.reduced_motion);
         let tex = |name: &str, b: wo_deskcore::Backdrop| {
             ctx.load_texture(name, ColorImage::from_rgba_unmultiplied([b.width as usize, b.height as usize], &b.rgba), TextureOptions::LINEAR)
@@ -694,6 +697,10 @@ impl App {
             desk.want_stage_pictures(10, 640);
         }
         self.overlays(desk, ui, full);
+        // a control being mapped stops listening with the controllers page closed (Esc, ×)
+        if self.overlay != Some(Overlay::Controllers) && matches!(desk.learning_control(), wo_control::Learning::Listening(_)) {
+            desk.stop_learning_control();
+        }
         self.prompt_window(desk, ui.ctx(), full);
         self.toasts.draw(ui.ctx(), full);
         // repaint while anything moves; else a few times a second (the set's clock, a search
