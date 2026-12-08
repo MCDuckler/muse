@@ -26,13 +26,14 @@
 #include <vector>
 
 #include "glsl.h"
+#include "splat.h"
 
 namespace ws {
 
 enum DanceOp {
   kFill = 1, kTris = 2, kPoints = 3, kClip = 4, kCamera = 5, kPose = 6, kBody = 7, kOutline = 8,
   kFloorShadow = 9, kWallShadow = 10, kPost = 11, kClearDepth = 12, kFluid = 13, kDust = 14,
-  kMesh = 15, kPostFx = 16,
+  kMesh = 15, kPostFx = 16, kSplat = 17,
 };
 enum DanceBlend { kOver = 0, kPlus = 1, kSrc = 2, kDarken = 3 };
 enum DanceShade { kLit = 0, kFlat = 1, kChrome = 3 };
@@ -395,6 +396,7 @@ class Dance {
   // copies stay: meshes, skins and textures go up again on the next frame.
   void lost() {
     std::lock_guard<std::mutex> g(lock_);
+    splat_.lost();
     for (auto& mp : meshes_) {
       auto& m = *mp;
       if (m.vao) glDeleteVertexArrays(1, &m.vao);
@@ -595,6 +597,14 @@ class Dance {
           i += 23;
           break;
         }
+        case kSplat: {
+          // the room (splat.h), by the camera so far, over the bodies drawn so far
+          if (i + SplatRoom::kParams > c.size()) { i = c.size(); break; }
+          firstDraw_ = false;
+          splat_.draw(&c[i], viewProj_, eye_, right_, up_, fwd_, focal_, refW_, refH_, w_, h_);
+          i += SplatRoom::kParams;
+          break;
+        }
         default:
           i = c.size();  // a list it does not understand: stop rather than misread
       }
@@ -606,6 +616,9 @@ class Dance {
     glBlendEquation(GL_FUNC_ADD);
     glDepthMask(GL_TRUE);
   }
+
+  // The splat room drawn by kSplat (splat.h).
+  SplatRoom& splat() { return splat_; }
 
  private:
   struct Pose {
@@ -1495,6 +1508,7 @@ void main() {
   GLuint mesh_ = 0, meshVao_ = 0, meshVbo_ = 0, meshIbo_ = 0;
   std::vector<GLuint> meshIdx_;
   float viewProj_[16] = {}, eye_[3] = {}, right_[3] = {}, up_[3] = {}, fwd_[3] = {};
+  SplatRoom splat_;
   float refW_ = 1920, refH_ = 1080;
   int w_ = 0, h_ = 0;
   bool firstDraw_ = true, plain_ = false;

@@ -44,8 +44,24 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <thread>
+#include <chrono>
 
 int main(int argc, char** argv) {
+  // --splat room.ply: the splat room (splat.h) alone, through the dancers' list, by a
+  // camera at --splat-cam ex,ey,ez,tx,ty,tz (metres, z up, the room fitted with its
+  // floor at 0 and its middle at the origin; --splat-up 0 y down 1 y up 2 z up), turned
+  // round the target by --splat-orbit radians a second; --splat-p i=v sets kSplat's
+  // float i (splat.h: 15 reach, 20 colour, 21 move, 22 colour mode, 23 move mode…).
+  std::string splat;
+  float splatCam[6] = {0, -2.5f, 1.5f, 0, 0, 1.1f};
+  float splatOrbit = 0;
+  int splatUp = 0;
+  std::vector<std::pair<int, float>> splatP;
+  // --splat-pillar x,y: a red box 0.5 m across and 1.8 m high standing there, drawn as
+  // a body (with depth) before the room — what a dancer is to the splats.
+  std::vector<std::pair<float, float>> pillars;
+  int pillarMesh = -1;
   std::string dir = "shaders/show", scene = "flash", ppm, milk, milkTextures;
   std::string ground;
   int blend = -1, mask = 0;
@@ -64,6 +80,12 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     auto next = [&]() { return i + 1 < argc ? std::string(argv[++i]) : std::string(); };
+    if (a == "--splat") { splat = next(); continue; }
+    if (a == "--splat-cam") { std::sscanf(next().c_str(), "%f,%f,%f,%f,%f,%f", &splatCam[0], &splatCam[1], &splatCam[2], &splatCam[3], &splatCam[4], &splatCam[5]); continue; }
+    if (a == "--splat-orbit") { splatOrbit = std::stof(next()); continue; }
+    if (a == "--splat-pillar") { float x, y; if (std::sscanf(next().c_str(), "%f,%f", &x, &y) == 2) pillars.push_back({x, y}); continue; }
+    if (a == "--splat-up") { splatUp = std::stoi(next()); continue; }
+    if (a == "--splat-p") { int k; float v; if (std::sscanf(next().c_str(), "%d=%f", &k, &v) == 2) splatP.push_back({k, v}); continue; }
     if (a == "--shaders") dir = next();
     else if (a == "--scene") scene = next();
     else if (a == "--size") { std::string s = next(); std::sscanf(s.c_str(), "%dx%d", &W, &H); }
@@ -149,6 +171,51 @@ int main(int argc, char** argv) {
     ws_dance_texture("type3d.sdfb", tw, th, f.data(), 0);
   }
   if (slime >= 0) scene = "@slime";
+  float splatRot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, splatScale = 1, splatOff[3] = {0, 0, 0};
+  if (!splat.empty()) {
+    scene = "@dance";
+    ws_splat_load(splat.c_str());
+    float info[13] = {};
+    int state = 1;
+    for (int k = 0; k < 600 && state == 1; k++) {
+      state = ws_splat_info(info, 13);
+      if (state == 1) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (state != 2) { std::fprintf(stderr, "the splat did not load (%d)\n", state); return 1; }
+    // The scan's up axis into z: 0 y down (COLMAP's), 1 y up, 2 z up.
+    const float rots[3][9] = {{1, 0, 0, 0, 0, -1, 0, 1, 0}, {1, 0, 0, 0, 0, 1, 0, -1, 0}, {1, 0, 0, 0, 1, 0, 0, 0, 1}};
+    std::memcpy(splatRot, rots[std::clamp(splatUp, 0, 2)], sizeof splatRot);
+    const float* p5 = &info[4]; const float* p50 = &info[7]; const float* p95 = &info[10];
+    const int upAxis = splatUp == 2 ? 2 : 1;
+    const float height = p95[upAxis] - p5[upAxis];
+    splatScale = height > 1e-6f ? 2.6f / height : 1;
+    float anchor[3] = {p50[0], p50[1], p50[2]};
+    anchor[upAxis] = splatUp == 0 ? p95[upAxis] : p5[upAxis];
+    for (int r = 0; r < 3; r++) {
+      float v = 0;
+      for (int c = 0; c < 3; c++) v += splatRot[c * 3 + r] * anchor[c] * splatScale;
+      splatOff[r] = -v;
+    }
+    std::fprintf(stderr, "splat: %d splats, degree %d, scale %.3f\n", (int)info[0], (int)info[1], splatScale);
+    if (!pillars.empty()) {
+      const float P[8][3] = {{-.25f, -.25f, 0}, {.25f, -.25f, 0}, {.25f, .25f, 0}, {-.25f, .25f, 0}, {-.25f, -.25f, 1.8f}, {.25f, -.25f, 1.8f}, {.25f, .25f, 1.8f}, {-.25f, .25f, 1.8f}};
+      const int F[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+      std::vector<float> pos, nrm;
+      std::vector<uint8_t> bones, weights;
+      for (auto& v : P) {
+        pos.insert(pos.end(), v, v + 3);
+        const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + (v[2] - .9f) * (v[2] - .9f));
+        nrm.insert(nrm.end(), {v[0] / l, v[1] / l, (v[2] - .9f) / l});
+        bones.insert(bones.end(), {0, 0, 0, 0});
+        weights.insert(weights.end(), {255, 0, 0, 0});
+      }
+      std::vector<float> uv(36 * 2, 0);
+      std::vector<uint16_t> src, idx;
+      for (int t = 0; t < 12; t++)
+        for (int k = 0; k < 3; k++) { src.push_back((uint16_t)F[t][k]); idx.push_back((uint16_t)(t * 3 + k)); }
+      pillarMesh = ws_dance_mesh(8, pos.data(), nrm.data(), bones.data(), weights.data(), 36, uv.data(), src.data(), 12, idx.data());
+    }
+  }
   ws_scene(scene.c_str());
   ws_post(trails, bloom, 0.6f, 0.4f, 1, 0.006f);
   if (!milk.empty()) {
@@ -229,6 +296,32 @@ int main(int argc, char** argv) {
     v[28] = (float)std::fmod(beats / 16, 1.0); v[29] = inBar == 0 ? (float)std::exp(-beat * 6) : 0; v[30] = 0.9f;
     v[31] = 0.5f + 0.5f * kick; v[32] = 0.5f; v[33] = 0.4f; v[34] = (float)std::floor(beats / 4);
     ws_inputs(v, WS_COMMON - 2);
+    if (!splat.empty()) {
+      const float ang = splatOrbit * (float)t;
+      const float dx = splatCam[0] - splatCam[3], dy = splatCam[1] - splatCam[4];
+      const float ca = std::cos(ang), sa = std::sin(ang);
+      std::vector<float> c = {5, splatCam[3] + dx * ca - dy * sa, splatCam[4] + dx * sa + dy * ca, splatCam[2], splatCam[3], splatCam[4], splatCam[5],
+                              0.9f, 0, 0, 0, (float)W, (float)H};
+      float q[28] = {};
+      std::memcpy(q, splatRot, sizeof splatRot);
+      q[9] = splatScale; q[10] = splatOff[0]; q[11] = splatOff[1]; q[12] = splatOff[2];
+      q[13] = 0.02f; q[14] = 3; q[15] = 3; q[16] = 1; q[17] = 6; q[18] = (float)beat * 6; q[19] = 0.6f;
+      q[20] = 0; q[21] = 0; q[22] = 0; q[23] = 0; q[24] = 1; q[25] = 0.3f; q[26] = 0.8f; q[27] = (float)t;
+      for (auto [k, val] : splatP) if (k >= 0 && k < 28) q[k] = val;
+      // the beat's envelope on what is asked to move or colour
+      if (q[20] > 0 && q[15] != 2) q[20] *= kick;
+      if (q[21] > 0 && q[15] != 2) q[21] *= kick;
+      for (size_t k = 0; k < pillars.size() && pillarMesh >= 0; k++) {
+        const float pose[] = {6, (float)k, (float)pillarMesh, 1, pillars[k].first, pillars[k].second, 0, 0, 1, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+        c.insert(c.end(), pose, pose + sizeof pose / sizeof *pose);
+        const float body[] = {7, (float)k, 1, 0, 1, 0, -0.35f, -0.8f, 0.65f, 1, 1, 1, 0.55f, 0.8f, 0.8f, 0.8f, 0.3f, 0.5f, 0, 0, 0, 0, 2,
+                              0.9f, 0.1f, 0.1f, 1, 0, 0, 1, 1, 0};
+        c.insert(c.end(), body, body + sizeof body / sizeof *body);
+      }
+      c.push_back(17);
+      c.insert(c.end(), q, q + 28);
+      ws_dance_frame(c.data(), (int)c.size());
+    }
     if (type3d >= 0) {
       // type3d.frag's floats in its order (show_type3d.dart's Type3dParams).
       const float yaw = (float)t * 0.9f, pitch = 0.25f * (float)std::sin(t);

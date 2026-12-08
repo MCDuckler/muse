@@ -40,6 +40,7 @@ import '../../state/show/show_feed.dart';
 import '../../state/show/show_pool.dart' show QualityPool;
 import '../../state/show/mosh_clock.dart';
 import '../../state/show/show_rig.dart';
+import '../../state/show/show_splat.dart' show SplatFacts;
 import '../../state/show/show_state.dart';
 import '../../state/show/show_tune.dart' show fxKnobs, imageTreatments;
 import 'scene.dart';
@@ -695,6 +696,51 @@ class NativeStage {
 
   /// The dancers' list with meshes and any finish (kMesh, kPostFx): the birds.
   bool get flock => features & 2048 != 0;
+
+  /// The splat room (splat.h: kSplat, ws_splat_load, ws_splat_info).
+  bool get splats => features & 8192 != 0;
+
+  late final void Function(Pointer<Utf8>)? _splatLoadFn = () {
+    try {
+      return _lib.lookupFunction<Void Function(Pointer<Utf8>), void Function(Pointer<Utf8>)>('ws_splat_load');
+    } catch (_) {
+      return null;
+    }
+  }();
+  late final int Function(Pointer<Float>, int)? _splatInfoFn = () {
+    try {
+      return _lib.lookupFunction<Int32 Function(Pointer<Float>, Int32), int Function(Pointer<Float>, int)>('ws_splat_info');
+    } catch (_) {
+      return null;
+    }
+  }();
+  final Pointer<Float> _splatBuf = calloc<Float>(13);
+  String? _splatPath;
+
+  /// The room's scan read off [path] (empty: none), once for each path.
+  void splatLoad(String path) {
+    final fn = _splatLoadFn;
+    if (fn == null || path == _splatPath) return;
+    _splatPath = path;
+    final p = path.toNativeUtf8(allocator: calloc);
+    fn(p);
+    calloc.free(p);
+    ShowDebug.note(path.isEmpty ? 'the splat room: none' : 'the splat room: reading $path');
+  }
+
+  /// How far the stage has got with the scan (0 none, 1 reading, 2 ready, -1
+  /// failed), and where it lies once ready.
+  (int, SplatFacts?) splatInfo() {
+    final fn = _splatInfoFn;
+    if (fn == null) return (0, null);
+    final state = fn(_splatBuf, 13);
+    if (state != 2) return (state, null);
+    final v = _splatBuf.asTypedList(13);
+    return (
+      state,
+      SplatFacts(count: v[0].round(), degree: v[1].round(), mip: v[2] > 0.5, p5: [v[4], v[5], v[6]], p50: [v[7], v[8], v[9]], p95: [v[10], v[11], v[12]]),
+    );
+  }
 
   /// What it has, in words, for the debug words and the log.
   String words() {

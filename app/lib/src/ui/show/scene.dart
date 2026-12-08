@@ -197,7 +197,8 @@ extension SceneLook on Scene {
         'type3d' => const RigFigure(kind: Figure.type3d),
         // The dancers: one scene, its looks the styles (show_dance.dart's DanceArt);
         // the old stages' names read as it, for a recording made before.
-        'dance.art' || 'dance.disco' || 'dance.neon' || 'dance.shadow' => const RigFigure(kind: Figure.dancers),
+        // The splat room (show_splat.dart): the dancers' camera and company in a scan.
+        'dance.art' || 'dance.disco' || 'dance.neon' || 'dance.shadow' || 'dance.room' => const RigFigure(kind: Figure.dancers),
         _ => RigFigure.none,
       };
       return ShowRig(figure: figure, finish: finish);

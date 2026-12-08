@@ -139,7 +139,7 @@ class NativeDanceSurface implements DanceSurface {
   final _slots = <DanceBody, (int, int)>{}; // body → (slot, the version it was posed at)
 
   static const _fill = 1, _tris = 2, _points = 3, _clip = 4, _camera = 5, _pose = 6, _body = 7, _outline = 8;
-  static const _floorShadow = 9, _wallShadow = 10, _post = 11, _fluid = 13, _dust = 14, _mesh = 15, _postFx = 16;
+  static const _floorShadow = 9, _wallShadow = 10, _post = 11, _fluid = 13, _dust = 14, _mesh = 15, _postFx = 16, _splat = 17;
 
   static int blendOf(BlendMode b) => switch (b) {
         BlendMode.plus => 1,
@@ -228,6 +228,14 @@ class NativeDanceSurface implements DanceSurface {
     for (final sl in slots) {
       _out.add(sl.toDouble());
     }
+  }
+
+  /// The splat room (native/stage/src/splat.h) by the camera so far, over what is
+  /// drawn so far and behind the bodies' depth: [p] is kSplat's floats
+  /// (show_splat.dart's SplatStage.frame).
+  void splat(List<double> p) {
+    _out.add(_splat.toDouble());
+    _out.addAll(p);
   }
 
   Float32List finish() => _out.done();

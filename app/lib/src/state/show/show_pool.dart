@@ -8,10 +8,12 @@
 import 'show_combos.dart';
 import 'show_plan.dart';
 import 'show_rig.dart';
+import 'show_splat.dart';
 import 'show_type3d.dart';
 
 export 'show_combos.dart';
 export 'show_plan.dart';
+export 'show_splat.dart';
 export 'show_type3d.dart';
 
 class ShowPool {
@@ -29,6 +31,7 @@ class ShowPool {
     this.mosh = defaultMosh,
     this.tune = const {},
     this.type3d = TypeSpec.standard,
+    this.splat = SplatSpec.standard,
     this.transform = TransformSet.standard,
     this.adapt = true,
     this.finish,
@@ -58,6 +61,9 @@ class ShowPool {
 
   /// The 3D type's words, face, motions and knobs (show_type3d.dart).
   final TypeSpec type3d;
+
+  /// The splat room's scan, its fit and the beat's way with it (show_splat.dart).
+  final SplatSpec splat;
 
   /// The quality tier the stage draws at: `auto`, `low`, `mid` or `high` (what the
   /// flock's count, the dancers' company and the working size go by).
@@ -119,6 +125,7 @@ class ShowPool {
           double? mosh,
           Map<String, double>? tune,
           TypeSpec? type3d,
+          SplatSpec? splat,
           TransformSet? transform,
           bool? adapt,
           RigFinish? finish,
@@ -138,6 +145,7 @@ class ShowPool {
         mosh: mosh ?? this.mosh,
         tune: tune ?? this.tune,
         type3d: type3d ?? this.type3d,
+        splat: splat ?? this.splat,
         transform: transform ?? this.transform,
         adapt: adapt ?? this.adapt,
         finish: clearFinish ? null : finish ?? this.finish,
@@ -193,6 +201,7 @@ class ShowPool {
         if (mosh != defaultMosh) 'mosh': mosh,
         if (tune.isNotEmpty) 'tune': tune,
         if (type3d != TypeSpec.standard) 'type3d': type3d.toJson(),
+        if (splat != SplatSpec.standard) 'splat': splat.toJson(),
         if (transform != TransformSet.standard) 'transform': transform.toJson(),
         if (!adapt) 'adapt': false,
         if (finish != null) 'finish': finish!.toJson(),
@@ -225,6 +234,7 @@ class ShowPool {
         mosh: j['mosh'] is num ? (j['mosh'] as num).toDouble().clamp(0.0, 1.0) : defaultMosh,
         tune: j['tune'] is Map ? {for (final e in (j['tune'] as Map).entries) if (e.value is num) '${e.key}': (e.value as num).toDouble()} : const {},
         type3d: TypeSpec.fromJson(j['type3d']),
+        splat: SplatSpec.fromJson(j['splat']),
         transform: TransformSet.fromJson(j['transform']),
         adapt: j['adapt'] != false,
         finish: j['finish'] is Map ? RigFinish.fromJson((j['finish'] as Map).cast()) : null,

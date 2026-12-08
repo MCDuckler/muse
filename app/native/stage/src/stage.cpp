@@ -1575,6 +1575,7 @@ WS_API int ws_features(void) {
   f |= 1024; // scenes sampling the camera, its motion, the cover, their own last picture
   f |= 2048; // the dancers' list's kMesh, kPostFx: the birds
   f |= 4096; // ws_mosh_hold
+  f |= 8192; // the splat room: kSplat, ws_splat_load, ws_splat_info
   return f;
 }
 
@@ -1703,6 +1704,20 @@ WS_API void ws_dance_texture(const char* name, int width, int height, const uint
 WS_API void ws_dance_frame(const float* commands, int n) {
   if (!S || !commands) return;
   S->dance.setCommands(commands, n);
+}
+
+WS_API void ws_splat_load(const char* path) {
+  if (!S) return;
+  S->dance.splat().load(path ? path : "");
+}
+
+WS_API int ws_splat_info(float* out, int n) {
+  if (!S) return 0;
+  const ws::SplatInfo i = S->dance.splat().info();
+  float v[13] = {(float)i.count, (float)i.degree, i.mip ? 1.0f : 0.0f, 0, i.pct[0], i.pct[1], i.pct[2], i.pct[3], i.pct[4], i.pct[5], i.pct[6], i.pct[7], i.pct[8]};
+  if (out)
+    for (int k = 0; k < n && k < 13; k++) out[k] = v[k];
+  return i.state;
 }
 
 WS_API void ws_words(const float* values, int n) {
