@@ -151,6 +151,8 @@ pub fn take_page_request() -> Option<String> {
 /// Desk (one engine, one sound card) runs.
 struct DeskDoor {
     ctx: egui::Context,
+    /// The latest timeline as JSON ("" while nothing plays), see [timeline_json].
+    timeline: Arc<Mutex<String>>,
 }
 
 #[zbus::interface(name = "io.wetowl.Desk")]
@@ -163,6 +165,37 @@ impl DeskDoor {
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         self.ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
         self.ctx.request_repaint();
+    }
+
+    /// The record the room hears and where (JSON of [wo_deskcore::Timeline], plus `"v": 1`);
+    /// "" while nothing plays. The `Timeline` signal carries the same whenever it changes.
+    fn timeline(&self) -> String {
+        self.timeline.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+/// The JSON a desktop reads the timeline from.
+fn timeline_json(t: &wo_deskcore::Timeline) -> String {
+    let mut v = serde_json::to_value(t).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("v".into(), 1.into());
+    }
+    v.to_string()
+}
+
+/// Whether `fresh` says something `old` (as last sent) doesn't: a new record, play or pause,
+/// a tempo change, a jump, or a drift from where `old` predicts.
+fn timeline_moved(old: Option<&wo_deskcore::Timeline>, fresh: Option<&wo_deskcore::Timeline>) -> bool {
+    match (old, fresh) {
+        (None, None) => false,
+        (Some(o), Some(f)) => {
+            if o.facts.track_id != f.facts.track_id || o.facts.title != f.facts.title || o.playing != f.playing || o.moves != f.moves || (o.rate - f.rate).abs() > 1e-3 {
+                return true;
+            }
+            let predicted = o.heard_ms + if o.playing { (f.at_ms - o.at_ms) * o.rate } else { 0.0 };
+            (predicted - f.heard_ms).abs() > 25.0
+        }
+        _ => true,
     }
 }
 
@@ -337,18 +370,30 @@ pub fn start(desk: Arc<Mutex<Desk>>, ctx: egui::Context) {
 
 fn run(desk: Arc<Mutex<Desk>>, ctx: egui::Context) -> zbus::Result<()> {
     let now = Arc::new(Mutex::new(Now::default()));
+    let timeline = Arc::new(Mutex::new(String::new()));
     let conn = zbus::blocking::connection::Builder::session()?
         .name(NAME)?
-        .serve_at(DOOR, DeskDoor { ctx: ctx.clone() })?
+        .serve_at(DOOR, DeskDoor { ctx: ctx.clone(), timeline: timeline.clone() })?
         .serve_at(PATH, Root { ctx: ctx.clone() })?
         .serve_at(PATH, Player { desk: desk.clone(), now: now.clone(), ctx })?
         .build()?;
+    let mut sent: Option<wo_deskcore::Timeline> = None;
+    let mut sent_at = std::time::Instant::now();
     loop {
         std::thread::sleep(Duration::from_millis(500));
-        let fresh = {
+        let (fresh, line) = {
             let mut d = desk.lock().unwrap_or_else(|e| e.into_inner());
-            read(&mut d)
+            (read(&mut d), d.timeline())
         };
+        // The timeline: on every change, and again every 10 s so a listener that missed one
+        // (or started late) catches up.
+        if timeline_moved(sent.as_ref(), line.as_ref()) || (line.is_some() && sent_at.elapsed() > Duration::from_secs(10)) {
+            let json = line.as_ref().map(timeline_json).unwrap_or_default();
+            *timeline.lock().unwrap_or_else(|e| e.into_inner()) = json.clone();
+            let _ = conn.emit_signal(None::<()>, DOOR, "io.wetowl.Desk", "Timeline", &(json,));
+            sent = line;
+            sent_at = std::time::Instant::now();
+        }
         let old = std::mem::replace(&mut *now.lock().unwrap(), fresh.clone());
         let mut changed: HashMap<&str, Value<'_>> = HashMap::new();
         let same_track = old.id == fresh.id && old.title == fresh.title && old.art == fresh.art && (old.length - fresh.length).abs() < 0.5;

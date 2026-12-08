@@ -54,6 +54,19 @@ fn shuffled<T>(mut v: Vec<T>) -> Vec<T> {
     v
 }
 
+/// The record the room hears and where, at a wall-clock moment ([Desk::timeline]).
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct Timeline {
+    pub facts: wo_show::deck::RecordFacts,
+    pub playing: bool,
+    /// Source ms heard at `at_ms` (ms since the Unix epoch), and source seconds a second.
+    pub heard_ms: f64,
+    pub rate: f64,
+    pub at_ms: f64,
+    /// Counts the deck's jumps (seek, loop wrap, cue): a change means re-anchor.
+    pub moves: i64,
+}
+
 /// The list playing, for the window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayerView {
@@ -288,6 +301,29 @@ impl Desk {
                 }
                 v
             },
+        })
+    }
+
+    /// What the room hears, for a desktop that moves with it (Lumen's live wallpaper): the
+    /// master's record facts (beats, bars, sections, drops, energy) and where it is heard at a
+    /// wall-clock moment, so the other side works the beat out on its own clock.
+    pub fn timeline(&self) -> Option<Timeline> {
+        let record = &self.slots[self.master].record;
+        if !record.playable() {
+            return None;
+        }
+        let d = self.engine.deck(DeckId::new(self.master).unwrap());
+        let s = d.read();
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0);
+        // `heard` is the source time heard at engine time `at`: carry it to the wall clock
+        let at_ms = now_ms - (self.engine.now() - s.at) * 1000.0;
+        Some(Timeline {
+            facts: crate::show::facts_of(record, &self.slots[self.master].timing),
+            playing: s.playing,
+            heard_ms: s.heard * 1000.0,
+            rate: s.rate,
+            at_ms,
+            moves: s.moves,
         })
     }
 

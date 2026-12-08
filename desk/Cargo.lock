@@ -4818,6 +4818,7 @@ dependencies = [
  "image",
  "libc",
  "rfd",
+ "serde_json",
  "wo-control",
  "wo-deskcore",
  "wo-house",

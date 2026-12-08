@@ -24,4 +24,5 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # the system's Now Playing / media keys (MPRIS)
+serde_json = "1"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
