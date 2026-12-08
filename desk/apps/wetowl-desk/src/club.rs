@@ -183,10 +183,12 @@ impl App {
         let (stage_on, auto_on) = self.side_panels();
         let l = layout(full, stage_on || auto_on, self.prefs.club_fx);
         self.club_top(desk, ui, p, l.top, s);
-        if self.page == Page::Show || self.page == Page::Board {
+        if matches!(self.page, Page::Show | Page::Board | Page::Listen) {
             let page = Rect::from_min_max(pos2(full.left() + 4.0, l.top.bottom() + G), full.max - vec2(4.0, 4.0));
             if self.page == Page::Board {
                 self.board_page(desk, ui, p, page);
+            } else if self.page == Page::Listen {
+                self.listen_page(desk, ui, p, page, s);
             } else {
                 self.show_page(desk, ui, p, page, s);
             }
@@ -229,8 +231,8 @@ impl App {
         let logo = kit::mark(p, self.ball.id(), pos2(r.left() + 6.0, r.center().y), 26.0);
         let mut x = logo.right() + 14.0;
         let y = r.center().y;
-        for (word, page) in [("PERFORMANCE", Page::Booth), ("BOARD", Page::Board), ("SHOW", Page::Show)] {
-            let bw = 92.0;
+        for (word, page) in [("PERFORMANCE", Page::Booth), ("LISTEN", Page::Listen), ("BOARD", Page::Board), ("SHOW", Page::Show)] {
+            let bw = if page == Page::Booth { 92.0 } else { 70.0 };
             if button(ui, p, Rect::from_min_size(pos2(x, y - 11.0), vec2(bw, 22.0)), word, self.page == page, rgb(0x3A3A40), ("club-page", word)).clicked() {
                 self.page = page;
             }
