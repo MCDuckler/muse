@@ -288,6 +288,12 @@ class _ScenePageState extends State<_ScenePage> {
   }
 
   List<Widget> _content(Figure kind) => switch (kind) {
+        Figure.dancers when id == 'splat-room' => [
+            const _Head('THE ROOM', hint: 'the scan, its fit, the beat\'s way with it'),
+            _SplatTab(show: show),
+            const _Head('WHO DANCES', hint: 'a name dances alone · a switch off keeps them out of the mix'),
+            _Dancers(show: show),
+          ],
         Figure.dancers => [
             const _Head('WHO DANCES', hint: 'a name dances alone · a switch off keeps them out of the mix'),
             _Dancers(show: show),

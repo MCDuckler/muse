@@ -50,7 +50,7 @@ WS_API int ws_attach_shared(void);
 // rules a frame through ws_words); 64 the slit-scan (ws_treat mode 9); 128 ws_mosh;
 // 256 ws_ghosts, ws_slit and ws_adapt; 512 @fluid; 1024 scenes sampling the camera, its
 // motion, the cover, their own last picture; 2048 the birds (kMesh, kPostFx); 4096
-// ws_mosh_hold.
+// ws_mosh_hold; 8192 the splat room.
 WS_API int ws_features(void);
 WS_API const char* ws_error(void);
 WS_API void ws_stop(void);
@@ -83,6 +83,13 @@ WS_API int ws_dance_mesh(int positions, const float* pos, const float* nrm, cons
 WS_API void ws_dance_skin(int mesh, int width, int height, const uint8_t* rgba);
 WS_API void ws_dance_texture(const char* name, int width, int height, const uint8_t* rgba, int flipRows);
 WS_API void ws_dance_frame(const float* commands, int n);
+// The splat room (splat.h) the dancers' list draws with kSplat: a 3DGS .ply read on a
+// thread of its own (an empty path: none), and how far it has got — 0 none, 1
+// reading, 2 ready, -1 failed — with, into `out` (up to 13 floats): the count, the
+// harmonics' degree, 1 where it was trained antialiased ("mip"), 0, then x y z at
+// 5%, 50% and 95% of the solid splats. ws_features says 8192.
+WS_API void ws_splat_load(const char* path);
+WS_API int ws_splat_info(float* out, int n);
 // The words (lib/src/ui/show/show_words.dart), drawn where the scene is "@words":
 // the line's picture goes up by name (ws_dance_texture "words.t0"/"words.t1") and
 // the frame's numbers come here — the floats of shaders/show/sim/words_fx.frag in the

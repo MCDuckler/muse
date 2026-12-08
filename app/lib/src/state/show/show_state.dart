@@ -12,6 +12,7 @@ import 'package:flutter/painting.dart' show Color, HSLColor;
 
 import 'show_genome.dart';
 import 'show_rig.dart';
+import 'show_splat.dart';
 import 'show_type3d.dart';
 
 /// The record's sound at the needle, 0 to 1 each: five bands, the kick, the onsets,
@@ -577,6 +578,7 @@ class ShowMacros {
     this.macros = const [0, 0, 0, 0, 0, 0, 0, 0],
     this.tune = const {},
     this.type3d = TypeSpec.standard,
+    this.splat = SplatSpec.standard,
     this.seed = 0,
     this.adapt = true,
   });
@@ -596,6 +598,9 @@ class ShowMacros {
 
   /// The 3D type's words, face, motions and knobs (show_type3d.dart), the pool's.
   final TypeSpec type3d;
+
+  /// The splat room's scan, its fit and the beat's way with it (show_splat.dart), the pool's.
+  final SplatSpec splat;
 
   /// Who dances in the dancer scenes (show_dance.dart's DanceModels), or null / "mix"
   /// for each record its own.
@@ -631,6 +636,7 @@ class ShowMacros {
     List<double>? macros,
     Map<String, double>? tune,
     TypeSpec? type3d,
+    SplatSpec? splat,
     int? seed,
     bool? adapt,
   }) =>
@@ -647,6 +653,7 @@ class ShowMacros {
         macros: macros ?? this.macros,
         tune: tune ?? this.tune,
         type3d: type3d ?? this.type3d,
+        splat: splat ?? this.splat,
         seed: seed ?? this.seed,
         adapt: adapt ?? this.adapt,
       );
@@ -659,6 +666,7 @@ class ShowMacros {
     m['show.freeze'] = freeze ? 1 : 0;
     m['show.hit'] = hit;
     m['show.seed'] = seed.toDouble();
+    m['splat.ok'] = splat.on ? 1 : 0;
     for (var i = 0; i < macros.length; i++) {
       m['show.macro.${i + 1}'] = macros[i];
     }
@@ -677,6 +685,7 @@ class ShowMacros {
         if (dancersOff.isNotEmpty) 'dancersOff': dancersOff,
         if (tune.isNotEmpty) 'tune': tune,
         if (type3d != TypeSpec.standard) 'type3d': type3d.toJson(),
+        if (splat != SplatSpec.standard) 'splat': splat.toJson(),
         if (seed != 0) 'seed': seed,
         if (!adapt) 'adapt': false,
       };
@@ -694,6 +703,7 @@ class ShowMacros {
         macros: [for (final v in (j['macros'] as List? ?? const [])) _d(v)],
         tune: j['tune'] is Map ? {for (final e in (j['tune'] as Map).entries) '${e.key}': _d(e.value)} : const {},
         type3d: TypeSpec.fromJson(j['type3d']),
+        splat: SplatSpec.fromJson(j['splat']),
         seed: (j['seed'] as num?)?.toInt() ?? 0,
         adapt: j['adapt'] != false,
       );

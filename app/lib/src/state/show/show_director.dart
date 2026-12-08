@@ -54,7 +54,7 @@ class SceneMeta {
   /// The section labels it suits; empty is any.
   final List<String> sections;
 
-  /// What it cannot do without: `cover`, `words`, `camera`, `milk`.
+  /// What it cannot do without: `cover`, `words`, `camera`, `milk`, `splat`.
   final List<String> needs;
 
   factory SceneMeta.fromJson(Map<String, dynamic> j) {
@@ -483,6 +483,8 @@ class ShowDirector {
       if (sc.needs.contains('words') && !hasWords) continue;
       if (sc.needs.contains('camera') && !camOn) continue;
       if (sc.needs.contains('milk') && s['milk.ok'] < 0.5) continue;
+      // The splat room, where a scan is chosen (show_splat.dart).
+      if (sc.needs.contains('splat') && s['splat.ok'] < 0.5) continue;
       var score = 0.0;
       // A room with people moving in it is a room worth showing.
       if (sc.needs.contains('camera')) score += 2.5 * camMotion - 0.5;

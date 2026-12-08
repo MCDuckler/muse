@@ -156,7 +156,7 @@ class ShowEngine extends ChangeNotifier implements ShowFeed {
     QualityPool.from(doc.pool);
     director.grounds = groundsHere;
     // The dancers still read who dances off the hands' macros.
-    _macros = _macros.copyWith(dancer: doc.pool.dancer ?? 'mix', dancersOff: doc.pool.dancersOff, tune: doc.pool.tune, type3d: _faveOn?.type3d ?? doc.pool.type3d, adapt: doc.pool.adapt);
+    _macros = _macros.copyWith(dancer: doc.pool.dancer ?? 'mix', dancersOff: doc.pool.dancersOff, tune: doc.pool.tune, type3d: _faveOn?.type3d ?? doc.pool.type3d, splat: doc.pool.splat, adapt: doc.pool.adapt);
     if (!running) tick(DateTime.now());
     notifyListeners();
   }

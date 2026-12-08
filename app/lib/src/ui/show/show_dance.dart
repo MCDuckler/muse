@@ -68,6 +68,7 @@ import 'show_dance_surface.dart';
 import 'show_meme.dart' show MemeClock;
 import 'show_meme_bank.dart' show MemeMood, memeHash;
 import 'show_sims.dart';
+import 'show_splat.dart';
 import 'stage_camera.dart';
 
 export 'show_dance_rig.dart' show DanceMove, DanceTier, DanceStyle;
@@ -899,6 +900,9 @@ class DanceSim implements SimLayer {
       final want = DanceArt.values.where((a) => a.name == styled).firstOrNull;
       if (want != null && (gpu || (want != DanceArt.fluid && want != DanceArt.viewports))) _art = want;
     }
+    // The splat room: the bodies plainly lit in the scan, unless the hands ask for a
+    // rendering.
+    if (kind == 'dance.room' && styled == null) _art = DanceArt.plain;
     // Told back, so the rules for one look of the dancers (the plain ones over
     // MilkDrop, the silhouettes a keyhole onto it) apply as the clock turns.
     if (_art != null) {
@@ -1121,7 +1125,47 @@ class DanceSim implements SimLayer {
   /// The stage and the bodies on it, onto [c].
   void _paint(DanceSurface c, Size size, DanceCam cam, _Look look, List<(DanceBody, DanceSpot, double)> bodies, DanceRig leadRig, double beats, double dt) {
     _dtNow = dt;
+    if (kind == 'dance.room') {
+      _roomStage(c, size, cam, look, bodies);
+      return;
+    }
     _artStage(c, size, cam, look, bodies, leadRig, beats);
+  }
+
+  /// The splat room's beat (show_splat.dart).
+  final _room = SplatStage();
+
+  /// The splat room (show_splat.dart): the bodies under a plain daylight, then the
+  /// scan over them by the same camera, behind their depth. Where the stage cannot
+  /// draw a room (the Flutter stage), the dancers on black.
+  void _roomStage(DanceSurface c, Size s, DanceCam cam, _Look l, List<(DanceBody, DanceSpot, double)> bodies) {
+    final spec = l.st.macros.splat;
+    final native = c is NativeDanceSurface;
+    final mid = cam.at(const V3(0, 0, 1.15));
+    _popAt = Offset(mid.dx / s.width, mid.dy / s.height);
+    c.fill(Offset.zero & s, Colors.black);
+    if (spec.dancers || !spec.on) {
+      for (final (b, _, _) in bodies) {
+        c.body(
+            b,
+            cam,
+            DanceLook3(
+              key: const V3(-0.35, -0.8, 0.65),
+              keyColor: const Color(0xfffffaf2),
+              keyK: 0.55,
+              fill: const Color(0xffc8ccd4),
+              fillK: 0.3,
+              ambient: 0.5,
+              rimK: 0,
+              alpha: native ? 1 : 254 / 255,
+            ),
+            blend: native ? BlendMode.srcOver : BlendMode.src);
+      }
+    }
+    if (!native) return;
+    final tint = l.st.palette.accent.withSaturation(0.9).withLightness(0.6).toColor();
+    final p = _room.frame(spec, l.st, _dtNow, l.beats, tint);
+    if (p != null) c.splat(p);
   }
 
   /// A member's pose for line [l] at [beats], into [out]. In call and answer a turn

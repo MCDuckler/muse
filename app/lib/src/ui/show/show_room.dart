@@ -20,6 +20,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:provider/provider.dart';
@@ -48,6 +49,7 @@ import 'show_dance.dart' show DanceModels;
 import 'show_debug.dart';
 import 'show_faves.dart';
 import 'show_moves.dart';
+import 'show_splat.dart' show SplatStage;
 import 'show_tile.dart' show showTileOffsetDialog;
 import 'stage_kit.dart';
 import 'stage_preview.dart';
@@ -63,6 +65,7 @@ part 'show_room_scene.dart';
 part 'show_room_settings.dart';
 part 'show_room_snapshots.dart';
 part 'show_room_stills.dart';
+part 'show_room_splat.dart';
 part 'show_room_type3d.dart';
 
 /// Bumped by the K key: the room slides to the show's page, or back.
