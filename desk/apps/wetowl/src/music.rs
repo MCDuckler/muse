@@ -239,7 +239,28 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                 .rounded(px(8.))
                 .hover(|d| d.bg(rgba(pal().hover)))
                 .child(cover(thumb, &r, 36., 5.))
-                .child(div().flex().flex_col().min_w_0().child(div().truncate().child(r.title.clone())).child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(r.artist.clone())))
+                .child(div().flex_1().flex().flex_col().min_w_0().child(div().truncate().child(r.title.clone())).child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(r.artist.clone())))
+                .group("next-row")
+                .child(
+                    div()
+                        .id(("next-remove", k))
+                        .flex_none()
+                        .size(px(22.))
+                        .rounded_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .invisible()
+                        .group_hover("next-row", |s| s.visible())
+                        .hover(|d| d.bg(rgba(pal().pressed)))
+                        .child(symbol("window-close", 11., pal().text_dim))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // out of the list, not played
+                            lock(&this.desk).list_remove(i);
+                            cx.stop_propagation();
+                            cx.notify();
+                        })),
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     lock(&this.desk).play_at(i);
                     cx.notify();
