@@ -222,6 +222,7 @@ impl Desk {
 
     /// Back: to the start of the record playing, or (within its first seconds) the one before.
     pub fn list_back(&mut self) {
+        self.settle_list_mix();
         let Some(p) = self.player.as_ref() else { return };
         let heard = self.engine.deck(DeckId::new(self.master).unwrap()).position();
         let to = if heard > BACK_RESTARTS { Some(p.at) } else { p.before(p.at) };
@@ -344,14 +345,21 @@ impl Desk {
     /// The list playing, for the window.
     pub fn player(&self) -> Option<PlayerView> {
         let p = self.player.as_ref()?;
-        let d = self.engine.deck(DeckId::new(self.master).unwrap());
-        let record = self.slots[self.master].record.clone();
-        let length = self.slots[self.master].timing.duration.max(record.seconds as f64);
+        // a crossfade under way shows the incoming: the next in the list, on the other deck
+        let into = self.mix.as_ref().filter(|m| m.started).map(|m| m.to);
+        let shown = into.unwrap_or(self.master);
+        let at = match into {
+            Some(_) => p.after(p.at).unwrap_or(p.at),
+            None => p.at,
+        };
+        let d = self.engine.deck(DeckId::new(shown).unwrap());
+        let record = self.slots[shown].record.clone();
+        let length = self.slots[shown].timing.duration.max(record.seconds as f64);
         Some(PlayerView {
             name: p.name.clone(),
-            at: p.at,
+            at,
             len: p.list.len(),
-            next: p.after(p.at).map(|j| p.list[j].clone()),
+            next: p.after(at).map(|j| p.list[j].clone()),
             record,
             playing: d.read().playing,
             position: d.position(),
@@ -361,10 +369,10 @@ impl Desk {
             fade: p.fade,
             upcoming: {
                 let mut v = Vec::new();
-                let mut i = p.at;
-                while v.len() < 12 {
+                let mut i = at;
+                while v.len() < 60 {
                     match p.after(i) {
-                        Some(j) if j != p.at && !v.iter().any(|(k, _)| *k == j) => {
+                        Some(j) if j != at && !v.iter().any(|(k, _)| *k == j) => {
                             v.push((j, p.list[j].clone()));
                             i = j;
                         }
@@ -428,10 +436,21 @@ impl Desk {
     }
 
     /// Play / pause the list (the master deck; a planned crossfade waits with it).
+    /// A crossfade under way in the list ended now: the incoming has the room (the window
+    /// already shows it), so pausing or seeking acts on the record shown.
+    fn settle_list_mix(&mut self) {
+        if self.player.is_some()
+            && let Some((from, to)) = self.mix.as_ref().filter(|m| m.started).map(|m| (m.from, m.to))
+        {
+            self.finish_mix(from, to);
+        }
+    }
+
     pub fn list_toggle_play(&mut self) {
         if self.player.is_none() {
             return;
         }
+        self.settle_list_mix();
         let d = self.engine.deck(DeckId::new(self.master).unwrap());
         let on = !d.read().playing;
         d.play(on);
@@ -442,6 +461,7 @@ impl Desk {
         if self.player.is_none() {
             return;
         }
+        self.settle_list_mix();
         let d = self.engine.deck(DeckId::new(self.master).unwrap());
         if d.read().playing != on {
             d.play(on);
@@ -455,6 +475,7 @@ impl Desk {
         if self.player.is_none() {
             return;
         }
+        self.settle_list_mix();
         let m = self.master;
         self.engine.deck(DeckId::new(m).unwrap()).seek(at.max(0.0));
         if self.mix.as_ref().is_some_and(|x| !x.started) {

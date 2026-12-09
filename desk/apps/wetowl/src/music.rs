@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, ObjectFit, Pixels, Window, canvas, div, fill, img, point, prelude::*, px, rgb, rgba, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Window, canvas, div, fill, img, point, prelude::*, px, rgb, rgba, size,
     uniform_list,
 };
 use lumen_ui::{
@@ -96,10 +96,11 @@ const BAR_H: f32 = 76.;
 /// A cover `side` px square: the image when the house has sent it, else its colour.
 fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> AnyElement {
     match path {
-        Some(p) => img(p).size(px(side)).rounded(px(radius)).object_fit(ObjectFit::Cover).into_any_element(),
+        Some(p) => img(p).flex_none().size(px(side)).rounded(px(radius)).object_fit(ObjectFit::Cover).into_any_element(),
         None => {
             let c = rec.cover_rgb.unwrap_or(0x3a3a40);
             div()
+                .flex_none()
                 .size(px(side))
                 .rounded(px(radius))
                 .bg(rgb(c))
@@ -196,6 +197,11 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
 }
 
 /// The open shelf played in order from row `i`.
+/// Plays the open shelf from row `i` (Enter, double-click).
+pub fn play_row(this: &mut WetOwl, i: usize) {
+    play_from(this, i)
+}
+
 fn play_from(this: &mut WetOwl, i: usize) {
     let mut d = lock(&this.desk);
     let rows = d.library().rows.clone();
@@ -224,8 +230,8 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
             .into_any_element();
     };
     let path = this.covers.get(&mut lock(&this.desk), &p.record);
-    let up: Vec<(usize, Record)> = p.upcoming.iter().take(12).cloned().collect();
-    let mut next = div().flex().flex_col().gap(px(2.)).min_w(px(280.)).flex_1();
+    let up: Vec<(usize, Record)> = p.upcoming.iter().take(60).cloned().collect();
+    let mut next = div().id("up-next").flex().flex_col().gap(px(2.)).min_w(px(280.)).flex_1().h_full().overflow_y_scroll();
     next = next.child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(pal().text_dim)).pb(px(6.)).child(format!("Up Next · {}", p.name)));
     for (k, (i, r)) in up.into_iter().enumerate() {
         let thumb = this.covers.get(&mut lock(&this.desk), &r);
@@ -269,6 +275,7 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
     }
     div()
         .size_full()
+        .overflow_hidden()
         .flex()
         .gap(px(40.))
         .p(px(32.))
@@ -300,8 +307,13 @@ fn transport(id: &'static str, sym: &str, sz: f32, on: bool) -> gpui::Stateful<D
         .child(symbol(sym, sz, if on { pal().accent } else { pal().text }))
 }
 
-/// The scrubber: the track, what has played filled, a click seeks there.
-fn scrubber(desk: SharedDesk, frac: f32) -> impl IntoElement {
+thread_local! {
+    /// The slider the left button went down on, held while it is dragged.
+    static HELD: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// A thin slider: the track, `frac` filled; a press or a drag sets it (`set` gets 0..1).
+fn slider(id: &'static str, frac: f32, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx| {
@@ -311,22 +323,85 @@ fn scrubber(desk: SharedDesk, frac: f32) -> impl IntoElement {
             let mut dim: Hsla = rgba(pal().pressed).into();
             dim.a = dim.a.max(0.12);
             window.paint_quad(fill(track, dim).corner_radii(px(2.)));
-            let done = Bounds::new(track.origin, size(bounds.size.width * frac.clamp(0., 1.), h));
+            let f = frac.clamp(0., 1.);
+            let done = Bounds::new(track.origin, size(bounds.size.width * f, h));
             window.paint_quad(fill(done, rgb(pal().text)).corner_radii(px(2.)));
-            let desk = desk.clone();
-            window.on_mouse_event(move |e: &MouseDownEvent, phase, _window, _cx| {
+            if HELD.get() == Some(id) {
+                let r = px(6.);
+                let c = point(bounds.origin.x + bounds.size.width * f - r, bounds.origin.y + bounds.size.height / 2. - r);
+                window.paint_quad(fill(Bounds::new(c, size(r * 2., r * 2.)), rgb(pal().text)).corner_radii(r));
+            }
+            let at = move |x: Pixels| (f32::from(x - bounds.origin.x) / f32::from(bounds.size.width)).clamp(0., 1.);
+            let down = set.clone();
+            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
                 if phase.bubble() && e.button == MouseButton::Left && bounds.contains(&e.position) {
-                    let f = f32::from(e.position.x - bounds.origin.x) / f32::from(bounds.size.width);
-                    let mut d = lock(&desk);
-                    if let Some(p) = d.player() {
-                        d.list_seek(p.length * f.clamp(0., 1.) as f64);
+                    HELD.set(Some(id));
+                    down(at(e.position.x));
+                    window.refresh();
+                }
+            });
+            let moved = set.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+                if phase.bubble() && HELD.get() == Some(id) {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        moved(at(e.position.x));
+                    } else {
+                        HELD.set(None);
                     }
+                    window.refresh();
+                }
+            });
+            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
+                if phase.bubble() && e.button == MouseButton::Left && HELD.get() == Some(id) {
+                    HELD.set(None);
+                    window.refresh();
                 }
             });
         },
     )
     .h(px(14.))
+}
+
+/// The scrubber: what has played filled; a press or a drag seeks there.
+fn scrubber(desk: SharedDesk, frac: f32) -> impl IntoElement {
+    slider("scrub", frac, move |f| {
+        let mut d = lock(&desk);
+        if let Some(p) = d.player() {
+            d.list_seek(p.length * f as f64);
+        }
+    })
     .flex_1()
+}
+
+/// The volume: the master level (0..1 of its range shown linear).
+fn volume(desk: SharedDesk, level: f32) -> impl IntoElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(symbol(if level <= 0.001 { "audio-volume-muted" } else { "audio-volume-high" }, 14., pal().text_dim))
+        .child(slider("volume", level, move |f| lock(&desk).set_master_level(f)).w(px(96.)))
+}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wetowl, no_json)]
+pub struct SetFade(pub u8);
+
+impl WetOwl {
+    pub fn on_set_fade(&mut self, a: &SetFade, _: &mut Window, cx: &mut Context<Self>) {
+        lock(&self.desk).list_set_fade(a.0 as f64);
+        cx.notify();
+    }
+}
+
+/// The crossfade menu under the player bar's right: none (gapless) to 12 s.
+fn fade_menu(now: f64, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
+    use lumen_ui::menu::Item;
+    let items = [0u8, 2, 4, 6, 8, 10, 12]
+        .into_iter()
+        .map(|s| Item::new(if s == 0 { "No crossfade (gapless)".to_string() } else { format!("{s} s") }, SetFade(s)).checked((now - s as f64).abs() < 0.5))
+        .collect();
+    lumen_ui::menu::open(window, at, items, cx);
 }
 
 /// The player bar: the record, the transport and the scrubber, the crossfade.
@@ -406,6 +481,32 @@ pub fn player_bar(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                     .child(div().w(px(38.)).child(mmss(p.length))),
             ),
     )
-    .child(div().w(px(280.)).flex().justify_end().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(if p.fade > 0.0 { format!("Crossfade {:.0} s", p.fade) } else { "No crossfade".into() }))
+    .child(
+        div()
+            .w(px(280.))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(14.))
+            .child(
+                div()
+                    .id("fade")
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(6.))
+                    .text_size(px(11.))
+                    .text_color(rgb(pal().text_dim))
+                    .hover(|d| d.bg(rgba(pal().hover)))
+                    .child(if p.fade > 0.0 { format!("Crossfade {:.0} s", p.fade) } else { "Gapless".into() })
+                    .on_mouse_down(MouseButton::Left, {
+                        let fade = p.fade;
+                        move |e: &MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            fade_menu(fade, e.position, window, cx)
+                        }
+                    }),
+            )
+            .child(volume(this.desk.clone(), snap.master_level)),
+    )
     .into_any_element()
 }

@@ -31,7 +31,7 @@ use lumen_ui::{chrome, theme::*};
 use lumen_ui::input::{InputEvent, TextInput};
 use wo_deskcore::{Desk, Shelf};
 
-actions!(wetowl, [Quit]);
+actions!(wetowl, [Quit, TogglePlay, NextTrack, PrevTrack, FocusSearch, SelectUp, SelectDown, PlaySelected]);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -69,6 +69,11 @@ impl Page {
 
     pub fn is_music(&self) -> bool {
         !matches!(self, Page::Booth)
+    }
+
+    /// A page with the songs table.
+    pub fn is_list(&self) -> bool {
+        matches!(self, Page::Songs | Page::Playlist { .. } | Page::Search(_))
     }
 }
 
@@ -118,6 +123,24 @@ impl WetOwl {
         w
     }
 
+    /// Up / down a row in a song list, kept in view.
+    fn move_selection(&mut self, by: i64, cx: &mut Context<Self>) {
+        if !self.page.is_list() {
+            return;
+        }
+        let n = lock(&self.desk).library().rows.len() as i64;
+        if n == 0 {
+            return;
+        }
+        let i = match self.selected {
+            Some(i) => (i as i64 + by).clamp(0, n - 1),
+            None => 0,
+        } as usize;
+        self.selected = Some(i);
+        self.songs_scroll.scroll_to_item(i, gpui::ScrollStrategy::Top);
+        cx.notify();
+    }
+
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
         // a list page opens its shelf on the Desk (the crate's, shared with the booth)
         let shelf = match &page {
@@ -158,26 +181,51 @@ impl Render for WetOwl {
             let on = page == *current;
             chrome::sidebar_item(id, sym, label, on).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)))
         };
-        let mut sidebar = chrome::sidebar_pane(window)
+        let mut nav = chrome::sidebar_scroll("sidebar-scroll")
             .child(chrome::sidebar_section("Music", true))
             .child(item("nav-listen".into(), "audio-x-generic", "Listen Now".into(), Page::ListenNow, &self.page))
-            .child(item("nav-songs".into(), "library-music", "Songs".into(), Page::Songs, &self.page));
-        if !playlists.is_empty() {
-            sidebar = sidebar.child(chrome::sidebar_section("Playlists", false));
-            for p in playlists.iter().take(40) {
-                let page = Page::Playlist { id: p.id, name: p.name.clone() };
-                sidebar = sidebar.child(item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page));
-            }
-        }
-        sidebar = sidebar
+            .child(item("nav-songs".into(), "library-music", "Songs".into(), Page::Songs, &self.page))
             .child(chrome::sidebar_section("Perform", false))
             .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page));
+        if !playlists.is_empty() {
+            nav = nav.child(chrome::sidebar_section("Playlists", false));
+            for p in &playlists {
+                let page = Page::Playlist { id: p.id, name: p.name.clone() };
+                nav = nav.child(item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page));
+            }
+        }
+        let sidebar = chrome::sidebar_pane(window).child(nav);
         let music = self.page.is_music();
         let bar = if music { music::player_bar(self, &snap, cx) } else { div().into_any_element() };
         chrome::window_root()
             .key_context("WetOwl")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_track_do))
+            .on_action(cx.listener(Self::on_set_fade))
+            .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
+                lock(&this.desk).list_toggle_play();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NextTrack, _, cx| {
+                lock(&this.desk).list_next();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PrevTrack, _, cx| {
+                lock(&this.desk).list_back();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+                let f = gpui::Focusable::focus_handle(this.search.read(cx), cx);
+                window.focus(&f, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(1, cx)))
+            .on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
+                if let Some(i) = this.selected.filter(|_| this.page.is_list()) {
+                    music::play_row(this, i);
+                    cx.notify();
+                }
+            }))
             .child(sidebar)
             .child(
                 chrome::main_column()
@@ -198,7 +246,7 @@ impl Render for WetOwl {
                             })
                             .child(chrome::caption_buttons(window)),
                     )
-                    .child(div().flex_1().min_h_0().child(content))
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(content))
                     .child(bar)
                     .child(
                         chrome::status_bar()
@@ -286,6 +334,17 @@ fn main() {
         lumen_ui::menu::bind_keys(cx);
         lumen_ui::input::bind_keys(cx);
         cx.bind_keys([gpui::KeyBinding::new("ctrl-q", Quit, None)]);
+        // the player's keys; the plain ones not while typing in the search
+        let typing_not = Some("WetOwl && !TextInput");
+        cx.bind_keys([
+            gpui::KeyBinding::new("space", TogglePlay, typing_not),
+            gpui::KeyBinding::new("up", SelectUp, typing_not),
+            gpui::KeyBinding::new("down", SelectDown, typing_not),
+            gpui::KeyBinding::new("enter", PlaySelected, typing_not),
+            gpui::KeyBinding::new("ctrl-right", NextTrack, Some("WetOwl")),
+            gpui::KeyBinding::new("ctrl-left", PrevTrack, Some("WetOwl")),
+            gpui::KeyBinding::new("ctrl-f", FocusSearch, Some("WetOwl")),
+        ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let options = lumen_ui::app::window_options("io.wetowl.WetOwl", w, h, cx);
         let desk = desk.clone();

@@ -1125,7 +1125,7 @@ impl Desk {
 
     /// The transition is over: the old record stops and is put back to flat, the new
     /// one is the master, and the record after goes on the deck just freed.
-    fn finish_mix(&mut self, from: usize, to: usize) {
+    pub(crate) fn finish_mix(&mut self, from: usize, to: usize) {
         if let Some(m) = self.mix.as_ref() {
             self.recent.push(m.kind);
             if self.recent.len() > 8 {
