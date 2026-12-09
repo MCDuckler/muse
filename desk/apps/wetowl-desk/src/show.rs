@@ -520,6 +520,7 @@ impl App {
                 match g.as_str() {
                     "milk" => "MilkDrop",
                     "video" => "Footage",
+                    "field.sun" => "Sun",
                     _ => "Cover",
                 },
                 Some(g.clone()),

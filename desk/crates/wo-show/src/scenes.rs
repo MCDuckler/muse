@@ -19,7 +19,7 @@ pub const DRAWN: &[&str] = &["kinetic", "flash", "blocks", "glide", "drift", "mi
 /// The backgrounds the Rust stage draws (not the camera): MilkDrop's where the stage has it,
 /// the record's cover where there is one, the footage where this machine has some.
 pub fn grounds_drawn(milk: bool, cover: bool, video: bool) -> std::collections::BTreeSet<String> {
-    let mut g: std::collections::BTreeSet<String> = ["black", "white", "wash", "pulse.grid", "pulse.rays", "pulse.smoke", "pulse.stars", "field.drift"].iter().map(|s| s.to_string()).collect();
+    let mut g: std::collections::BTreeSet<String> = ["black", "white", "wash", "pulse.grid", "pulse.rays", "pulse.smoke", "pulse.stars", "field.drift", "field.sun", "field.sun-day"].iter().map(|s| s.to_string()).collect();
     if milk {
         g.insert("milk".into());
     }

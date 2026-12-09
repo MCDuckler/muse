@@ -204,7 +204,9 @@ pub fn stage_frame(st: &ShowState, book: &SceneBook, time: f64) -> StageFrame {
             // a field that is a shader scene, with the look's knobs (the record's genome
             // where the shader takes it); a simulation as a field is not drawn here: black
             Some(l) if l.shader.is_some() && l.sim.is_none() => {
-                let fl = SceneLayer { knobs: g.knobs.clone(), ..l.clone() };
+                // (a look without knobs of its own: the scene file's, as the Sun's music share)
+                let knobs = if g.knobs.is_empty() { l.knobs.clone() } else { g.knobs.clone() };
+                let fl = SceneLayer { knobs, ..l.clone() };
                 field(l.shader.as_deref().unwrap(), knobs_of(&fl, st))
             }
             _ => GroundDraw::Black,

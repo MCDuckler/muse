@@ -51,6 +51,8 @@ baked! {
     "field.thermal" => "field.thermal.png",
     "sun" => "sun.png",
     "sun-day" => "sun-day.png",
+    "ground.field.sun" => "sun.png",
+    "ground.field.sun-day" => "sun-day.png",
     "flash.ascii" => "flash.ascii.png",
     "flash.contour" => "flash.contour.png",
     "flash.crt" => "flash.crt.png",
@@ -336,6 +338,8 @@ impl Stills {
         let tex = self.pic(&fig_name).cloned().map(|fig| {
             let dim = match k.ground.as_str() {
                 "field.drift" => 0.6,
+                "field.sun" => 0.35,
+                "field.sun-day" => 0.22,
                 "cover" => 0.6,
                 "video" => 0.6,
                 _ => 1.0,
