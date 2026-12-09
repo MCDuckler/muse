@@ -74,8 +74,9 @@ pub fn own_style(f: Figure) -> bool {
     matches!(f, Figure::Dancers | Figure::Birds | Figure::Words)
 }
 
-/// The scenes that are a world of their own, whatever the style.
-pub const WORLD_SCENES: &[&str] = &["milk", "siebenschlaefer"];
+/// The scenes that are a world of their own, whatever the style (the Sun: a whole lit
+/// picture, nothing under it).
+pub const WORLD_SCENES: &[&str] = &["milk", "siebenschlaefer", "sun", "sun-day"];
 
 /// The styles that are a world of their own, by `figure.style`.
 pub const WORLD_STYLES: &[&str] = &["dancers.disco", "dancers.viewports", "birds.sky"];

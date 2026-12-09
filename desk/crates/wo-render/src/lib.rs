@@ -16,6 +16,7 @@ pub mod dance;
 pub mod looks;
 pub mod particles;
 pub mod stage;
+pub mod sun;
 pub mod video;
 pub use stage::Stage;
 

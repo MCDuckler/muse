@@ -510,7 +510,8 @@ impl Show {
         let page = ScenePage {
             id: id.into(),
             name,
-            figure: kind.name().into(),
+            // the Sun is a field like Drift, but its pictures are its own (stills/sun*.png)
+            figure: if matches!(id, "sun" | "sun-day") { id.into() } else { kind.name().into() },
             world,
             live: live_combo.is_some(),
             level,

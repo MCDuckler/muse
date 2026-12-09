@@ -466,6 +466,10 @@ pub struct Stage {
     /// ground where the frame's is video; as the figure where `figure`).
     video_pics: crate::video::Video,
     pub video: Option<crate::video::VideoDraw>,
+    /// The Sun scene's ramp (sun.frag's uRamp): colour by radius for the light now.
+    sun: crate::sun::Sun,
+    sun_from: crate::sun::Sun,
+    sun_ground: crate::sun::Sun,
 }
 
 /// Which of the stage's pictures a frame showed (the datamosh starts from it).
@@ -525,6 +529,9 @@ impl Stage {
         });
         let black = crate::upload(gpu, 1, 1, &[0, 0, 0, 255]).create_view(&Default::default());
         Ok(Stage {
+            sun: Default::default(),
+            sun_from: Default::default(),
+            sun_ground: Default::default(),
             out_format,
             under: pass("under")?,
             feedback: pass("feedback")?,
@@ -658,8 +665,10 @@ impl Stage {
             match &f.ground {
                 GroundDraw::Field(l) => match self.passes.get(&l.shader) {
                     Some(p) => {
-                        let v = scene_values(p.floats(), wf, hf, &f.common_with(l.knobs));
-                        p.draw_in(gpu, &mut enc, &mut self.arena, g, &v, &[]);
+                        let common = f.common_with(l.knobs);
+                        let v = scene_values(p.floats(), wf, hf, &common);
+                        let tex: Vec<&wgpu::TextureView> = if l.shader == "sun" { vec![self.sun_ground.view(gpu, crate::sun::Daylight::of_show(&common))] } else { vec![] };
+                        p.draw_in(gpu, &mut enc, &mut self.arena, g, &v, &tex);
                     }
                     None => {
                         self.drawn.missing = Some(l.shader.clone());
@@ -716,7 +725,13 @@ impl Stage {
                 Some((l, p)) => {
                     let v = scene_values(p.floats(), wf, hf, &f.common);
                     let milk = self.milk.as_ref().unwrap_or(&self.black);
-                    let tex: Vec<&wgpu::TextureView> = if l.milk { vec![milk] } else { vec![] };
+                    let tex: Vec<&wgpu::TextureView> = if l.milk {
+                        vec![milk]
+                    } else if l.shader == "sun" {
+                        vec![self.sun.view(gpu, crate::sun::Daylight::of_show(&f.common))]
+                    } else {
+                        vec![]
+                    };
                     p.draw_in(gpu, &mut enc, &mut self.arena, work, &v, &tex);
                 }
                 None if f.figure.is_none() && self.type3d_pass.is_some() && self.type3d.is_some() => {
@@ -749,9 +764,16 @@ impl Stage {
         let leaving = match f.from.as_ref().and_then(|l| self.passes.get(&l.shader).map(|p| (l, p))) {
             Some((l, p)) if f.k < 1.0 => {
                 let t = sized(gpu, &mut self.leaving, w, h, "leaving");
-                let v = scene_values(p.floats(), wf, hf, &f.common_with(l.knobs));
+                let common = f.common_with(l.knobs);
+                let v = scene_values(p.floats(), wf, hf, &common);
                 let milk = self.milk.as_ref().unwrap_or(&self.black);
-                let tex: Vec<&wgpu::TextureView> = if l.milk { vec![milk] } else { vec![] };
+                let tex: Vec<&wgpu::TextureView> = if l.milk {
+                    vec![milk]
+                } else if l.shader == "sun" {
+                    vec![self.sun_from.view(gpu, crate::sun::Daylight::of_show(&common))]
+                } else {
+                    vec![]
+                };
                 p.draw_in(gpu, &mut enc, &mut self.arena, &t.view, &v, &tex);
                 true
             }

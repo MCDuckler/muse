@@ -1,0 +1,49 @@
+{
+  "id": "sun",
+  "name": "Sun",
+  "energy": [
+    0.0,
+    1.0
+  ],
+  "sections": [
+    "drop",
+    "chorus",
+    "build",
+    "breakdown",
+    "inst",
+    "intro",
+    "outro",
+    "on"
+  ],
+  "priority": 0.6,
+  "instant": true,
+  "layers": [
+    {
+      "shader": "sun",
+      "samplers": [
+        "sun"
+      ],
+      "knobs": {
+        "m1": 0.0,
+        "m2": 0.5,
+        "m3": 0.35,
+        "m4": 0.0
+      }
+    }
+  ],
+  "particles": [],
+  "text": {
+    "title": true,
+    "lyrics": false,
+    "where": "low"
+  },
+  "post": {
+    "trails": 0.0,
+    "bloom": 0.0,
+    "fringe": 0.0,
+    "vignette": 0.25,
+    "grain": 0.0,
+    "recipe": 0.0,
+    "tone": 0.0
+  }
+}

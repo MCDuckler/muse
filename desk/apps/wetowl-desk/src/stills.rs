@@ -49,6 +49,8 @@ baked! {
     "field.lines" => "field.lines.png",
     "field.slit" => "field.slit.png",
     "field.thermal" => "field.thermal.png",
+    "sun" => "sun.png",
+    "sun-day" => "sun-day.png",
     "flash.ascii" => "flash.ascii.png",
     "flash.contour" => "flash.contour.png",
     "flash.crt" => "flash.crt.png",
