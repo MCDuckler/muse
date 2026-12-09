@@ -12,6 +12,7 @@
 mod booth;
 mod browser;
 mod overlays;
+mod plan;
 mod side;
 mod covers;
 mod frames;

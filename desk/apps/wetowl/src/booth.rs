@@ -545,7 +545,7 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Optio
         .bg(c(l.ground))
         .child(top_bar(this, snap, l, cx))
         .when(fx_on, |d| d.child(fx_panel(this, l, cx)))
-        .child(lanes(this, snap, l))
+        .child(if this.booth.plan_open { crate::plan::view(this, l, 190., cx).into_any_element() } else { lanes(this, snap, l).into_any_element() })
         .child(div().flex_none().h(px(258.)).flex().gap(px(G)).child(deck(this, snap, 0, l, cx)).child(mixer(desk.clone(), snap, l, cx)).child(deck(this, snap, 1, l, cx)))
         .child(strip(this, snap, l, cx))
         .child(rest)
