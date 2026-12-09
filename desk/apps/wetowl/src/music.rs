@@ -12,14 +12,14 @@ fn mmss(s: f64) -> String {
 pub fn page(desk: &SharedDesk) -> Div {
     let player = lock(desk).snapshot().player;
     let body = match player {
-        None => div().text_color(rgb(TEXT_DIM)).child("Nothing playing in order"),
+        None => div().text_color(rgb(pal().text_dim)).child("Nothing playing in order"),
         Some(p) => div()
             .flex()
             .flex_col()
             .gap(px(6.))
             .child(div().text_size(px(22.)).child(p.record.title.clone()))
-            .child(div().text_color(rgb(TEXT_DIM)).child(p.record.artist.clone()))
-            .child(div().text_size(px(12.)).text_color(rgb(TEXT_DIM)).child(format!("{} / {}", mmss(p.position), mmss(p.length)))),
+            .child(div().text_color(rgb(pal().text_dim)).child(p.record.artist.clone()))
+            .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(format!("{} / {}", mmss(p.position), mmss(p.length)))),
     };
     div().size_full().flex().items_center().justify_center().child(body)
 }

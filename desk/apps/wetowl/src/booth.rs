@@ -45,7 +45,7 @@ pub fn page(desk: &SharedDesk) -> Div {
                 for (i, lane) in lanes.lanes.iter().enumerate() {
                     let top = f32::from(bounds.origin.y) + i as f32 * (lane_h + 12.0);
                     let r = Bounds::new(point(bounds.origin.x, px(top)), size(bounds.size.width, px(lane_h)));
-                    window.paint_quad(fill(r, c(0x111214)));
+                    window.paint_quad(fill(r, c(lumen_ui::theme::pal().field_bg)));
                     if let Some(l) = lane {
                         paint_lane(window, r, l);
                     }

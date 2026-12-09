@@ -95,15 +95,20 @@ impl Render for WetOwl {
             )
             .child(
                 chrome::main_column()
-                    .child(chrome::toolbar().child(chrome::title(match self.page {
-                        Page::Music => "Listen Now",
-                        Page::Booth => "Booth",
-                    })))
+                    .child(
+                        chrome::toolbar()
+                            .child(chrome::title(match self.page {
+                                Page::Music => "Listen Now",
+                                Page::Booth => "Booth",
+                            }))
+                            .child(div().flex_1())
+                            .child(chrome::caption_buttons(window)),
+                    )
                     .child(div().flex_1().min_h_0().child(content))
                     .child(
                         chrome::status_bar()
                             .text_size(px(11.))
-                            .text_color(rgb(TEXT_DIM))
+                            .text_color(rgb(pal().text_dim))
                             .child(self.frames.summary()),
                     ),
             )
@@ -148,6 +153,7 @@ fn main() {
     keep_time(desk.clone(), stop.clone());
 
     lumen_ui::app::application().run(move |cx: &mut App| {
+        lumen_ui::app::init(cx);
         lumen_ui::menu::bind_keys(cx);
         cx.bind_keys([gpui::KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -155,6 +161,7 @@ fn main() {
         let desk = desk.clone();
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
+                lumen_ui::app::watch_appearance(window);
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
                 // Nothing moving: still look at the Desk a few times a second (a record
