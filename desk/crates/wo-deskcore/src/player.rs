@@ -380,23 +380,39 @@ impl Desk {
     /// master's record facts (beats, bars, sections, drops, energy) and where it is heard at a
     /// wall-clock moment, so the other side works the beat out on its own clock.
     pub fn timeline(&self) -> Option<Timeline> {
+        // The deck the room hears: the master while it plays (a list in order, the Auto DJ,
+        // a set, following rekordbox's lead), else the other deck playing on its own, else a
+        // preview out loud; nothing playing, the master standing still.
+        let playing = |d: usize| self.slots[d].record.playable() && self.engine.deck(DeckId::new(d).unwrap()).read().playing;
+        let other = 1 - self.master.min(1);
+        let deck = if playing(self.master) {
+            Some(self.master)
+        } else if playing(other) {
+            Some(other)
+        } else {
+            None
+        };
+        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0);
+        let at = |d: usize, facts: wo_show::deck::RecordFacts| {
+            let s = self.engine.deck(DeckId::new(d).unwrap()).read();
+            // `heard` is the source time heard at engine time `at`: carry it to the wall clock
+            let at_ms = now_ms - (self.engine.now() - s.at) * 1000.0;
+            Timeline { facts, playing: s.playing, heard_ms: s.heard * 1000.0, rate: s.rate, at_ms, moves: s.moves }
+        };
+        if let Some(d) = deck {
+            return Some(at(d, crate::show::facts_of(&self.slots[d].record, &self.slots[d].timing)));
+        }
+        if let Some(r) = &self.preview.room
+            && self.engine.deck(DeckId::new(crate::preview::PREVIEW).unwrap()).read().playing
+        {
+            // (no grid known for a preview: the desktop breathes without beats)
+            return Some(at(crate::preview::PREVIEW, crate::show::facts_of(r, &Default::default())));
+        }
         let record = &self.slots[self.master].record;
         if !record.playable() {
             return None;
         }
-        let d = self.engine.deck(DeckId::new(self.master).unwrap());
-        let s = d.read();
-        let now_ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0);
-        // `heard` is the source time heard at engine time `at`: carry it to the wall clock
-        let at_ms = now_ms - (self.engine.now() - s.at) * 1000.0;
-        Some(Timeline {
-            facts: crate::show::facts_of(record, &self.slots[self.master].timing),
-            playing: s.playing,
-            heard_ms: s.heard * 1000.0,
-            rate: s.rate,
-            at_ms,
-            moves: s.moves,
-        })
+        Some(at(self.master, crate::show::facts_of(record, &self.slots[self.master].timing)))
     }
 
     /// What the room hears (the master deck): its record, whether it plays, where, how long —

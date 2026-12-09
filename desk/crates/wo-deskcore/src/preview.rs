@@ -10,7 +10,7 @@ use crate::records::{Audio, Record};
 use crate::{Desk, RATE};
 
 /// Deck D: the spare the sounds also use (they keep to deck C while it plays here).
-const PREVIEW: usize = 3;
+pub(crate) const PREVIEW: usize = 3;
 
 #[derive(Default)]
 pub(crate) struct Preview {
@@ -18,6 +18,9 @@ pub(crate) struct Preview {
     pub(crate) on: Option<(i64, f64)>,
     /// The decoding (its source given back when done, kept while the deck plays it).
     loader: Option<thread::JoinHandle<wo_engine::Source>>,
+    /// The record previewed out loud (the room hears it: the decks are still), for the
+    /// desktop's timeline (Desk::timeline).
+    pub(crate) room: Option<Record>,
 }
 
 /// What a preview can be: in the headphones, out loud (the decks still), or not now.
@@ -89,6 +92,7 @@ impl Desk {
         }
         deck.seek(at.clamp(0.0, 0.98) * r.seconds as f64);
         deck.play(true);
+        self.preview.room = (way == PreviewWay::Room).then(|| r.clone());
         self.fx.d_lent = true;
         // decoded on a worker into the source as the deck plays it
         let old = self.preview.loader.take();
@@ -112,6 +116,7 @@ impl Desk {
         deck.play(false);
         deck.set_cue(0.0, 0.0);
         self.preview.on = None;
+        self.preview.room = None;
         // the old source let go of once its decoding is done (off this thread)
         if let Some(h) = self.preview.loader.take() {
             thread::spawn(move || drop(h.join()));

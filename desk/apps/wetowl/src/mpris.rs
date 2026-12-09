@@ -125,7 +125,7 @@ impl Root {
     }
     #[zbus(property)]
     fn desktop_entry(&self) -> String {
-        "io.wetowl.desk".into()
+        "io.wetowl.WetOwl".into()
     }
     #[zbus(property)]
     fn supported_uri_schemes(&self) -> Vec<String> {
@@ -165,6 +165,11 @@ impl DeskDoor {
         self.ctx.repaint();
     }
 
+    /// Which app holds the door: "wetowl" (this one; the egui Desk has no such method).
+    fn kind(&self) -> String {
+        "wetowl".into()
+    }
+
     /// The record the room hears and where (JSON of [wo_deskcore::Timeline], plus `"v": 1`);
     /// "" while nothing plays. The `Timeline` signal carries the same whenever it changes.
     fn timeline(&self) -> String {
@@ -201,7 +206,7 @@ const NAME: &str = "org.mpris.MediaPlayer2.wetowl";
 const DOOR: &str = "/io/wetowl/Desk";
 
 /// A Desk already runs: ask it to show `page` and come forward. True when one answered (this
-/// launch then quits). An older Desk without the door is only raised.
+/// launch then quits). The egui Desk (no Kind method) is left alone.
 pub fn hand_off(page: &str) -> bool {
     let Ok(conn) = zbus::blocking::Connection::session() else { return false };
     let Ok(bus) = zbus::blocking::fdo::DBusProxy::new(&conn) else { return false };
@@ -209,10 +214,11 @@ pub fn hand_off(page: &str) -> bool {
     if !bus.name_has_owner(name).unwrap_or(false) {
         return false;
     }
-    if conn.call_method(Some(NAME), DOOR, Some("io.wetowl.Desk"), "ShowPage", &(page,)).is_ok() {
-        return true;
+    // only to another WetOwl (this app), not to the egui Desk holding the same name
+    if conn.call_method(Some(NAME), DOOR, Some("io.wetowl.Desk"), "Kind", &()).is_err() {
+        return false;
     }
-    conn.call_method(Some(NAME), PATH, Some("org.mpris.MediaPlayer2"), "Raise", &()).is_ok()
+    conn.call_method(Some(NAME), DOOR, Some("io.wetowl.Desk"), "ShowPage", &(page,)).is_ok()
 }
 
 struct Player {
@@ -370,11 +376,16 @@ fn run(desk: Arc<Mutex<Desk>>, ctx: Wake) -> zbus::Result<()> {
     let now = Arc::new(Mutex::new(Now::default()));
     let timeline = Arc::new(Mutex::new(String::new()));
     let conn = zbus::blocking::connection::Builder::session()?
-        .name(NAME)?
         .serve_at(DOOR, DeskDoor { ctx: ctx.clone(), timeline: timeline.clone() })?
         .serve_at(PATH, Root { ctx: ctx.clone() })?
         .serve_at(PATH, Player { desk: desk.clone(), now: now.clone(), ctx })?
         .build()?;
+    // The name, when free. The egui Desk (still installed while this app grows) may hold
+    // it: then media keys go to that one, but the Timeline signal below still reaches
+    // Lumen's wallpaper (it listens by interface and path, from any sender).
+    if let Err(e) = conn.request_name(NAME) {
+        eprintln!("mpris: {NAME} not ours ({e}); the wallpaper's Timeline is still sent");
+    }
     let mut sent: Option<wo_deskcore::Timeline> = None;
     let mut sent_at = std::time::Instant::now();
     loop {
