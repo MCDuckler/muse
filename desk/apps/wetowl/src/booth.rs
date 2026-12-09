@@ -347,11 +347,13 @@ pub struct BoothState {
     loop_was: [(f64, f64); 2],
     /// The plan: the move drawn out, with a hand on it (P).
     pub plan_open: bool,
+    /// The side panels as they were before C folded them away.
+    pub folded: Option<(bool, bool)>,
 }
 
 impl Default for BoothState {
     fn default() -> Self {
-        BoothState { overview: [None, None], pad_mode: [PadMode::HotCue; 2], manual: [false; 2], zoom: 110.0, loop_was: [(0., 0.); 2], plan_open: false }
+        BoothState { overview: [None, None], pad_mode: [PadMode::HotCue; 2], manual: [false; 2], zoom: 110.0, loop_was: [(0., 0.); 2], plan_open: false, folded: None }
     }
 }
 
@@ -405,6 +407,106 @@ impl WetOwl {
         match a.0 {
             Pick::PadMode(d, m) => self.booth.pad_mode[d] = m,
             Pick::FxKind(u, k) => lock(&self.desk).set_fx_kind(u, k),
+        }
+        cx.notify();
+    }
+}
+
+/// A key in the booth (bound in main.rs), the v1 booth's map: 1 2 play, Q W sync, Z X start
+/// in step, F G kill the bass, A the Auto DJ, M mix now, S N not that, P the plan, ← → the
+/// crossfader (with shift: nudge the master), [ ] a 16-beat loop, H the show's hit, B its
+/// blackout, , . the scene before / after, J mosh, L hold, V freeze, C the side panels, E the
+/// effects, + − the zoom, ? the keys, Ctrl , the settings, Esc closes what is over the page.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wetowl, no_json)]
+pub struct BoothKey(pub &'static str);
+
+impl WetOwl {
+    pub fn on_booth_key(&mut self, a: &BoothKey, _: &mut Window, cx: &mut gpui::Context<Self>) {
+        use crate::overlays::Overlay;
+        use wo_deskcore::ShowHand;
+        match a.0 {
+            "ctrl-," => return self.toggle_overlay(Overlay::Settings, cx),
+            "?" | "shift-/" | "shift-?" => return self.toggle_overlay(Overlay::Keys, cx),
+            "escape" => {
+                self.overlay = None;
+                return cx.notify();
+            }
+            _ => {}
+        }
+        if self.page != crate::Page::Booth || self.overlay.is_some() {
+            return;
+        }
+        let mut d = lock(&self.desk);
+        match a.0 {
+            "1" => d.toggle_play(0),
+            "2" => d.toggle_play(1),
+            "q" => d.toggle_sync(0),
+            "w" => d.toggle_sync(1),
+            "z" => d.start_in_step(0),
+            "x" => d.start_in_step(1),
+            "f" => d.kill(0, 0),
+            "g" => d.kill(1, 0),
+            "a" => {
+                let on = d.snapshot().auto;
+                d.set_auto(!on);
+            }
+            "m" => d.mix_now(),
+            "s" | "n" => d.not_that(),
+            "[" => d.loop_beats(0, 16.0),
+            "]" => d.loop_beats(1, 16.0),
+            "left" | "right" => {
+                let dir = if a.0 == "left" { -1.0 } else { 1.0 };
+                let x = d.crossfader() + dir * 0.05;
+                d.hand_crossfader(x);
+            }
+            "shift-left" | "shift-right" => {
+                let m = d.master();
+                d.nudge_by(m, if a.0 == "shift-left" { -0.01 } else { 0.01 });
+            }
+            "h" => d.show(ShowHand::Hit),
+            "b" => {
+                let on = !d.stage().blackout;
+                d.show(ShowHand::Blackout(on));
+            }
+            "," => d.show(ShowHand::Previous),
+            "." => d.show(ShowHand::Next),
+            "j" => d.show(ShowHand::Mosh),
+            "l" => {
+                let held = d.stage().held;
+                d.show(ShowHand::Hold(!held));
+            }
+            "v" => {
+                let on = !d.stage().freeze;
+                d.show(ShowHand::Freeze(on));
+            }
+            _ => {
+                drop(d);
+                match a.0 {
+                    "p" => self.booth.plan_open = !self.booth.plan_open,
+                    "e" => {
+                        self.prefs.club_fx = !self.prefs.club_fx;
+                        self.prefs.save();
+                    }
+                    // C: every side panel folded away, and back as they were
+                    "c" => {
+                        let (st, au) = (self.prefs.stage_panel, self.prefs.club_auto_dj);
+                        if st || au {
+                            self.booth.folded = Some((st, au));
+                            self.prefs.stage_panel = false;
+                            self.prefs.club_auto_dj = false;
+                        } else {
+                            let (st, au) = self.booth.folded.take().unwrap_or((true, false));
+                            self.prefs.stage_panel = st;
+                            self.prefs.club_auto_dj = au;
+                        }
+                        self.prefs.save();
+                    }
+                    "+" | "=" => self.booth.zoom = (self.booth.zoom * 1.25).clamp(40.0, 320.0),
+                    "-" => self.booth.zoom = (self.booth.zoom * 0.8).clamp(40.0, 320.0),
+                    _ => {}
+                }
+            }
         }
         cx.notify();
     }
@@ -515,7 +617,13 @@ fn top_bar(this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetO
                 .child(div().w(px(40.)).h(px(6.)).rounded(px(1.)).bg(c(l.well)).child(div().h_full().w(px(40. * cpu / 100.)).rounded(px(1.)).bg(c(lc)))),
         )
         .children(clock.map(|t| words(t, 13., l.text).font_family(mono()).font_weight(FontWeight::SEMIBOLD).ml(px(8.))))
-        .child(status_icons(this, l))
+        .child(status_icons(this, l, cx))
+        .child(
+            div().id("keys").size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().hover(|s| s.bg(c(mix(l.raised, l.text, 0.06)))).tooltip(tip("The keys  (?)")).child(symbol("input-keyboard", 14., l.muted)).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Keys, cx))),
+        )
+        .child(
+            div().id("settings").size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().hover(|s| s.bg(c(mix(l.raised, l.text, 0.06)))).tooltip(tip("Settings  (Ctrl ,)")).child(symbol("emblem-system", 14., l.muted)).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Settings, cx))),
+        )
         .child(button("auto-dj", "AUTO DJ", s.auto, 0x1E8F55, l).w(px(84.)).h(px(22.)).tooltip(tip("The Auto DJ mixes the next record in  (A)")).on_click(cx.listener(|this, _, _, cx| {
             let mut d = lock(&this.desk);
             let on = d.snapshot().auto;
@@ -544,7 +652,7 @@ fn clock() -> Option<String> {
 
 /// What is connected: the stage, the controllers, the house, rekordbox; each lit, busy or in
 /// trouble, its tip says how.
-fn status_icons(this: &mut WetOwl, l: Look) -> Div {
+fn status_icons(this: &mut WetOwl, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
     let d = lock(&this.desk);
     let stage = d.stage();
     let controllers = d.controllers();
@@ -578,7 +686,7 @@ fn status_icons(this: &mut WetOwl, l: Look) -> Div {
         let lines: Vec<String> = controllers.iter().map(|c| match &c.trouble { None => format!("{} · {}", c.name, c.layout), Some(why) => format!("{}: {why}", c.name) }).collect();
         (if controllers.iter().all(|c| c.trouble.is_none()) { 1 } else { 3 }, lines.join("\n"))
     };
-    let ctl_i = icon("st-ctl", "input-gaming", st, t);
+    let ctl_i = icon("st-ctl", "input-gaming", st, t).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Controllers, cx)));
     let (st, t) = match &house {
         _ if signing => (2, "Signing in…".to_owned()),
         Some((sv, Some(u))) => (1, format!("Signed in to the house: {u} at {sv}")),
@@ -586,7 +694,11 @@ fn status_icons(this: &mut WetOwl, l: Look) -> Div {
         None => (0, "Not signed in to the house".to_owned()),
     };
     let house_i = icon("st-house", "user-home", st, t);
-    let rb = following.then(|| icon("st-rb", "media-playlist-repeat", 1, "Following rekordbox".to_owned()));
+    let rb_words = lock(&this.desk).following().map(|v| crate::overlays::summary(&v));
+    let rb = following.then(|| {
+        let (st, t) = rb_words.unwrap_or((1, "Following rekordbox".to_owned()));
+        icon("st-rb", "media-playlist-repeat", st, t).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Rekordbox, cx)))
+    });
     div().flex().items_center().gap(px(2.)).ml(px(8.)).child(stage_i).child(ctl_i).child(house_i).children(rb)
 }
 

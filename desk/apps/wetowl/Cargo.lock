@@ -6242,6 +6242,7 @@ dependencies = [
  "wo-control",
  "wo-deskcore",
  "wo-house",
+ "wo-update",
  "zbus 5.19.0",
 ]
 
@@ -7093,6 +7094,16 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "wo-update"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
 ]
 
 [[package]]

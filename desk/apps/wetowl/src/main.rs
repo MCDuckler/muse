@@ -106,6 +106,7 @@ pub struct WetOwl {
     pub side: side::SideState,
     /// The page over the booth, if any.
     pub overlay: Option<overlays::Overlay>,
+    pub overlays: overlays::OverlayState,
     /// The Desk's settings (desk.json, the egui Desk's too).
     pub prefs: wo_deskcore::Prefs,
     /// What was said lately, each until its time is up.
@@ -145,6 +146,7 @@ impl WetOwl {
             crate_: browser::Crate::new(window, cx),
             side: side::SideState::default(),
             overlay: None,
+            overlays: overlays::OverlayState::default(),
             prefs: wo_deskcore::Prefs::read(),
             toasts: Vec::new(),
         };
@@ -258,7 +260,14 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_set_fade))
             .on_action(cx.listener(Self::on_booth_pick))
             .on_action(cx.listener(Self::on_crate_do))
+            .on_action(cx.listener(Self::on_overlay_pick))
+            .on_action(cx.listener(Self::on_booth_key))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
+                if this.page == Page::Booth {
+                    // the booth's Space: mix now (the v1 booth's map)
+                    lock(&this.desk).mix_now();
+                    return cx.notify();
+                }
                 lock(&this.desk).list_toggle_play();
                 cx.notify();
             }))
@@ -329,6 +338,7 @@ impl Render for WetOwl {
                         )
                     }),
             )
+            .children(overlays::view(self, window, cx))
             .child(toasts(&mut self.toasts))
             .child(lumen_ui::glass::layer())
     }
@@ -481,6 +491,16 @@ fn main() {
         let typing_not = Some("WetOwl && !TextInput");
         cx.bind_keys([
             gpui::KeyBinding::new("space", TogglePlay, typing_not),
+        ]);
+        // the booth's keys (booth::BoothKey says what each does)
+        cx.bind_keys(
+            [
+                "1", "2", "q", "w", "z", "x", "f", "g", "a", "m", "s", "n", "p", "c", "e", "j", "l", "v", "h", "b", ",", ".", "[", "]", "+", "=", "-", "left", "right", "shift-left", "shift-right", "?", "shift-/", "shift-?", "escape",
+            ]
+            .map(|k| gpui::KeyBinding::new(k, booth::BoothKey(k), typing_not)),
+        );
+        cx.bind_keys([
+            gpui::KeyBinding::new("ctrl-,", booth::BoothKey("ctrl-,"), Some("WetOwl")),
             gpui::KeyBinding::new("up", SelectUp, typing_not),
             gpui::KeyBinding::new("down", SelectDown, typing_not),
             gpui::KeyBinding::new("enter", PlaySelected, typing_not),
