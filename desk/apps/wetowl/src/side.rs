@@ -31,6 +31,13 @@ pub struct SideState {
     tab: usize,
 }
 
+impl SideState {
+    /// The stage's picture last put on the GPU.
+    pub fn current(&self) -> Option<Arc<RenderImage>> {
+        self.pic.as_ref().map(|p| p.1.clone())
+    }
+}
+
 /// The side panels the settings ask for (STAGE, AUTO in the bar), or none.
 pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> Option<AnyElement> {
     let (stage_on, auto_on) = (this.prefs.stage_panel, this.prefs.club_auto_dj);
@@ -62,7 +69,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
 }
 
 /// The stage's newest picture onto the GPU, when there is a new one (the old one let go).
-fn picture(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> Option<Arc<RenderImage>> {
+pub fn picture(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> Option<Arc<RenderImage>> {
     let thumb = lock(&this.desk).stage_thumb();
     let Some((n, pic)) = thumb else {
         if let Some((_, old)) = this.side.pic.take() {
@@ -190,7 +197,7 @@ fn chip(d: usize) -> Div {
     div().w(px(20.)).h(px(16.)).rounded(px(3.)).bg(c_a(DECK[d], 0.2)).border_1().border_color(c_a(DECK[d], 0.7)).flex().items_center().justify_center().child(words((d + 1).to_string(), 10., DECK[d]).font_weight(FontWeight::SEMIBOLD))
 }
 
-fn auto_dj(this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut Context<WetOwl>) -> gpui::Stateful<Div> {
+pub fn auto_dj(this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut Context<WetOwl>) -> gpui::Stateful<Div> {
     let d = lock(&this.desk);
     let in_order = d.in_order();
     let style = d.style;

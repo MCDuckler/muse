@@ -13,6 +13,11 @@ mod booth;
 mod browser;
 mod overlays;
 mod plan;
+mod board;
+mod show;
+mod rotation;
+mod faves;
+mod scene;
 mod side;
 mod covers;
 mod frames;
@@ -104,6 +109,10 @@ pub struct WetOwl {
     pub booth: booth::BoothState,
     /// The booth's browser.
     pub crate_: browser::Crate,
+    pub board: board::BoardState,
+    pub show: show::ShowState,
+    pub faves: faves::FavesState,
+    pub show_scene: Option<String>,
     pub side: side::SideState,
     /// The page over the booth, if any.
     pub overlay: Option<overlays::Overlay>,
@@ -145,6 +154,10 @@ impl WetOwl {
             menu_target: None,
             booth: booth::BoothState::default(),
             crate_: browser::Crate::new(window, cx),
+            board: board::BoardState::new(window, cx),
+            show: show::ShowState::new(window, cx),
+            faves: faves::FavesState::new(window, cx),
+            show_scene: None,
             side: side::SideState::default(),
             overlay: None,
             overlays: overlays::OverlayState::default(),
@@ -209,7 +222,10 @@ impl Render for WetOwl {
             let mut d = lock(&self.desk);
             // the stage's picture as smooth as the show while the booth shows it; else a few
             // a second (for the wallpaper's glass)
-            if std::mem::take(&mut self.side.seen) {
+            let big = self.page == Page::Booth && self.booth.room == booth::Room::Show;
+            if std::mem::take(&mut self.side.seen) && big {
+                d.want_stage_pictures(30, 1280);
+            } else if big || std::mem::take(&mut self.side.seen) {
                 d.want_stage_pictures(60, 480);
             } else {
                 d.want_stage_pictures(10, 640);
@@ -231,7 +247,7 @@ impl Render for WetOwl {
                 }
                 let browser = browser::view(self, &snap, cx);
                 let side = side::view(self, &snap, window, cx);
-                booth::page(self, &snap, browser, side, cx)
+                booth::page(self, &snap, browser, side, window, cx)
             }
         };
         let item = |id: SharedString, sym: &str, label: SharedString, page: Page, current: &Page| {
@@ -263,6 +279,9 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_crate_do))
             .on_action(cx.listener(Self::on_overlay_pick))
             .on_action(cx.listener(Self::on_booth_key))
+            .on_action(cx.listener(Self::on_fave_do))
+            .on_key_down(cx.listener(Self::board_key_down))
+            .on_key_up(cx.listener(Self::board_key_up))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
                 if this.page == Page::Booth {
                     // the booth's Space: mix now (the v1 booth's map)
@@ -496,7 +515,7 @@ fn main() {
         // the booth's keys (booth::BoothKey says what each does)
         cx.bind_keys(
             [
-                "1", "2", "q", "w", "z", "x", "f", "g", "a", "m", "s", "n", "p", "c", "e", "j", "l", "v", "h", "b", ",", ".", "[", "]", "+", "=", "-", "left", "right", "shift-left", "shift-right", "?", "shift-/", "shift-?", "escape",
+                "1", "2", "k", "q", "w", "z", "x", "f", "g", "a", "m", "s", "n", "p", "c", "e", "j", "l", "v", "h", "b", ",", ".", "[", "]", "+", "=", "-", "left", "right", "shift-left", "shift-right", "?", "shift-/", "shift-?", "escape",
             ]
             .map(|k| gpui::KeyBinding::new(k, booth::BoothKey(k), typing_not)),
         );

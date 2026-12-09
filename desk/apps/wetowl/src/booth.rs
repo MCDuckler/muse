@@ -186,7 +186,7 @@ fn arc(window: &mut Window, ctr: Point<Pixels>, r: f32, a0: f32, a1: f32, width:
 }
 
 /// A small knob: an arc, a pointer; dragged up and down, a double-click back to its rest.
-fn knob(key: u32, v: f32, bipolar: bool, rest: f32, l: Look, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
+pub fn knob(key: u32, v: f32, bipolar: bool, rest: f32, l: Look, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b: Bounds<Pixels>, _, window: &mut Window, _| {
@@ -233,7 +233,7 @@ fn knob(key: u32, v: f32, bipolar: bool, rest: f32, l: Look, set: impl Fn(f32) +
 
 /// A slide, up/down (`vertical`) or across: a press or a drag sets it (0..1, up = 1); a
 /// double-click to `rest` when there is one.
-fn slide(key: u32, v: f32, vertical: bool, rest: Option<f32>, l: Look, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
+pub fn slide(key: u32, v: f32, vertical: bool, rest: Option<f32>, l: Look, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b: Bounds<Pixels>, _, window: &mut Window, _| {
@@ -349,11 +349,20 @@ pub struct BoothState {
     pub plan_open: bool,
     /// The side panels as they were before C folded them away.
     pub folded: Option<(bool, bool)>,
+    pub room: Room,
+}
+
+/// The booth's rooms: the decks, the soundboard, the show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Room {
+    Performance,
+    Board,
+    Show,
 }
 
 impl Default for BoothState {
     fn default() -> Self {
-        BoothState { overview: [None, None], pad_mode: [PadMode::HotCue; 2], manual: [false; 2], zoom: 110.0, loop_was: [(0., 0.); 2], plan_open: false, folded: None }
+        BoothState { overview: [None, None], pad_mode: [PadMode::HotCue; 2], manual: [false; 2], zoom: 110.0, loop_was: [(0., 0.); 2], plan_open: false, folded: None, room: Room::Performance }
     }
 }
 
@@ -437,6 +446,10 @@ impl WetOwl {
         if self.page != crate::Page::Booth || self.overlay.is_some() {
             return;
         }
+        if a.0 == "k" {
+            self.booth.room = if self.booth.room == Room::Show { Room::Performance } else { Room::Show };
+            return cx.notify();
+        }
         let mut d = lock(&self.desk);
         match a.0 {
             "1" => d.toggle_play(0),
@@ -514,7 +527,7 @@ impl WetOwl {
 
 // ---- the page ----
 
-pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Option<AnyElement>, cx: &mut gpui::Context<WetOwl>) -> AnyElement {
+pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Option<AnyElement>, window: &mut Window, cx: &mut gpui::Context<WetOwl>) -> AnyElement {
     let l = look();
     let desk = this.desk.clone();
     {
@@ -533,6 +546,14 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Optio
         if let Some(lp) = snap.decks[k].looped {
             this.booth.loop_was[k] = lp;
         }
+    }
+    if this.booth.room != Room::Performance {
+        let room = match this.booth.room {
+            Room::Board => crate::board::view(this, l, cx).into_any_element(),
+            _ => crate::show::view(this, snap, l, window, cx).into_any_element(),
+        };
+        let prompt = crate::faves::prompt(this, l, cx);
+        return div().size_full().relative().flex().flex_col().gap(px(G)).p(px(4.)).bg(c(l.ground)).child(top_bar(this, snap, l, cx)).child(room).children(prompt).into_any_element();
     }
     let fx_on = this.prefs.club_fx;
     let rest = div().flex_1().min_h_0().flex().gap(px(G)).child(panel(l).flex_1().min_w_0().overflow_hidden().child(browser)).children(side.map(|s| div().w(px(380.)).flex_none().child(s)));
@@ -585,6 +606,13 @@ fn top_bar(this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetO
                 cx.notify();
             })),
         )
+        .child(div().w(px(8.)))
+        .children([("PERFORMANCE", Room::Performance, 92.), ("BOARD", Room::Board, 64.), ("SHOW", Room::Show, 60.)].map(|(w, room, bw)| {
+            button(SharedString::from(format!("room-{w}")), w, this.booth.room == room, 0x3A3A40, l).w(px(bw)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                this.booth.room = room;
+                cx.notify();
+            }))
+        }))
         .child(div().w(px(8.)))
         .child(button("side-stage", "STAGE", stage_on, 0x3A3A40, l).w(px(56.)).h(px(22.)).tooltip(tip("The show's picture beside the browser  (C: every side panel)")).on_click(cx.listener(|this, _, _, cx| {
             this.prefs.stage_panel = !this.prefs.stage_panel;
