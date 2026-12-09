@@ -17,6 +17,26 @@ use wo_deskcore::{Record, Repeat, Snapshot};
 
 use crate::{SharedDesk, WetOwl, lock};
 
+/// A record dragged from a song list (onto a deck, a playlist).
+#[derive(Clone)]
+pub struct Dragged(pub Record);
+
+impl gpui::Render for Dragged {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(8.))
+            .bg(gpui::rgba(pal().menu_solid))
+            .border_1()
+            .border_color(gpui::rgba(pal().separator))
+            .shadow_md()
+            .text_size(px(12.))
+            .text_color(rgb(pal().text))
+            .child(format!("{} — {}", self.0.title, self.0.artist))
+    }
+}
+
 /// What the track menu does with the record it was opened on (WetOwl::menu_target).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Do {
@@ -174,6 +194,10 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
                         .child(list::cell(COL_BPM, sel).flex().justify_end().child(if r.bpm > 0.0 { format!("{:.0}", r.bpm) } else { String::new() }))
                         .child(list::cell(COL_KEY, sel).child(r.key.clone()))
                         .child(list::cell(COL_TIME, sel).flex().justify_end().child(if r.seconds > 0 { mmss(r.seconds as f64) } else { String::new() }))
+                        .when(r.playable(), |row| {
+                            let rec = r.clone();
+                            row.on_drag(Dragged(rec), |d: &Dragged, _, _, cx| cx.new(|_| d.clone()))
+                        })
                         .on_mouse_down(MouseButton::Right, {
                             let r = r.clone();
                             cx.listener(move |this, e: &MouseDownEvent, window, cx| this.track_menu(i, r.clone(), e.position, window, cx))

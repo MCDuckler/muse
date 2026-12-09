@@ -1,87 +1,66 @@
 //! The booth, laid out as rekordbox lays out its PERFORMANCE mode (2 Deck Horizontal): a bar
-//! on top, the two enlarged waveforms across the whole width, the two decks under them with
-//! a narrow mixer between, the crossfader and the master in a strip, the browser filling the
-//! rest. The egui Desk's Club layout (apps/wetowl-desk/src/club.rs), ported.
+//! on top, rekordbox's effects (FX), the two enlarged waveforms across the whole width, the
+//! two decks under them with a narrow mixer between, the crossfader and the master in a
+//! strip, the browser filling the rest (the stage and the Auto DJ beside it). The egui
+//! Desk's Club layout (apps/wetowl-desk/src/club.rs, fx_panel.rs, tracks.rs), ported.
 //!
 //! Two looks, one layout: rekordbox's own greys, or Lumen's palette (light or dark). The
 //! decks' lights (PLAY green, CUE orange, MASTER, the hot cues' colours) are the same in both.
 use std::cell::Cell;
 
 use gpui::{
-    AnyElement, Bounds, BorderStyle, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, SharedString, Stateful, Window, canvas, div,
-    fill, point, prelude::*, px, quad, rgb, size,
+    AnyElement, BorderStyle, Bounds, ContentMask, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
+    ScrollEvent, SharedString, Stateful, Window, canvas, div, fill, point, prelude::*, px, quad, size,
 };
+use lumen_ui::controls::{symbol, tip};
 use lumen_ui::theme::{self, Mode, pal};
-use wo_deskcore::{LaneWave, RbBin, Snapshot, XfSide};
+use wo_deskcore::autogain::{AutoGain, Source};
+use wo_deskcore::beat_fx::{BeatFxKind, ColorFxKind, ReleaseFxKind, Target};
+use wo_deskcore::{DeckView, LaneWave, RbBin, Snapshot, WaveStyle, XfSide};
 
+use crate::paint::{self, MONO, c, c_a, fx, mix, mmss, poly, rect, text, vline};
+use crate::wave::{self, Anchor, Columns, R};
 use crate::{SharedDesk, WetOwl, lock};
 
-// the waveform's 3 bands, as rekordbox's
-const LOW: u32 = 0x1F5BE0;
-const MID: u32 = 0xD0912F;
-const HIGH: u32 = 0xF0E6D2;
-const BAR_ONE: u32 = 0xE5202A;
-
 // the decks' lights, in both looks
-const LIT: u32 = 0x1C70DE;
-const PLAY: u32 = 0x2EC16B;
-const CUE: u32 = 0xE59A3E;
-const MASTER: u32 = 0xE8822A;
+pub const LIT: u32 = 0x1C70DE;
+pub const PLAY: u32 = 0x2EC16B;
+pub const CUE: u32 = 0xE59A3E;
+pub const MASTER: u32 = 0xE8822A;
 const HOT: u32 = 0xE5202A;
-const HOT_CUES: [u32; 8] = [0xD83C6E, 0x3C8CD2, 0x78B450, 0x8C5CD2, 0x28A064, 0xD2643C, 0xD2B43C, 0x3CB4C8];
+const HAND: u32 = 0xE8B04A;
 
 /// The gap between rekordbox's panels: a hairline.
 const G: f32 = 3.0;
 
 /// The booth's greys: rekordbox's own, or Lumen's palette.
 #[derive(Clone, Copy)]
-struct Look {
-    ground: u32,
-    panel: u32,
-    raised: u32,
-    line: u32,
-    text: u32,
-    muted: u32,
-    lane: u32,
-    dark: bool,
+pub struct Look {
+    pub ground: u32,
+    pub panel: u32,
+    pub raised: u32,
+    pub line: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub lane: u32,
+    pub well: u32,
+    pub dark: bool,
 }
 
-fn look() -> Look {
+pub fn look() -> Look {
     if theme::mode() == Mode::Rekordbox {
-        return Look { ground: 0x0E0E0F, panel: 0x1B1B1D, raised: 0x262628, line: 0x323234, text: 0xE8E8EA, muted: 0xA0A0A6, lane: 0x050506, dark: true };
+        return Look { ground: 0x0E0E0F, panel: 0x1B1B1D, raised: 0x262628, line: 0x323234, text: 0xE8E8EA, muted: 0xA0A0A6, lane: 0x050506, well: 0x0A0A0B, dark: true };
     }
     let p = pal();
     if p.dark {
-        Look { ground: p.window_bg, panel: p.sidebar_bg, raised: 0x3a3a3e, line: 0x48484c, text: p.text, muted: p.text_dim, lane: 0x101012, dark: true }
+        Look { ground: p.window_bg, panel: p.sidebar_bg, raised: 0x3a3a3e, line: 0x48484c, text: p.text, muted: p.text_dim, lane: 0x101012, well: 0x141416, dark: true }
     } else {
-        Look { ground: p.window_bg, panel: p.sidebar_bg, raised: 0xe4e4e8, line: 0xcfcfd4, text: p.text, muted: p.text_dim, lane: 0x18181b, dark: false }
+        Look { ground: p.window_bg, panel: p.sidebar_bg, raised: 0xe4e4e8, line: 0xcfcfd4, text: p.text, muted: p.text_dim, lane: 0x18181b, well: 0xdcdce2, dark: false }
     }
 }
 
-fn c(v: u32) -> Hsla {
-    rgb(v).into()
-}
-
-fn c_a(v: u32, a: f32) -> Hsla {
-    let mut h: Hsla = rgb(v).into();
-    h.a = a;
-    h
-}
-
-/// `a` towards `b` by `k`.
-fn mix(a: u32, b: u32, k: f32) -> u32 {
-    let ch = |v: u32, s: u32| ((v >> s) & 0xff) as f32;
-    let m = |s: u32| ((ch(a, s) + (ch(b, s) - ch(a, s)) * k).round().clamp(0., 255.) as u32) << s;
-    m(16) | m(8) | m(0)
-}
-
-fn mmss(s: f64) -> String {
-    let s = s.max(0.0) as u64;
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
 fn mono() -> SharedString {
-    "monospace".into()
+    MONO.into()
 }
 
 // ---- what a press holds across frames ----
@@ -90,17 +69,39 @@ fn mono() -> SharedString {
 enum Held {
     /// A knob: its key, where the pointer went down, the value then.
     Knob(u32, f32, f32),
-    /// A fader or the crossfader, by key.
+    /// A fader, slider or the crossfader, by key.
     Slide(u32),
     /// The jog ring of a deck, the pointer's angle last.
     Jog(usize, f32),
+    /// A hand on a lane: the deck, the pointer's x last.
+    Lane(usize, f32),
     /// CUE held on a deck.
     Cue(usize),
+    /// A PAD FX held: deck, pad.
+    PadFx(usize, usize),
+    /// FX1's RELEASE held.
+    Release,
+    /// The tempo's − or + held on a deck (+1 / -1), since when.
+    Tempo(usize, i8),
+    /// The Auto Gain dragged: deck, the pointer's y then, the dB then.
+    Gain(usize, f32, f32),
 }
 
 thread_local! {
     static HELD: Cell<Option<Held>> = const { Cell::new(None) };
 }
+
+/// PAD FX's eight (rekordbox's first bank, near enough): held, on the deck.
+const PAD_FX: [(BeatFxKind, f64, &str); 8] = [
+    (BeatFxKind::Echo, 0.5, "ECHO 1/2"),
+    (BeatFxKind::Echo, 0.75, "ECHO 3/4"),
+    (BeatFxKind::Reverb, 60.0, "REVERB"),
+    (BeatFxKind::Trans, 0.25, "TRANS 1/4"),
+    (BeatFxKind::Roll, 0.25, "ROLL 1/4"),
+    (BeatFxKind::Roll, 0.125, "ROLL 1/8"),
+    (BeatFxKind::Filter, 4.0, "FILTER"),
+    (BeatFxKind::VinylBrake, 1.0, "V.BRAKE"),
+];
 
 /// Lets go whatever the left button held, wherever it comes up (one handler for the booth).
 fn release_all(desk: SharedDesk, window: &mut Window) {
@@ -108,12 +109,19 @@ fn release_all(desk: SharedDesk, window: &mut Window) {
         if !phase.bubble() || e.button != MouseButton::Left {
             return;
         }
-        match HELD.take() {
-            Some(Held::Jog(d, _)) => lock(&desk).scratch(d, false),
-            Some(Held::Cue(d)) => lock(&desk).cue_up(d),
-            Some(_) => {}
-            None => return,
+        let Some(h) = HELD.take() else { return };
+        let mut d = lock(&desk);
+        match h {
+            Held::Jog(k, _) | Held::Lane(k, _) => d.scratch(k, false),
+            Held::Cue(k) => d.cue_up(k),
+            Held::PadFx(k, i) => {
+                let (kind, beats, _) = PAD_FX[i];
+                d.pad_fx(k, kind, beats, false);
+            }
+            Held::Release => d.release_fx(0, false),
+            _ => {}
         }
+        drop(d);
         window.refresh();
     });
 }
@@ -121,7 +129,7 @@ fn release_all(desk: SharedDesk, window: &mut Window) {
 // ---- the parts ----
 
 /// A small flat button the rekordbox way: dark, its word light; lit, filled in `lit`.
-fn button(id: impl Into<gpui::ElementId>, word: impl Into<SharedString>, on: bool, lit: u32, l: Look) -> Stateful<Div> {
+pub fn button(id: impl Into<gpui::ElementId>, word: impl Into<SharedString>, on: bool, lit: u32, l: Look) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
@@ -134,22 +142,26 @@ fn button(id: impl Into<gpui::ElementId>, word: impl Into<SharedString>, on: boo
         .border_color(c(if on { lit } else { l.line }))
         .bg(c(if on { lit } else { l.raised }))
         .text_size(px(9.5))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(c(if on { 0xffffff } else { l.text }))
         .when(!on, |d| d.hover(|s| s.bg(c(mix(l.raised, l.text, 0.08)))))
         .whitespace_nowrap()
+        .overflow_hidden()
         .child(word.into())
 }
 
-fn panel(l: Look) -> Div {
+pub fn panel(l: Look) -> Div {
     div().bg(c(l.panel)).border_1().border_color(c(l.line)).rounded(px(2.))
 }
 
-fn words(s: impl Into<SharedString>, size: f32, color: u32) -> Div {
+pub fn words(s: impl Into<SharedString>, size: f32, color: u32) -> Div {
     div().text_size(px(size)).text_color(c(color)).whitespace_nowrap().child(s.into())
 }
 
-/// A ring of `r` about `ctr`.
+fn well(l: Look) -> Div {
+    div().rounded(px(2.)).bg(c(l.well)).flex().items_center().justify_center()
+}
+
 fn ring(window: &mut Window, ctr: Point<Pixels>, r: f32, width: f32, color: Hsla) {
     let b = Bounds::new(point(ctr.x - px(r), ctr.y - px(r)), size(px(2. * r), px(2. * r)));
     window.paint_quad(quad(b, px(r), gpui::transparent_black(), px(width), color, BorderStyle::Solid));
@@ -160,7 +172,6 @@ fn disc(window: &mut Window, ctr: Point<Pixels>, r: f32, color: Hsla) {
     window.paint_quad(fill(b, color).corner_radii(px(r)));
 }
 
-/// An arc about `ctr` from `a0` to `a1` degrees (0 = right, clockwise).
 fn arc(window: &mut Window, ctr: Point<Pixels>, r: f32, a0: f32, a1: f32, width: f32, color: Hsla) {
     let n = (((a1 - a0).abs() / 270.0) * 24.0).ceil().max(2.0) as usize;
     let mut pb = PathBuilder::stroke(px(width));
@@ -175,7 +186,7 @@ fn arc(window: &mut Window, ctr: Point<Pixels>, r: f32, a0: f32, a1: f32, width:
 }
 
 /// A small knob: an arc, a pointer; dragged up and down, a double-click back to its rest.
-fn knob(key: u32, v: f32, bipolar: bool, rest: f32, l: Look, set: impl Fn(f32) + Clone + 'static) -> impl IntoElement {
+fn knob(key: u32, v: f32, bipolar: bool, rest: f32, l: Look, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b: Bounds<Pixels>, _, window: &mut Window, _| {
@@ -193,12 +204,7 @@ fn knob(key: u32, v: f32, bipolar: bool, rest: f32, l: Look, set: impl Fn(f32) +
             disc(window, ctr, rr, c(if l.dark { 0x2C2C30 } else { 0xf4f4f6 }));
             ring(window, ctr, rr, 1.0, c(if l.dark { 0x46464C } else { 0xb8b8bf }));
             let a = at.to_radians();
-            let mut pb = PathBuilder::stroke(px(1.8));
-            pb.move_to(point(ctr.x + px(2.5 * a.cos()), ctr.y + px(2.5 * a.sin())));
-            pb.line_to(point(ctr.x + px((rr - 1.0) * a.cos()), ctr.y + px((rr - 1.0) * a.sin())));
-            if let Ok(path) = pb.build() {
-                window.paint_path(path, c(l.text));
-            }
+            paint::line(window, &[(f32::from(ctr.x) + 2.5 * a.cos(), f32::from(ctr.y) + 2.5 * a.sin()), (f32::from(ctr.x) + (rr - 1.0) * a.cos(), f32::from(ctr.y) + (rr - 1.0) * a.sin())], 1.8, c(l.text));
             let down = set.clone();
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
                 if phase.bubble() && e.button == MouseButton::Left && b.contains(&e.position) {
@@ -225,39 +231,40 @@ fn knob(key: u32, v: f32, bipolar: bool, rest: f32, l: Look, set: impl Fn(f32) +
     .size(px(26.))
 }
 
-/// A slide, up/down (`vertical`) or across: a press or a drag sets it (0..1, up = 1).
-fn slide(key: u32, v: f32, vertical: bool, l: Look, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
+/// A slide, up/down (`vertical`) or across: a press or a drag sets it (0..1, up = 1); a
+/// double-click to `rest` when there is one.
+fn slide(key: u32, v: f32, vertical: bool, rest: Option<f32>, l: Look, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b: Bounds<Pixels>, _, window: &mut Window, _| {
-            let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            let (ox, oy) = (f32::from(b.origin.x), f32::from(b.origin.y));
+            let (ox, oy, w, h) = fx(b);
             let v = v.clamp(0.0, 1.0);
+            let track = c(if l.dark { 0x0A0A0B } else { 0xc8c8ce });
+            let capc = c(if l.dark { 0x3A3A40 } else { 0xfafafa });
             if vertical {
-                window.paint_quad(fill(Bounds::new(point(px(ox + w / 2. - 2.), px(oy + 6.)), size(px(4.), px(h - 12.))), c(if l.dark { 0x0A0A0B } else { 0xc8c8ce })).corner_radii(px(2.)));
+                paint::rect_r(window, ox + w / 2. - 2., oy + 6., 4., h - 12., 2., track);
                 let y = oy + 6. + (h - 12.) * (1. - v);
-                let cap = Bounds::new(point(px(ox + 1.), px(y - 6.)), size(px(w - 2.), px(12.)));
-                window.paint_quad(quad(cap, px(2.), c(if l.dark { 0x3A3A40 } else { 0xfafafa }), px(1.), c(l.line), BorderStyle::Solid));
-                window.paint_quad(fill(Bounds::new(point(px(ox + 3.), px(y - 0.5)), size(px(w - 6.), px(1.))), c(l.text)));
+                window.paint_quad(quad(Bounds::new(point(px(ox + 1.), px(y - 6.)), size(px(w - 2.), px(12.))), px(2.), capc, px(1.), c(l.line), BorderStyle::Solid));
+                rect(window, ox + 3., y - 0.5, w - 6., 1., c(l.text));
             } else {
-                window.paint_quad(fill(Bounds::new(point(px(ox + 6.), px(oy + h / 2. - 2.)), size(px(w - 12.), px(4.))), c(if l.dark { 0x0A0A0B } else { 0xc8c8ce })).corner_radii(px(2.)));
+                paint::rect_r(window, ox + 6., oy + h / 2. - 2., w - 12., 4., 2., track);
                 let x = ox + 6. + (w - 12.) * v;
-                let cap = Bounds::new(point(px(x - 7.), px(oy + 2.)), size(px(14.), px(h - 4.)));
-                window.paint_quad(quad(cap, px(2.), c(if l.dark { 0x3A3A40 } else { 0xfafafa }), px(1.), c(l.line), BorderStyle::Solid));
-                window.paint_quad(fill(Bounds::new(point(px(x - 0.5), px(oy + 4.)), size(px(1.), px(h - 8.))), c(l.text)));
+                window.paint_quad(quad(Bounds::new(point(px(x - 7.), px(oy + 2.)), size(px(14.), px(h - 4.))), px(2.), capc, px(1.), c(l.line), BorderStyle::Solid));
+                rect(window, x - 0.5, oy + 4., 1., h - 8., c(l.text));
             }
             let at = move |p: Point<Pixels>| {
-                if vertical {
-                    (1. - (f32::from(p.y) - oy - 6.) / (h - 12.)).clamp(0., 1.)
-                } else {
-                    ((f32::from(p.x) - ox - 6.) / (w - 12.)).clamp(0., 1.)
-                }
+                if vertical { (1. - (f32::from(p.y) - oy - 6.) / (h - 12.)).clamp(0., 1.) } else { ((f32::from(p.x) - ox - 6.) / (w - 12.)).clamp(0., 1.) }
             };
             let down = set.clone();
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
                 if phase.bubble() && e.button == MouseButton::Left && b.contains(&e.position) {
-                    HELD.set(Some(Held::Slide(key)));
-                    down(at(e.position));
+                    match rest.filter(|_| e.click_count >= 2) {
+                        Some(r) => down(r),
+                        None => {
+                            HELD.set(Some(Held::Slide(key)));
+                            down(at(e.position));
+                        }
+                    }
                     window.refresh();
                 }
             });
@@ -272,21 +279,33 @@ fn slide(key: u32, v: f32, vertical: bool, l: Look, set: impl Fn(f32) + Clone + 
     )
 }
 
-/// A level meter, bottom up (or left to right): green, warm past 0.8, hot past 0.92.
-fn meter(level: f32, vertical: bool, l: Look) -> gpui::Canvas<()> {
+/// A level meter, bottom up (or left to right) in `segments` (0: smooth): green, warm past
+/// 0.8, hot past 0.92.
+fn meter(level: f32, vertical: bool, segments: usize, l: Look) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |b: Bounds<Pixels>, _, window: &mut Window, _| {
-            window.paint_quad(fill(b, c(if l.dark { 0x0A0A0B } else { 0xd4d4da })));
+            let (x, y, w, h) = fx(b);
+            rect(window, x, y, w, h, c(if l.dark { 0x0A0A0B } else { 0xd4d4da }));
             let k = level.clamp(0., 1.);
-            let col = if k > 0.92 { HOT } else if k > 0.8 { CUE } else { PLAY };
-            let lit = if vertical {
-                let h = b.size.height * k;
-                Bounds::new(point(b.origin.x, b.origin.y + b.size.height - h), size(b.size.width, h))
-            } else {
-                Bounds::new(b.origin, size(b.size.width * k, b.size.height))
-            };
-            window.paint_quad(fill(lit, c(col)));
+            let colour = |f: f32| if f > 0.92 { HOT } else if f > 0.8 { CUE } else { PLAY };
+            if segments == 0 {
+                if vertical {
+                    rect(window, x, y + h * (1. - k), w, h * k, c(colour(k)));
+                } else {
+                    rect(window, x, y, w * k, h, c(colour(k)));
+                }
+                return;
+            }
+            let n = segments as f32;
+            for i in 0..segments {
+                let f = (i as f32 + 1.) / n;
+                if f > k + 0.5 / n {
+                    break;
+                }
+                let s = h / n;
+                rect(window, x, y + h - (i as f32 + 1.) * s + 1., w, s - 1.5, c(colour(f)));
+            }
         },
     )
 }
@@ -295,16 +314,43 @@ fn level(pk: f32) -> f32 {
     (1.0 + 20.0 * pk.max(1e-6).log10() / 48.0).clamp(0.0, 1.0)
 }
 
-// ---- the page ----
+/// A BEAT value as rekordbox writes it: 1/16 … 64, or a share (REVERB's, PITCH's).
+fn value_words(kind: BeatFxKind, b: f64) -> String {
+    match kind {
+        BeatFxKind::Reverb => format!("{b:.0}%"),
+        BeatFxKind::Pitch => format!("{b:+.0}%"),
+        _ => beat_words(b),
+    }
+}
 
-/// What the booth keeps between frames: each deck's overview (asked again when the record
-/// or the width changes) and the pads' mode.
-#[derive(Default)]
+fn beat_words(b: f64) -> String {
+    if b >= 1.0 {
+        format!("{b}")
+    } else if (b - 0.75).abs() < 1e-9 {
+        "3/4".to_owned()
+    } else {
+        format!("1/{}", (1.0 / b).round())
+    }
+}
+
+// ---- the state and the menus ----
+
+/// What the booth keeps between frames.
 pub struct BoothState {
     overview: [Option<(i64, usize, usize, Vec<Option<RbBin>>)>; 2],
     pub pad_mode: [PadMode; 2],
     /// Manual loops (IN/OUT) instead of auto loops, each deck.
     manual: [bool; 2],
+    /// The waveforms' zoom: pixels a beat at 128 BPM.
+    pub zoom: f32,
+    /// The loop shown on a lane while it fades (kept after it ends).
+    loop_was: [(f64, f64); 2],
+}
+
+impl Default for BoothState {
+    fn default() -> Self {
+        BoothState { overview: [None, None], pad_mode: [PadMode::HotCue; 2], manual: [false; 2], zoom: 110.0, loop_was: [(0., 0.); 2] }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -313,18 +359,27 @@ pub enum PadMode {
     HotCue,
     BeatLoop,
     BeatJump,
+    PadFx,
     MemoryCue,
+    Parts,
 }
 
 impl PadMode {
-    const ALL: [PadMode; 4] = [PadMode::HotCue, PadMode::BeatLoop, PadMode::BeatJump, PadMode::MemoryCue];
-    fn name(self) -> &'static str {
+    pub const ALL: [PadMode; 6] = [PadMode::HotCue, PadMode::BeatLoop, PadMode::BeatJump, PadMode::PadFx, PadMode::MemoryCue, PadMode::Parts];
+    pub fn name(self) -> &'static str {
         match self {
             PadMode::HotCue => "HOT CUE",
             PadMode::BeatLoop => "BEAT LOOP",
             PadMode::BeatJump => "BEAT JUMP",
+            PadMode::PadFx => "PAD FX",
             PadMode::MemoryCue => "MEMORY CUE",
+            PadMode::Parts => "STEMS",
         }
+    }
+    /// A mode by its name ("beatloop", "pad-fx" …); HOT CUE else.
+    pub fn named(s: &str) -> PadMode {
+        let k: String = s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_ascii_uppercase();
+        PadMode::ALL.into_iter().find(|m| m.name().replace(' ', "") == k).unwrap_or(PadMode::HotCue)
     }
     fn next(self) -> PadMode {
         let i = PadMode::ALL.iter().position(|m| *m == self).unwrap_or(0);
@@ -332,15 +387,37 @@ impl PadMode {
     }
 }
 
-pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, cx: &mut gpui::Context<WetOwl>) -> AnyElement {
+/// The booth's menus' choices (lumen-ui's menus send actions).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick {
+    PadMode(usize, PadMode),
+    FxKind(usize, BeatFxKind),
+}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wetowl, no_json)]
+pub struct BoothPick(pub Pick);
+
+impl WetOwl {
+    pub fn on_booth_pick(&mut self, a: &BoothPick, _: &mut Window, cx: &mut gpui::Context<Self>) {
+        match a.0 {
+            Pick::PadMode(d, m) => self.booth.pad_mode[d] = m,
+            Pick::FxKind(u, k) => lock(&self.desk).set_fx_kind(u, k),
+        }
+        cx.notify();
+    }
+}
+
+// ---- the page ----
+
+pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Option<AnyElement>, cx: &mut gpui::Context<WetOwl>) -> AnyElement {
     let l = look();
     let desk = this.desk.clone();
-    // the overviews, asked again only when the record or the wave changes
     {
         let d = lock(&desk);
         for k in 0..2 {
             let id = snap.decks[k].record.id;
-            let n = 400;
+            let n = 300;
             let wl = d.wave_len(k);
             let fresh = this.booth.overview[k].as_ref().is_some_and(|o| o.0 == id && o.1 == n && o.2 == wl);
             if !fresh {
@@ -348,7 +425,13 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, cx: &mut gp
             }
         }
     }
-    let lanes_h = 190.0;
+    for k in 0..2 {
+        if let Some(lp) = snap.decks[k].looped {
+            this.booth.loop_was[k] = lp;
+        }
+    }
+    let fx_on = this.prefs.club_fx;
+    let rest = div().flex_1().min_h_0().flex().gap(px(G)).child(panel(l).flex_1().min_w_0().overflow_hidden().child(browser)).children(side.map(|s| div().w(px(380.)).flex_none().child(s)));
     div()
         .size_full()
         .flex()
@@ -357,39 +440,36 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, cx: &mut gp
         .p(px(4.))
         .bg(c(l.ground))
         .child(top_bar(this, snap, l, cx))
-        .child(lanes(desk.clone(), snap, l).h(px(lanes_h)).flex_none())
-        .child(
-            div()
-                .flex_none()
-                .h(px(256.))
-                .flex()
-                .gap(px(G))
-                .child(deck(this, snap, 0, l, cx))
-                .child(mixer(desk.clone(), snap, l, cx))
-                .child(deck(this, snap, 1, l, cx)),
-        )
-        .child(strip(desk.clone(), snap, l, cx))
-        .child(panel(l).flex_1().min_h_0().overflow_hidden().child(browser))
+        .when(fx_on, |d| d.child(fx_panel(this, l, cx)))
+        .child(lanes(this, snap, l))
+        .child(div().flex_none().h(px(258.)).flex().gap(px(G)).child(deck(this, snap, 0, l, cx)).child(mixer(desk.clone(), snap, l, cx)).child(deck(this, snap, 1, l, cx)))
+        .child(strip(this, snap, l, cx))
+        .child(rest)
         .child(canvas(|_, _, _| (), move |_, _, window, _| release_all(desk.clone(), window)).size_0())
         .into_any_element()
 }
 
-/// The bar on top: the master's tempo and deck and the set's time; AUTO DJ; the look.
-fn top_bar(_this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+/// The bar on top: the look; the side panels and FX; the master's deck, tempo and the set's
+/// time; the load, the clock, what is connected; AUTO DJ.
+fn top_bar(this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
     let m = s.decks.iter().position(|d| d.master).unwrap_or(0);
     let set = s.set_seconds as u64;
     let rekordbox = theme::mode() == Mode::Rekordbox;
+    let (stage_on, auto_on, fx_on) = (this.prefs.stage_panel, this.prefs.club_auto_dj, this.prefs.club_fx);
+    let fx_lit = lock(&this.desk).fx_units().iter().any(|u| u.on);
+    let cpu = (s.load.average * 100.0).clamp(0.0, 100.0) as f32;
+    let lc = if cpu > 85.0 { HOT } else if cpu > 60.0 { CUE } else { PLAY };
+    let clock = clock();
     div()
         .flex_none()
         .h(px(30.))
         .px(px(8.))
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(6.))
         .bg(c(mix(l.ground, l.panel, 0.5)))
         .child(
-            button("look", if rekordbox { "LOOK · REKORDBOX" } else { "LOOK · LUMEN" }, false, LIT, l).w(px(120.)).on_click(cx.listener(move |_, _, window, cx| {
-                // the booth's look, the whole window with it (rekordbox's greys or Lumen's)
+            button("look", if rekordbox { "LOOK · REKORDBOX" } else { "LOOK · LUMEN" }, false, LIT, l).w(px(120.)).h(px(22.)).tooltip(tip("The booth's look: rekordbox's greys or Lumen's (the layout stays)")).on_click(cx.listener(move |_, _, window, cx| {
                 if rekordbox {
                     theme::set_mode(Mode::System);
                     theme::follow_system(window.appearance());
@@ -401,12 +481,40 @@ fn top_bar(_this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<Wet
                 cx.notify();
             })),
         )
+        .child(div().w(px(8.)))
+        .child(button("side-stage", "STAGE", stage_on, 0x3A3A40, l).w(px(56.)).h(px(22.)).tooltip(tip("The show's picture beside the browser  (C: every side panel)")).on_click(cx.listener(|this, _, _, cx| {
+            this.prefs.stage_panel = !this.prefs.stage_panel;
+            this.prefs.save();
+            cx.notify();
+        })))
+        .child(button("side-auto", "AUTO", auto_on, 0x3A3A40, l).w(px(40.)).h(px(22.)).tooltip(tip("The Auto DJ's panel beside the browser")).on_click(cx.listener(|this, _, _, cx| {
+            this.prefs.club_auto_dj = !this.prefs.club_auto_dj;
+            this.prefs.save();
+            cx.notify();
+        })))
+        .child(button("fx", "FX", fx_on || fx_lit, if fx_lit { CUE } else { 0x3A3A40 }, l).w(px(44.)).h(px(22.)).tooltip(tip("rekordbox's effects over the waveforms  (E)")).on_click(cx.listener(|this, _, _, cx| {
+            this.prefs.club_fx = !this.prefs.club_fx;
+            this.prefs.save();
+            cx.notify();
+        })))
         .child(div().flex_1())
-        .child(words(format!("MASTER {}", m + 1), 10., MASTER).font_weight(gpui::FontWeight::SEMIBOLD))
-        .child(words(format!("{:.2}", s.master_bpm), 16., l.text).font_family(mono()).font_weight(gpui::FontWeight::SEMIBOLD))
+        .child(words(format!("MASTER {}", m + 1), 10., MASTER).font_weight(FontWeight::SEMIBOLD))
+        .child(words(format!("{:.2}", s.master_bpm), 16., l.text).font_family(mono()).font_weight(FontWeight::SEMIBOLD))
         .child(words(format!("{}:{:02}:{:02}", set / 3600, set / 60 % 60, set % 60), 12., l.muted).font_family(mono()))
         .child(div().flex_1())
-        .child(button("auto-dj", "AUTO DJ", s.auto, 0x1E8F55, l).w(px(84.)).on_click(cx.listener(|this, _, _, cx| {
+        .child(
+            div()
+                .id("cpu")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .tooltip(tip(format!("The sound's load: {cpu:.0} % of the time it has (late: {})", s.load.late)))
+                .child(words("CPU", 9.5, l.muted).font_weight(FontWeight::SEMIBOLD))
+                .child(div().w(px(40.)).h(px(6.)).rounded(px(1.)).bg(c(l.well)).child(div().h_full().w(px(40. * cpu / 100.)).rounded(px(1.)).bg(c(lc)))),
+        )
+        .children(clock.map(|t| words(t, 13., l.text).font_family(mono()).font_weight(FontWeight::SEMIBOLD).ml(px(8.))))
+        .child(status_icons(this, l))
+        .child(button("auto-dj", "AUTO DJ", s.auto, 0x1E8F55, l).w(px(84.)).h(px(22.)).tooltip(tip("The Auto DJ mixes the next record in  (A)")).on_click(cx.listener(|this, _, _, cx| {
             let mut d = lock(&this.desk);
             let on = d.snapshot().auto;
             d.set_auto(!on);
@@ -414,103 +522,402 @@ fn top_bar(_this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<Wet
         })))
 }
 
-/// The two enlarged waveforms, the deck's number at the left of each (lit: the master).
-fn lanes(desk: SharedDesk, s: &Snapshot, l: Look) -> Div {
-    let masters = [s.decks[0].master, s.decks[1].master];
-    let num = |d: usize| {
-        div()
+/// The local time, "21:07".
+fn clock() -> Option<String> {
+    #[cfg(unix)]
+    {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as libc::time_t;
+        // SAFETY: localtime_r writes into `tm` only.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+            return None;
+        }
+        Some(format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+/// What is connected: the stage, the controllers, the house, rekordbox; each lit, busy or in
+/// trouble, its tip says how.
+fn status_icons(this: &mut WetOwl, l: Look) -> Div {
+    let d = lock(&this.desk);
+    let stage = d.stage();
+    let controllers = d.controllers();
+    let house = d.house().map(|(sv, u)| (sv.trim_start_matches("https://").to_owned(), u.map(str::to_owned)));
+    let signing = d.library().signing_in;
+    let following = d.following().is_some();
+    drop(d);
+    let icon = |id: &'static str, sym: &'static str, state: u8, t: String| {
+        // 0 off, 1 on, 2 busy, 3 trouble
+        let col = match state {
+            1 => PLAY,
+            2 => CUE,
+            3 => HOT,
+            _ => l.muted,
+        };
+        div().id(id).size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().hover(|s| s.bg(c(mix(l.raised, l.text, 0.06)))).tooltip(tip(t)).child(symbol(sym, 14., col))
+    };
+    let (st, t) = if let Some(tr) = &stage.trouble {
+        (3, format!("The stage: {tr}"))
+    } else if stage.stages > 0 {
+        (1, "The stage is showing".to_owned())
+    } else if stage.starting {
+        (2, "The stage window is opening".to_owned())
+    } else {
+        (0, "The stage is closed".to_owned())
+    };
+    let stage_i = icon("st-stage", "video-display", st, t);
+    let (st, t) = if controllers.is_empty() {
+        (0, "No controller found".to_owned())
+    } else {
+        let lines: Vec<String> = controllers.iter().map(|c| match &c.trouble { None => format!("{} · {}", c.name, c.layout), Some(why) => format!("{}: {why}", c.name) }).collect();
+        (if controllers.iter().all(|c| c.trouble.is_none()) { 1 } else { 3 }, lines.join("\n"))
+    };
+    let ctl_i = icon("st-ctl", "input-gaming", st, t);
+    let (st, t) = match &house {
+        _ if signing => (2, "Signing in…".to_owned()),
+        Some((sv, Some(u))) => (1, format!("Signed in to the house: {u} at {sv}")),
+        Some((sv, None)) => (1, format!("Signed in to the house at {sv}")),
+        None => (0, "Not signed in to the house".to_owned()),
+    };
+    let house_i = icon("st-house", "user-home", st, t);
+    let rb = following.then(|| icon("st-rb", "media-playlist-repeat", 1, "Following rekordbox".to_owned()));
+    div().flex().items_center().gap(px(2.)).ml(px(8.)).child(stage_i).child(ctl_i).child(house_i).children(rb)
+}
+
+// ---- the effects ----
+
+/// rekordbox's effect panel: FX1, FX2, the RELEASE FX, the SOUND COLOR FX.
+fn fx_panel(this: &mut WetOwl, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+    let units = lock(&this.desk).fx_units();
+    let color = lock(&this.desk).color_fx();
+    let sep = || div().w(px(1.)).bg(c(l.line)).my(px(2.));
+    let unit = |u: usize| {
+        let f = units[u].clone();
+        let lvl_desk = this.desk.clone();
+        let kind = f.kind;
+        let row1 = div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(words(["FX1", "FX2"][u], 11., l.muted).font_weight(FontWeight::SEMIBOLD).w(px(26.)))
+            .child(button(("fx-on", u), "ON", f.on, LIT, l).w(px(40.)).h(px(22.)).tooltip(tip("The effect on and off (its echoes ring out)")).on_click(cx.listener(move |this, _, _, cx| {
+                lock(&this.desk).toggle_fx(u);
+                cx.notify();
+            })))
+            .child(button(("fx-prev", u), "‹", false, LIT, l).w(px(20.)).h(px(22.)).ml(px(4.)).on_click(cx.listener(move |this, _, _, cx| {
+                lock(&this.desk).select_fx(u, -1);
+                cx.notify();
+            })))
+            .child(
+                button(("fx-name", u), f.kind.name(), false, LIT, l)
+                    .w(px(108.))
+                    .h(px(22.))
+                    .tooltip(tip("The next effect · right-click: every one"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        lock(&this.desk).select_fx(u, 1);
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
+                        use lumen_ui::menu::Item;
+                        let items = BeatFxKind::ALL.into_iter().map(|k| Item::new(k.name(), BoothPick(Pick::FxKind(u, k))).checked(k == kind)).collect();
+                        lumen_ui::menu::open(window, e.position, items, cx);
+                    }),
+            )
+            .child(button(("fx-next", u), "›", false, LIT, l).w(px(20.)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                lock(&this.desk).select_fx(u, 1);
+                cx.notify();
+            })))
+            .child(div().flex_1())
+            .children([("1", Target::Deck(0)), ("2", Target::Deck(1)), ("M", Target::Master)].into_iter().enumerate().map(|(i, (w, t))| {
+                button(SharedString::from(format!("fx-to-{u}-{i}")), w, f.target == t, LIT, l)
+                    .w(px(24.))
+                    .h(px(22.))
+                    .tooltip(tip(match t {
+                        Target::Deck(d) => format!("On deck {}", d + 1),
+                        Target::Master => "On the master".to_owned(),
+                    }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        lock(&this.desk).set_fx_target(u, t);
+                        cx.notify();
+                    }))
+            }));
+        let tapped = f.bpm.is_some();
+        let row2 = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(button(("fx-b-less", u), "‹", false, LIT, l).w(px(20.)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                lock(&this.desk).step_fx_beats(u, -1);
+                cx.notify();
+            })))
+            .child(well(l).w(px(44.)).h(px(22.)).child(words(value_words(f.kind, f.beats), 12., CUE).font_family(mono()).font_weight(FontWeight::SEMIBOLD)))
+            .child(button(("fx-b-more", u), "›", false, LIT, l).w(px(20.)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                lock(&this.desk).step_fx_beats(u, 1);
+                cx.notify();
+            })))
+            .child(
+                button(("fx-tap", u), f.bpm.map(|b| format!("{b:.0}")).unwrap_or("TAP".into()), tapped, CUE, l)
+                    .w(px(44.))
+                    .h(px(22.))
+                    .ml(px(6.))
+                    .tooltip(tip(if tapped { "Tapped: tap again, or right-click for AUTO (the deck's tempo)" } else { "AUTO: the deck's tempo · tap in time to set one" }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        lock(&this.desk).tap_fx(u);
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
+                        lock(&this.desk).auto_fx_tempo(u);
+                        cx.notify();
+                    })),
+            )
+            .child(words("LEVEL", 9., l.muted).font_weight(FontWeight::SEMIBOLD).ml(px(8.)))
+            .child(slide(400 + u as u32, f.level, false, Some(0.5), l, move |v| lock(&lvl_desk).set_fx_level(u, v)).flex_1().h(px(20.)))
+            .child(words(format!("{:.0}%", f.level * 100.0), 10.5, l.text).font_family(mono()).w(px(34.)));
+        div().flex_1().min_w(px(300.)).flex().flex_col().justify_between().child(row1).child(row2)
+    };
+    // the release (FX1's)
+    let f0 = units[0].clone();
+    let all = ReleaseFxKind::ALL;
+    let ri = all.iter().position(|k| *k == f0.release).unwrap_or(0) as i32;
+    let pick = move |dir: i32| all[(ri + dir).rem_euclid(all.len() as i32) as usize];
+    let rb = f0.release_beats;
+    let hold_desk = this.desk.clone();
+    let releasing = f0.releasing || HELD.get() == Some(Held::Release);
+    let release = div()
+        .w(px(200.))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .justify_between()
+        .child(
+            div()
+                .flex()
+                .gap(px(2.))
+                .child(button("rfx-prev", "‹", false, LIT, l).w(px(20.)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                    lock(&this.desk).set_release_kind(0, pick(-1));
+                    cx.notify();
+                })))
+                .child(well(l).flex_1().h(px(22.)).child(words(format!("RELEASE · {}", f0.release.name()), 9.5, l.text)))
+                .child(button("rfx-next", "›", false, LIT, l).w(px(20.)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                    lock(&this.desk).set_release_kind(0, pick(1));
+                    cx.notify();
+                }))),
+        )
+        .child(
+            div()
+                .flex()
+                .gap(px(2.))
+                .child(button("rfx-b-less", "‹", false, LIT, l).w(px(20.)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                    lock(&this.desk).set_release_beats(0, rb / 2.0);
+                    cx.notify();
+                })))
+                .child(well(l).w(px(36.)).h(px(22.)).child(words(beat_words(rb), 12., CUE).font_family(mono()).font_weight(FontWeight::SEMIBOLD)))
+                .child(button("rfx-b-more", "›", false, LIT, l).w(px(20.)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
+                    lock(&this.desk).set_release_beats(0, rb * 2.0);
+                    cx.notify();
+                })))
+                .child(button("rfx-hold", "HOLD", releasing, LIT, l).flex_1().h(px(22.)).ml(px(4.)).tooltip(tip("Held: the release over FX1's deck (and FX1 off); let go: back")).on_mouse_down(MouseButton::Left, move |_, window, _| {
+                    HELD.set(Some(Held::Release));
+                    lock(&hold_desk).release_fx(0, true);
+                    window.refresh();
+                })),
+        );
+    // the sound colour
+    let param_desk = this.desk.clone();
+    let colour = div()
+        .flex_1()
+        .min_w(px(200.))
+        .flex()
+        .gap(px(6.))
+        .child(
+            div().flex_1().flex().flex_col().justify_between().children([0usize, 3].map(|row| {
+                div().flex().gap(px(3.)).children(ColorFxKind::ALL[row..row + 3].iter().enumerate().map(|(i, &k)| {
+                    button(("cfx", row + i), k.name(), color.kind == k, CUE, l).flex_1().h(px(22.)).tooltip(tip("The channel knobs (CFX) turn this")).on_click(cx.listener(move |this, _, _, cx| {
+                        lock(&this.desk).set_color_fx(k);
+                        cx.notify();
+                    }))
+                }))
+            })),
+        )
+        .child(div().flex().flex_col().items_center().justify_center().child(knob(500, color.param, false, 0.5, l, move |v| lock(&param_desk).set_color_param(v))).child(words("PARAM", 7.5, l.muted)));
+    panel(l).flex_none().h(px(64.)).px(px(8.)).py(px(6.)).flex().gap(px(10.)).child(unit(0)).child(sep()).child(unit(1)).child(sep()).child(release).child(sep()).child(colour)
+}
+
+// ---- the waveforms ----
+
+/// The two enlarged waveforms, the deck's number at the left of each (lit: the master; a bar
+/// while it decodes); the wheel zooms, a hand moves the record.
+fn lanes(this: &mut WetOwl, s: &Snapshot, l: Look) -> Stateful<Div> {
+    let style = match this.prefs.wave_style {
+        WaveStyle::WetOwl => WaveStyle::ThreeBand,
+        st => st,
+    };
+    let groups = this.prefs.bar_groups;
+    let zoom = this.booth.zoom;
+    let loop_was = this.booth.loop_was;
+    let lane = |d: usize| {
+        let desk = this.desk.clone();
+        let v = s.decks[d].clone();
+        let loaded = v.record.id != 0 || v.length > 0.0;
+        let num = div()
             .w(px(20.))
             .h_full()
             .flex()
-            .justify_center()
+            .flex_col()
+            .items_center()
+            .justify_between()
             .pt(px(4.))
-            .bg(c(if masters[d] { mix(l.panel, l.text, 0.08) } else { l.panel }))
-            .child(words((d + 1).to_string(), 13., if masters[d] { MASTER } else { l.text }).font_weight(gpui::FontWeight::SEMIBOLD))
-    };
-    let lane = |d: usize| {
-        let desk = desk.clone();
-        div()
-            .flex_1()
-            .flex()
-            .gap(px(1.))
-            .child(num(d))
-            .child(
-                canvas(
-                    move |b, _, _| {
-                        let w = f32::from(b.size.width);
-                        let dk = lock(&desk);
-                        let s = dk.snapshot();
-                        let v = &s.decks[d];
-                        (v.length > 0.0).then(|| {
-                            let pps = 150.0 / v.tempo.clamp(0.25, 4.0);
-                            dk.lane_wave_at(d, v.heard, w, 1.0, pps, true)
-                        })
-                    },
-                    move |b, lw: Option<LaneWave>, window, _| {
-                        window.paint_quad(fill(b, c(l.lane)));
-                        if let Some(lw) = lw {
-                            paint_lane(window, b, &lw);
+            .pb(px(4.))
+            .bg(c(if v.master { mix(l.panel, l.text, 0.08) } else { l.panel }))
+            .child(words((d + 1).to_string(), 13., if v.master { MASTER } else { l.text }).font_weight(FontWeight::SEMIBOLD))
+            .when(v.decoded < 1.0 && loaded, |x| x.child(div().w(px(12.)).h(px(2.)).bg(c(l.well)).child(div().h_full().w(px(12. * v.decoded.max(0.))).bg(c(LIT)))));
+        let vv = v.clone();
+        let lw_desk = desk.clone();
+        let wave = canvas(
+            move |b, _, _| {
+                let w = f32::from(b.size.width);
+                let dk = lock(&lw_desk);
+                let pps = zoom as f64 * 128.0 / 60.0 / vv.tempo.clamp(0.25, 4.0);
+                let lw = (vv.record.id != 0 || vv.length > 0.0).then(|| dk.lane_wave_at(d, vv.heard, w, 2.0, pps, true));
+                let bar = dk.bar_at(d, vv.heard);
+                (lw, bar)
+            },
+            move |b, (lw, bar): (Option<LaneWave>, Option<(i64, usize)>), window, cx| {
+                let (x0, y0, w, h) = fx(b);
+                let r = R { x: x0, y: y0, w, h };
+                rect(window, x0, y0, w, h, c(l.lane));
+                let play = x0 + w / 2.;
+                window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                    if let Some(lw) = &lw {
+                        let x = |lx: f32| x0 + lx;
+                        wave::hatch(window, r, x0, x(lw.start));
+                        wave::hatch(window, r, x(lw.end), x0 + w);
+                        let anchor = Anchor::Up(0.64);
+                        let under = anchor.under(r);
+                        let phrases: Vec<_> = lw.lines.phrases.iter().map(|(a, b, ph)| (x(*a), x(*b), ph.clone())).collect();
+                        wave::phrase_band(window, cx, under, &phrases, 0.82, true);
+                        wave::columns(window, r, &lw.rb, x0 + lw.x0, lw.bin_w, &Columns { style, anchor, gain: 1.0, reflect: if under.h > 24.0 { 0.45 } else { 0.0 }, heard: None });
+                        wave::grid(window, cx, r, &lw.lines, groups);
+                        if let Some(a) = lw.arriving.map(x).filter(|a| *a > x0 && *a < x0 + w) {
+                            rect(window, a, y0, x0 + w - a, h, c_a(0, 0.24));
+                            vline(window, a, y0, y0 + h, 1.0, c_a(0xffffff, 0.27));
                         }
-                        let mid = b.origin.x + b.size.width / 2.;
-                        window.paint_quad(fill(Bounds::new(point(mid - px(1.), b.origin.y), size(px(2.), b.size.height)), c(0xffffff)));
-                    },
-                )
-                .flex_1()
-                .h_full(),
-            )
+                        // the loop (its last place kept)
+                        let (la, lb) = loop_was[d];
+                        if v.looped.is_some() && lb > la {
+                            let tx = |t: f64| play + ((t - lw.heard) * lw.px_per_s) as f32;
+                            wave::loop_band(window, r, tx(la), tx(lb), 1.0);
+                            if let Some(bt) = v.loop_beats {
+                                let ws = wave::loop_words(bt);
+                                let tw = paint::text_width(window, &ws, 9.5, FontWeight::SEMIBOLD) + 12.0;
+                                paint::rect_r(window, tx(la) + 6.0, y0 + 6.0, tw, 16.0, 3.0, c_a(wave::LOOP, 0.9));
+                                text(window, cx, point(px(tx(la) + 6.0 + tw / 2.), px(y0 + 14.0)), 0.5, 0.5, &ws, 9.5, c(0x0E0E0F), FontWeight::SEMIBOLD, false);
+                            }
+                        }
+                        for &m in &lw.lines.memory {
+                            wave::memory_cue(window, r, x(m), false);
+                        }
+                        if let Some(cu) = lw.lines.cue {
+                            wave::cue_point(window, r, x(cu), false);
+                        }
+                        for (px_, i, pad) in &lw.lines.pads {
+                            let look = v.looks[*i].as_ref();
+                            let name = look.map(|l| l.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| pad_name(pad.auto).to_uppercase());
+                            let tag = ((b'A' + *i as u8) as char).to_string();
+                            wave::hot_cue(window, cx, r, x(*px_), &tag, Some(&name), wave::hot_cue_colour(*i, look), false);
+                        }
+                    }
+                    vline(window, play, y0, y0 + h, 2.0, c(0xffffff));
+                    if let Some((bar, beat)) = bar.filter(|_| lw.is_some()) {
+                        wave::beat_count(window, cx, play + 44.0, y0 + 3.0, bar, beat);
+                    }
+                });
+                // the hand: dragged, the record goes with it; clicked while parked, it goes there
+                let pps = lw.as_ref().map(|l| l.px_per_s).unwrap_or(0.0);
+                let heard = lw.as_ref().map(|l| l.heard).unwrap_or(0.0);
+                let playing = v.playing;
+                let down_desk = desk.clone();
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
+                    if phase.bubble() && e.button == MouseButton::Left && b.contains(&e.position) && pps > 0.0 {
+                        let mut dk = lock(&down_desk);
+                        if !playing {
+                            dk.seek_to(d, (heard + (f32::from(e.position.x) - play) as f64 / pps).max(0.0));
+                        }
+                        dk.scratch(d, true);
+                        HELD.set(Some(Held::Lane(d, f32::from(e.position.x))));
+                        window.refresh();
+                    }
+                });
+                let move_desk = desk.clone();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+                    if let Some(Held::Lane(k, was)) = HELD.get()
+                        && phase.bubble()
+                        && k == d
+                        && pps > 0.0
+                    {
+                        let x = f32::from(e.position.x);
+                        lock(&move_desk).scratch_by(d, -((x - was) as f64) / pps);
+                        HELD.set(Some(Held::Lane(d, x)));
+                        window.refresh();
+                    }
+                });
+            },
+        )
+        .flex_1()
+        .h_full();
+        div().flex_1().flex().gap(px(1.)).child(num).child(wave)
     };
-    div().flex().flex_col().gap(px(G)).child(lane(0)).child(lane(1))
+    let zoom_w = this.booth.zoom;
+    let lanes_h = 190.0;
+    div()
+        .id("lanes")
+        .flex_none()
+        .h(px(lanes_h))
+        .flex()
+        .flex_col()
+        .gap(px(G))
+        .child(lane(0))
+        .child(lane(1))
+        .on_scroll(move |e: &ScrollEvent, window, cx| {
+            let dy = f32::from(e.delta.pixel_delta(px(20.)).y);
+            if dy.abs() > 0.1 {
+                ZOOM.set(Some((zoom_w * 1.0015f32.powf(dy * 4.0)).clamp(40.0, 320.0)));
+                window.refresh();
+                cx.stop_propagation();
+            }
+        })
 }
 
-fn paint_lane(window: &mut Window, r: Bounds<Pixels>, l: &LaneWave) {
-    let left = f32::from(r.origin.x);
-    let right = left + f32::from(r.size.width);
-    let top = f32::from(r.origin.y);
-    let hgt = f32::from(r.size.height);
-    let base = top + hgt * 0.5;
-    let room = hgt / 2.0 - 3.0;
-    let mid_x = left + f32::from(r.size.width) / 2.0;
-    for &bx in &l.lines.beats {
-        let x = left + bx;
-        if x >= left && x <= right {
-            window.paint_quad(fill(Bounds::new(point(px(x), px(top)), size(px(1.0), px(hgt))), c_a(0xffffff, 0.10)));
-        }
-    }
-    for &bx in l.lines.bars.iter().chain(l.lines.twos.iter()).chain(l.lines.fours.iter().map(|(x, _)| x)) {
-        let x = left + bx;
-        if x >= left && x <= right {
-            window.paint_quad(fill(Bounds::new(point(px(x), px(top)), size(px(1.0), px(hgt))), c_a(BAR_ONE, 0.55)));
-        }
-    }
-    let bw = l.bin_w.max(1.0);
-    for (i, b) in l.rb.iter().enumerate() {
-        let Some(b) = b else { continue };
-        let xa = left + l.x0 + i as f32 * l.bin_w;
-        let xb = xa + bw;
-        if xb < left || xa > right {
-            continue;
-        }
-        let (xa, xb) = (xa.max(left), xb.min(right));
-        let dim = if xb < mid_x { 0.55 } else { 1.0 };
-        bands(window, xa, xb, base, room, b, dim);
-    }
+thread_local! {
+    /// The zoom asked for by the wheel, taken by the next frame.
+    pub static ZOOM: Cell<Option<f32>> = const { Cell::new(None) };
 }
 
-/// rekordbox's 3-band look: low under mid under high, mirrored about the baseline.
-fn bands(window: &mut Window, xa: f32, xb: f32, base: f32, room: f32, b: &RbBin, dim: f32) {
-    for (v, col) in [(b.bands[0], LOW), (b.bands[1], MID), (b.bands[2], HIGH)] {
-        let hh = v.clamp(0.0, 1.0) * room;
-        if hh < 0.5 {
-            continue;
-        }
-        window.paint_quad(fill(Bounds::new(point(px(xa), px(base - hh)), size(px(xb - xa), px(hh * 2.0))), c_a(col, dim)));
+/// A pad placed by the booth: its word ("drop", "break" …); by hand: "".
+fn pad_name(k: Option<wo_deskcore::PadKind>) -> String {
+    use wo_deskcore::PadKind;
+    match k {
+        Some(PadKind::Intro) => "Intro",
+        Some(PadKind::Drop) => "Drop",
+        Some(PadKind::Break) => "Break",
+        Some(PadKind::Out) => "Out",
+        None => "Cue",
     }
+    .to_string()
 }
 
-/// A deck: its record on top (cover, title, artist, tempo, key, time left large, SYNC and
-/// MASTER), the overview, then the pads, the loop box, CUE and PLAY, the jog ring, SLIP/Q/MT.
-fn deck(this: &mut WetOwl, s: &Snapshot, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+// ---- the decks ----
+
+/// A deck: its record on top (cover, title, artist, tempo, key, KEY SYNC / KEY SHIFT, time
+/// left large, SYNC and MASTER), the overview and phrases, then the pads, the loop box, CUE
+/// and PLAY, the jog ring, SLIP/Q/MT.
+fn deck(this: &mut WetOwl, s: &Snapshot, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Stateful<Div> {
     let v = s.decks[d].clone();
+    let other = s.decks[1 - d].clone();
     let desk = this.desk.clone();
     let left = (v.length - v.heard).max(0.0);
     let warn = v.playing && v.length > 0.0 && left < 30.0;
@@ -518,8 +925,13 @@ fn deck(this: &mut WetOwl, s: &Snapshot, d: usize, l: Look, cx: &mut gpui::Conte
     let cover = if playable { this.covers.get(&mut lock(&desk), &v.record) } else { None };
     let cover_el: AnyElement = match cover {
         Some(p) => gpui::img(p).size(px(34.)).rounded(px(2.)).object_fit(gpui::ObjectFit::Cover).flex_none().into_any_element(),
-        None => div().size(px(34.)).rounded(px(2.)).bg(c(v.record.cover_rgb.unwrap_or(l.raised))).flex_none().into_any_element(),
+        None if playable => div().size(px(34.)).rounded(px(2.)).flex_none().bg(c(v.record.cover_rgb.unwrap_or(l.raised))).flex().items_center().justify_center().child(words(v.record.initials(), 11., 0xffffff)).into_any_element(),
+        None => div().size(px(34.)).flex_none().into_any_element(),
     };
+    use wo_deskcore::records::{semis_to, shift_camelot};
+    let key_now = shift_camelot(&v.record.key, v.key_semis);
+    let in_key = !v.record.key.is_empty() && semis_to(&key_now, &shift_camelot(&other.record.key, other.key_semis)) == Some(0);
+    let kw = format!("{} {}", if key_now.is_empty() { "—" } else { &key_now }, if v.key_semis == 0 { "±0".to_owned() } else { format!("{:+}", v.key_semis) });
     let header = div()
         .flex()
         .items_center()
@@ -532,7 +944,7 @@ fn deck(this: &mut WetOwl, s: &Snapshot, d: usize, l: Look, cx: &mut gpui::Conte
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().truncate().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(c(if playable { l.text } else { l.muted })).child(if playable { v.record.title.clone() } else { "No record".into() }))
+                .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c(if playable { l.text } else { l.muted })).child(if playable { v.record.title.clone() } else { "No record".into() }))
                 .child(div().truncate().text_size(px(11.)).text_color(c(l.muted)).child(v.record.artist.clone())),
         )
         .child(
@@ -540,17 +952,49 @@ fn deck(this: &mut WetOwl, s: &Snapshot, d: usize, l: Look, cx: &mut gpui::Conte
                 .flex()
                 .flex_col()
                 .items_end()
-                .child(words(format!("{:.2}", v.bpm), 13., l.text).font_family(mono()))
+                .child(div().flex().gap(px(8.)).child(words(format!("{:.2}", v.bpm), 13., l.text).font_family(mono())).child(words(key_now.clone(), 12., if v.key_semis != 0 { CUE } else { l.muted }).font_weight(FontWeight::SEMIBOLD)))
                 .child(words(format!("{:+.1}% ±{:.0}", (v.rate - 1.0) * 100.0, v.range * 100.0), 10., l.muted).font_family(mono())),
         )
-        .child(words(if v.record.key.is_empty() { "—".to_string() } else { v.record.key.clone() }, 12., l.muted).w(px(28.)))
+        .child(div().flex().flex_col().items_end().child(words(format!("-{}", mmss(left)), 19., if warn { CUE } else { l.text }).font_family(mono()).font_weight(FontWeight::SEMIBOLD)).child(words(mmss(v.heard), 11., l.muted).font_family(mono())))
         .child(
             div()
                 .flex()
                 .flex_col()
-                .items_end()
-                .child(words(format!("-{}", mmss(left)), 19., if warn { CUE } else { l.text }).font_family(mono()).font_weight(gpui::FontWeight::SEMIBOLD))
-                .child(words(mmss(v.heard), 11., l.muted).font_family(mono())),
+                .gap(px(3.))
+                .w(px(70.))
+                .child(button(("key-sync", d), "KEY SYNC", in_key && v.key_semis != 0, LIT, l).h(px(16.)).tooltip(tip("Its key to the other deck's, the fewest semitones away")).on_click(cx.listener(move |this, _, _, cx| {
+                    lock(&this.desk).key_sync(d);
+                    cx.notify();
+                })))
+                .child(
+                    div()
+                        .flex()
+                        .h(px(16.))
+                        .child(button(("key-less", d), "‹", false, LIT, l).w(px(14.)).h(px(16.)).tooltip(tip("A semitone down")).on_click(cx.listener(move |this, _, _, cx| {
+                            lock(&this.desk).key_shift(d, -1);
+                            cx.notify();
+                        })))
+                        .child(
+                            div()
+                                .id(("key-reset", d))
+                                .flex_1()
+                                .flex()
+                                .justify_center()
+                                .items_center()
+                                .tooltip(tip("Its own key again (double-click)"))
+                                .child(words(kw, 10., if v.key_semis != 0 { CUE } else { l.text }).font_weight(FontWeight::SEMIBOLD))
+                                .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
+                                    if e.click_count() >= 2 {
+                                        lock(&this.desk).key_reset(d);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                        .child(button(("key-more", d), "›", false, LIT, l).w(px(14.)).h(px(16.)).tooltip(tip("A semitone up")).on_click(cx.listener(move |this, _, _, cx| {
+                            lock(&this.desk).key_shift(d, 1);
+                            cx.notify();
+                        }))),
+                ),
         )
         .child(
             div()
@@ -558,92 +1002,176 @@ fn deck(this: &mut WetOwl, s: &Snapshot, d: usize, l: Look, cx: &mut gpui::Conte
                 .flex_col()
                 .gap(px(3.))
                 .w(px(70.))
-                .child(button(("sync", d), "BEAT SYNC", v.synced, LIT, l).on_click(cx.listener(move |this, _, _, cx| {
+                .child(button(("sync", d), "BEAT SYNC", v.synced, LIT, l).h(px(16.)).tooltip(tip(format!("In step with the other deck  ({})", ["Q", "W"][d]))).on_click(cx.listener(move |this, _, _, cx| {
                     lock(&this.desk).toggle_sync(d);
                     cx.notify();
                 })))
-                .child(button(("master", d), "MASTER", v.master, MASTER, l)),
+                .child(button(("master", d), "MASTER", v.master, MASTER, l).h(px(16.)).tooltip(tip("The master: the deck the other syncs to and the Auto DJ mixes out of"))),
         );
-    // the overview: the whole record, a click goes there
-    let ov = this.booth.overview[d].as_ref().map(|o| o.3.clone()).unwrap_or_default();
-    let (length, heard, cue, pads) = (v.length, v.heard, v.cue, v.pads);
-    let looks = v.looks.clone();
-    let overview_desk = desk.clone();
-    let overview = canvas(
-        |_, _, _| (),
-        move |b: Bounds<Pixels>, _, window: &mut Window, _| {
-            window.paint_quad(fill(b, c(l.lane)));
-            let (ox, w) = (f32::from(b.origin.x), f32::from(b.size.width));
-            let base = f32::from(b.origin.y) + f32::from(b.size.height) * 0.5;
-            let room = f32::from(b.size.height) / 2. - 3.;
-            if !ov.is_empty() && length > 0.0 {
-                let bw = w / ov.len() as f32;
-                let played = ox + w * (heard / length) as f32;
-                for (i, bin) in ov.iter().enumerate() {
-                    if let Some(bin) = bin {
-                        let xa = ox + i as f32 * bw;
-                        bands(window, xa, xa + bw.max(1.), base, room, bin, if xa < played { 0.45 } else { 1.0 });
-                    }
-                }
-                let x_of = |t: f64| ox + w * (t / length).clamp(0., 1.) as f32;
-                for (i, p) in pads.iter().enumerate() {
-                    if let Some(p) = p {
-                        let col = looks[i].as_ref().and_then(|l| l.rgb).unwrap_or(HOT_CUES[i]);
-                        window.paint_quad(fill(Bounds::new(point(px(x_of(p.at) - 1.), b.origin.y), size(px(2.), px(5.))), c(col)));
-                    }
-                }
-                if let Some(cu) = cue {
-                    window.paint_quad(fill(Bounds::new(point(px(x_of(cu) - 1.), b.origin.y + b.size.height - px(5.)), size(px(2.), px(5.))), c(CUE)));
-                }
-                window.paint_quad(fill(Bounds::new(point(px(played - 1.), b.origin.y), size(px(2.), b.size.height)), c(0xffffff)));
+    let overview = overview(this, &v, d, l);
+    let body = div().flex_1().min_h_0().flex().gap(px(8.));
+    let body = if d == 0 {
+        body.child(pads_grid(this, &v, d, l, cx)).child(loops(this, &v, d, l, cx)).child(transport(desk.clone(), &v, d, l)).child(jog(this, &v, d, l, cx)).child(switches(&v, s.quantize, d, l, cx))
+    } else {
+        body.child(transport(desk.clone(), &v, d, l)).child(jog(this, &v, d, l, cx)).child(switches(&v, s.quantize, d, l, cx)).child(loops(this, &v, d, l, cx)).child(pads_grid(this, &v, d, l, cx))
+    };
+    // a record dragged from the browser lands here
+    panel(l)
+        .id(("deck", d))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(5.))
+        .px(px(8.))
+        .py(px(6.))
+        .child(header)
+        .child(overview)
+        .child(body)
+        .drag_over::<crate::music::Dragged>(|st, _, _, _| st.border_color(c(LIT)).border_2())
+        .on_drop(cx.listener(move |this, dr: &crate::music::Dragged, _, cx| {
+            if dr.0.playable() {
+                lock(&this.desk).load_by_hand(d, dr.0.clone());
+                cx.notify();
             }
-            let desk = overview_desk.clone();
+        }))
+}
+
+/// The deck's overview: the whole record on its foot (heard darker), the phrases under it,
+/// where it sings along the top, hot cues, memory cues, the loop, the CUE point; the
+/// pointer's ghost and time; a click goes there.
+fn overview(this: &mut WetOwl, v: &DeckView, d: usize, l: Look) -> Div {
+    let desk = this.desk.clone();
+    let bins = this.booth.overview[d].as_ref().map(|o| o.3.clone()).unwrap_or_default();
+    let style = match this.prefs.wave_style {
+        WaveStyle::WetOwl => WaveStyle::ThreeBand,
+        st => st,
+    };
+    let (phrases, vocals) = {
+        let dk = lock(&desk);
+        (dk.phrases(d), dk.vocal_spans(d))
+    };
+    let v = v.clone();
+    let strip = canvas(
+        |_, _, _| (),
+        move |b: Bounds<Pixels>, _, window: &mut Window, cx| {
+            let (x0, y0, w, h) = fx(b);
+            rect(window, x0, y0, w, h, c(l.lane));
+            let (bx, bw) = (x0 + 2., w - 4.);
+            let len = v.length.max(1.0);
+            let x_of = |t: f64| bx + bw * (t / len).clamp(0., 1.) as f32;
+            let at = x_of(v.heard);
+            let wr = R { x: bx, y: y0 + 5., w: bw, h: h - 10. };
+            let band = R { x: bx, y: wr.bottom() - 3., w: bw, h: 3. };
+            let ph: Vec<_> = phrases.iter().map(|p| (x_of(p.start), x_of(p.end), p.clone())).collect();
+            wave::phrase_band(window, cx, band, &ph, 0.9, false);
+            if !bins.is_empty() {
+                let cols = R { x: bx, y: wr.y, w: bw, h: wr.h - 4. };
+                wave::columns(window, cols, &bins, bx, bw / bins.len() as f32, &Columns { style, anchor: Anchor::Up(1.0), gain: 1.45, reflect: 0., heard: Some((at, 2.0)) });
+            }
+            for &(a, bb) in &vocals {
+                let (xa, xb) = (x_of(a), x_of(bb));
+                rect(window, xa, y0 + 1., (xb - xa).max(1.), 2., c(0x2E8BE6));
+            }
+            if let Some((a, bb)) = v.looped {
+                wave::loop_band(window, wr, x_of(a), x_of(bb).max(x_of(a) + 2.0), 1.0);
+            }
+            for &m in &v.memory {
+                let x = x_of(m);
+                poly(window, &[(x - 3.5, wr.y - 2.), (x + 3.5, wr.y - 2.), (x, wr.y + 3.)], c(wave::MEMORY));
+            }
+            for (i, pad) in v.pads.iter().enumerate() {
+                let Some(pad) = pad else { continue };
+                let x = x_of(pad.at);
+                let col = wave::hot_cue_colour(i, v.looks[i].as_ref());
+                vline(window, x, wr.y, wr.bottom(), 1.0, c_a(col, 0.6));
+                rect(window, x, wr.y - 2., 9., 9., c(col));
+                text(window, cx, point(px(x + 4.5), px(wr.y + 2.5)), 0.5, 0.5, &((b'A' + i as u8) as char).to_string(), 7.5, c(0xffffff), FontWeight::SEMIBOLD, false);
+            }
+            if let Some(cu) = v.cue {
+                let x = x_of(cu);
+                poly(window, &[(x - 4., wr.bottom() + 2.), (x, wr.bottom() - 4.), (x + 4., wr.bottom() + 2.)], c(wave::CUE_POINT));
+            }
+            vline(window, at, wr.y - 2., wr.bottom() + 2., 2.0, c(0xffffff));
+            // the pointer: a ghost playhead and its time
+            if let Some(p) = HOVER.get().filter(|p| b.contains(p)) {
+                let x = f32::from(p.x).clamp(bx, bx + bw);
+                vline(window, x, wr.y, wr.bottom(), 1.0, c_a(0xffffff, 0.55));
+                let t = (x - bx) as f64 / bw as f64 * len;
+                text(window, cx, point(px(x + 4.), px(y0 + 2.)), 0.0, 0.0, &format!("→ {}", mmss(t)), 10., c(0xffffff), FontWeight::NORMAL, true);
+            }
+            let length = v.length;
+            let seek = desk.clone();
             window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
                 if phase.bubble() && e.button == MouseButton::Left && b.contains(&e.position) && length > 0.0 {
-                    let f = (f32::from(e.position.x) - ox) / w;
-                    lock(&desk).seek_to(d, length * f.clamp(0., 1.) as f64);
+                    let f = (f32::from(e.position.x) - bx) / bw;
+                    lock(&seek).seek_to(d, length * f.clamp(0., 1.) as f64);
                     window.refresh();
+                }
+            });
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+                if phase.bubble() {
+                    let was = HOVER.get().is_some_and(|p| b.contains(&p));
+                    let now = b.contains(&e.position);
+                    if now {
+                        HOVER.set(Some(e.position));
+                    } else if was {
+                        HOVER.set(None);
+                    }
+                    if now || was {
+                        window.refresh();
+                    }
                 }
             });
         },
     )
-    .h(px(38.))
+    .h(px(40.))
     .w_full();
-
-    let body = if d == 0 {
-        div().flex_1().flex().gap(px(8.)).child(pads_grid(this, &v, d, l, cx)).child(loops(this, &v, d, l, cx)).child(transport(desk.clone(), &v, d, l)).child(jog(desk.clone(), &v, d, l)).child(switches(&v, s.quantize, d, l, cx))
-    } else {
-        div().flex_1().flex().gap(px(8.)).child(transport(desk.clone(), &v, d, l)).child(jog(desk.clone(), &v, d, l)).child(switches(&v, s.quantize, d, l, cx)).child(loops(this, &v, d, l, cx)).child(pads_grid(this, &v, d, l, cx))
-    };
-    panel(l).flex_1().min_w_0().flex().flex_col().gap(px(6.)).px(px(8.)).py(px(6.)).child(header).child(overview).child(body)
+    div().flex_none().child(strip)
 }
 
-/// The pads as rekordbox lists them: A–H in two columns; the mode under them.
-fn pads_grid(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+thread_local! {
+    static HOVER: Cell<Option<Point<Pixels>>> = const { Cell::new(None) };
+}
+
+/// The pads as rekordbox lists them: A–H in two columns, the mode under them (a click the
+/// next, a right-click every one).
+fn pads_grid(this: &mut WetOwl, v: &DeckView, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
     let mode = this.booth.pad_mode[d];
     let loops: [f64; 8] = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0];
     let jumps: [f64; 8] = [-1.0, 1.0, -2.0, 2.0, -4.0, 4.0, -8.0, 8.0];
+    let parts = wo_deskcore::parts::Part::ALL;
+    let held_fx = match HELD.get() {
+        Some(Held::PadFx(k, i)) if k == d => Some(i),
+        _ => None,
+    };
+    let n = if mode == PadMode::Parts { parts.len() } else { 8 };
     let cell = |i: usize| -> AnyElement {
         let base = div().id(("pad", d * 8 + i)).h(px(23.)).flex().items_center().gap(px(6.)).px(px(4.)).rounded(px(2.)).overflow_hidden();
+        let plain = |b: Stateful<Div>, lit: bool| b.bg(c(if lit { mix(l.raised, LIT, 0.8) } else { l.raised })).when(!lit, |b| b.hover(|s| s.bg(c(mix(l.raised, l.text, 0.08)))));
+        let tag = |w: String, lit: bool| words(w, 10.5, if lit { 0xffffff } else { l.text }).font_weight(FontWeight::SEMIBOLD);
         match mode {
             PadMode::HotCue => {
                 let letter = ((b'A' + i as u8) as char).to_string();
-                let col = v.looks[i].as_ref().and_then(|l| l.rgb).unwrap_or(HOT_CUES[i]);
+                let col = wave::hot_cue_colour(i, v.looks[i].as_ref());
                 let set = v.pads[i];
-                let name = set.map(|p| v.looks[i].as_ref().map(|l| l.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| mmss(p.at)));
-                let sq = div().size(px(14.)).flex_none().rounded(px(2.)).flex().items_center().justify_center().text_size(px(9.5)).font_weight(gpui::FontWeight::SEMIBOLD);
+                let name = set.map(|p| v.looks[i].as_ref().map(|l| l.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| match p.auto {
+                    Some(k) => pad_name(Some(k)).to_uppercase(),
+                    None => mmss(p.at),
+                }));
+                let sq = div().size(px(14.)).flex_none().rounded(px(2.)).flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD);
                 let sq = if set.is_some() { sq.bg(c(col)).text_color(c(0xffffff)) } else { sq.border_1().border_color(c(l.line)).text_color(c(l.muted)) };
-                base.bg(c(l.raised))
-                    .hover(|s| s.bg(c(mix(l.raised, l.text, 0.08))))
+                plain(base, false)
+                    .tooltip(tip(if set.is_some() { "Jump here · shift- or right-click clears" } else { "A hot cue here" }))
                     .child(sq.child(letter))
-                    .child(div().truncate().text_size(px(10.5)).text_color(c(l.text)).children(name))
+                    .child(div().truncate().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(l.text)).children(name))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).clear_pad(d, i);
                         cx.notify();
                     }))
                     .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                         let mut dk = lock(&this.desk);
-                        if e.modifiers().shift {
+                        if e.modifiers().shift && dk.snapshot().decks[d].pads[i].is_some() {
                             dk.clear_pad(d, i);
                         } else {
                             dk.pad(d, i);
@@ -655,9 +1183,8 @@ fn pads_grid(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx
             PadMode::BeatLoop => {
                 let lit = v.looped.is_some() && v.loop_beats == Some(loops[i]);
                 let b = loops[i];
-                let w = if b < 1.0 { format!("1/{}", (1.0 / b).round()) } else { format!("{b}") };
-                base.bg(c(if lit { LIT } else { l.raised }))
-                    .child(words(format!("{w} BEATS"), 10.5, if lit { 0xffffff } else { l.text }))
+                plain(base, lit)
+                    .child(tag(beat_words(b), lit))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).loop_beats(d, b);
                         cx.notify();
@@ -666,20 +1193,36 @@ fn pads_grid(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx
             }
             PadMode::BeatJump => {
                 let b = jumps[i];
-                base.bg(c(l.raised))
-                    .hover(|s| s.bg(c(mix(l.raised, l.text, 0.08))))
-                    .child(words(format!("{} {}", if b < 0.0 { "◀" } else { "▶" }, b.abs()), 10.5, l.text))
+                plain(base, false)
+                    .child(tag(format!("{} {}", if b < 0.0 { "◀" } else { "▶" }, b.abs()), false))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).jump(d, b);
                         cx.notify();
                     }))
                     .into_any_element()
             }
+            PadMode::PadFx => {
+                let (kind, beats, name) = PAD_FX[i];
+                let lit = held_fx == Some(i);
+                let desk = this.desk.clone();
+                plain(base, lit)
+                    .tooltip(tip("Held: the effect on this deck; let go: gone (its echo rings out)"))
+                    .child(tag(name.to_string(), lit))
+                    .on_mouse_down(MouseButton::Left, move |_, window, _| {
+                        if HELD.get().is_none() {
+                            HELD.set(Some(Held::PadFx(d, i)));
+                            lock(&desk).pad_fx(d, kind, beats, true);
+                            window.refresh();
+                        }
+                    })
+                    .into_any_element()
+            }
             PadMode::MemoryCue => match v.memory.get(i).copied() {
-                Some(at) => base
-                    .bg(c(l.raised))
-                    .hover(|s| s.bg(c(mix(l.raised, l.text, 0.08))))
-                    .child(div().size(px(8.)).flex_none().rounded(px(1.)).bg(c(HOT)))
+                Some(at) => plain(base, false)
+                    .child(div().size(px(9.)).flex_none().child(canvas(|_, _, _| (), |b, _, window, _| {
+                        let (x, y, w, h) = fx(b);
+                        poly(window, &[(x, y), (x + w, y), (x + w / 2., y + h)], c(wave::MEMORY));
+                    }).size_full()))
                     .child(words(mmss(at), 10.5, l.text).font_family(mono()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).seek_to(d, at);
@@ -688,25 +1231,54 @@ fn pads_grid(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx
                     .into_any_element(),
                 None => base.bg(c(mix(l.panel, l.raised, 0.4))).into_any_element(),
             },
+            PadMode::Parts => {
+                let p = parts[i];
+                let lit = v.part == p;
+                plain(base, lit)
+                    .child(tag(p.word().to_uppercase(), lit))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        lock(&this.desk).set_part(d, p);
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
         }
     };
-    let col = |k: usize| div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).children((0..4).map(|r| cell(k * 4 + r)));
+    let rows = 4;
+    let cols = n.div_ceil(rows);
+    let grid = div().flex().gap(px(6.)).children((0..cols).map(|k| div().flex_1().min_w_0().flex().flex_col().gap(px(3.)).children((0..rows).filter(|r| k * rows + r < n).map(|r| cell(k * rows + r)).collect::<Vec<_>>())).collect::<Vec<_>>());
     div()
         .flex_1()
         .min_w(px(120.))
         .flex()
         .flex_col()
+        .justify_between()
         .gap(px(4.))
-        .child(div().flex().gap(px(6.)).child(col(0)).child(col(1)))
-        .child(div().flex().when(d == 1, |x| x.justify_end()).child(button(("pad-mode", d), mode.name(), false, LIT, l).gap(px(4.)).child(lumen_ui::controls::symbol("go-down", 9., l.text)).w(px(104.)).on_click(cx.listener(move |this, _, _, cx| {
-            this.booth.pad_mode[d] = this.booth.pad_mode[d].next();
-            cx.notify();
-        }))))
+        .child(grid)
+        .child(
+            div().flex().when(d == 1, |x| x.justify_end()).child(
+                button(("pad-mode", d), mode.name(), false, LIT, l)
+                    .gap(px(4.))
+                    .child(symbol("go-down", 9., l.text))
+                    .w(px(104.))
+                    .h(px(16.))
+                    .tooltip(tip("The pads' mode · right-click: every one"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.booth.pad_mode[d] = this.booth.pad_mode[d].next();
+                        cx.notify();
+                    }))
+                    .on_mouse_down(MouseButton::Right, move |e: &MouseDownEvent, window, cx| {
+                        use lumen_ui::menu::Item;
+                        let items = PadMode::ALL.into_iter().map(|m| Item::new(m.name(), BoothPick(Pick::PadMode(d, m))).checked(m == mode)).collect();
+                        lumen_ui::menu::open(window, e.position, items, cx);
+                    }),
+            ),
+        )
 }
 
 /// The loop box: an auto loop of the length shown (‹ › halve and double), or IN / OUT /
 /// EXIT by hand; AU and MA choose.
-fn loops(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+fn loops(this: &mut WetOwl, v: &DeckView, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
     let manual = this.booth.manual[d];
     let beats = lock(&this.desk).loop_len(d);
     let auto_on = v.looped.is_some() && v.loop_beats.is_some();
@@ -719,11 +1291,11 @@ fn loops(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx: &m
                 div()
                     .flex()
                     .gap(px(3.))
-                    .child(half(("in", d), "IN", v.loop_open, CUE).h(px(40.)).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(half(("in", d), "IN", v.loop_open, CUE).h(px(40.)).tooltip(tip("Loop in here (the cue point too)")).on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).loop_in(d);
                         cx.notify();
                     })))
-                    .child(half(("out", d), "OUT", by_hand, CUE).h(px(40.)).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(half(("out", d), "OUT", by_hand, CUE).h(px(40.)).tooltip(tip("Loop out here: the loop plays")).on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).loop_out(d);
                         cx.notify();
                     }))),
@@ -751,7 +1323,8 @@ fn loops(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx: &m
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(words(shown, 15., if auto_on { CUE } else if l.dark { l.text } else { 0xffffff }).font_family(mono()))
+                    .tooltip(tip("A loop this many beats long from the bar (looping: let go). ‹ › set the length"))
+                    .child(words(shown, 15., if auto_on { CUE } else { 0xE8E8EA }).font_family(mono()).font_weight(FontWeight::SEMIBOLD))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).loop_toggle(d);
                         cx.notify();
@@ -761,11 +1334,11 @@ fn loops(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx: &m
                 div()
                     .flex()
                     .gap(px(3.))
-                    .child(half(("less", d), "‹", false, LIT).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(half(("less", d), "‹", false, LIT).tooltip(tip("The loop half as long")).on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).loop_len_step(d, -1);
                         cx.notify();
                     })))
-                    .child(half(("more", d), "›", false, LIT).on_click(cx.listener(move |this, _, _, cx| {
+                    .child(half(("more", d), "›", false, LIT).tooltip(tip("The loop twice as long")).on_click(cx.listener(move |this, _, _, cx| {
                         lock(&this.desk).loop_len_step(d, 1);
                         cx.notify();
                     }))),
@@ -775,11 +1348,11 @@ fn loops(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx: &m
         div()
             .flex()
             .gap(px(3.))
-            .child(half(("au", d), "AU", !manual, LIT).on_click(cx.listener(move |this, _, _, cx| {
+            .child(half(("au", d), "AU", !manual, LIT).tooltip(tip("Auto beat loop")).on_click(cx.listener(move |this, _, _, cx| {
                 this.booth.manual[d] = false;
                 cx.notify();
             })))
-            .child(half(("ma", d), "MA", manual, LIT).on_click(cx.listener(move |this, _, _, cx| {
+            .child(half(("ma", d), "MA", manual, LIT).tooltip(tip("Manual loop: IN and OUT")).on_click(cx.listener(move |this, _, _, cx| {
                 this.booth.manual[d] = true;
                 cx.notify();
             }))),
@@ -787,7 +1360,7 @@ fn loops(this: &mut WetOwl, v: &wo_deskcore::DeckView, d: usize, l: Look, cx: &m
 }
 
 /// CUE and PLAY, round: CUE ringed orange (held: from the cue and back), PLAY green.
-fn transport(desk: SharedDesk, v: &wo_deskcore::DeckView, d: usize, l: Look) -> Div {
+fn transport(desk: SharedDesk, v: &DeckView, d: usize, l: Look) -> Div {
     let on_cue = v.cue.is_some_and(|c| (c - v.heard).abs() < 0.06) && !v.playing;
     let held = HELD.get() == Some(Held::Cue(d));
     let side = 46.0;
@@ -802,7 +1375,7 @@ fn transport(desk: SharedDesk, v: &wo_deskcore::DeckView, d: usize, l: Look) -> 
         .flex()
         .items_center()
         .justify_center()
-        .child(words("CUE", 11., if on_cue || held { CUE } else { l.text }).font_weight(gpui::FontWeight::SEMIBOLD))
+        .child(words("CUE", 11., if on_cue || held { CUE } else { l.text }).font_weight(FontWeight::SEMIBOLD))
         .on_mouse_down(MouseButton::Left, move |_, window, _| {
             HELD.set(Some(Held::Cue(d)));
             lock(&cue_desk).cue_down(d);
@@ -818,7 +1391,8 @@ fn transport(desk: SharedDesk, v: &wo_deskcore::DeckView, d: usize, l: Look) -> 
         .flex()
         .items_center()
         .justify_center()
-        .child(lumen_ui::controls::symbol(if v.playing { "media-playback-pause" } else { "media-playback-start" }, 16., if v.playing { PLAY } else { l.text }))
+        .tooltip(tip(["Play 1  (1)", "Play 2  (2)"][d]))
+        .child(symbol(if v.playing { "media-playback-pause" } else { "media-playback-start" }, 16., if v.playing { PLAY } else { l.text }))
         .on_click(move |_, window, _| {
             lock(&desk).toggle_play(d);
             window.refresh();
@@ -826,27 +1400,66 @@ fn transport(desk: SharedDesk, v: &wo_deskcore::DeckView, d: usize, l: Look) -> 
     div().w(px(50.)).flex_none().flex().flex_col().items_center().justify_center().gap(px(10.)).child(cue).child(play)
 }
 
-/// The jog ring: the record's turn as a mark going round, the CUE point on the ring, the
-/// tempo in the middle; a hand on the ring is a hand on the record. − / + a tempo step.
-fn jog(desk: SharedDesk, v: &wo_deskcore::DeckView, d: usize, l: Look) -> Div {
+/// The jog ring: the record's turn as a mark going round (a turn every 1.8 s), the CUE point
+/// on the ring, the tempo in the middle; a hand on the ring is a hand on the record. − / + a
+/// tempo step (held: on and on), 0 % back to the record's own tempo slowly.
+fn jog(this: &mut WetOwl, v: &DeckView, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+    let desk = this.desk.clone();
     let (heard, cue, held, playable) = (v.heard, v.cue, v.held, v.record.playable());
     let ring_desk = desk.clone();
-    let side = 140.0;
     let shown = format!("{:.2}", v.bpm);
     let (whole, frac) = shown.split_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((shown.clone(), "00".into()));
     let step_pct = if v.range <= 0.061 { 0.02 } else if v.range <= 0.161 { 0.04 } else { 0.5 };
     let step = step_pct / 100.0 / v.range.max(0.01);
-    let pitch = v.pitch;
-    let tempo_btn = |id: &'static str, w: &'static str, dir: f64| {
+    let (going, can, secs) = {
+        let dk = lock(&desk);
+        (dk.tempo_returning(d), dk.can_return(d), dk.tempo_return_secs())
+    };
+    let can_now = can && (v.pitch.abs() > 1e-6 || going.is_some());
+    let tempo_btn = |id: &'static str, w: &'static str, dir: i8| {
         let desk = desk.clone();
-        button((id, d), w, false, LIT, l).w(px(20.)).h(px(15.)).on_click(move |_, window, _| {
-            lock(&desk).set_pitch(d, (pitch + dir * step).clamp(-1.0, 1.0));
+        button((id, d), w, HELD.get() == Some(Held::Tempo(d, dir)), LIT, l).w(px(20.)).h(px(15.)).tooltip(tip(if dir < 0 { "Slower a step (held: on and on)" } else { "Faster a step (held: on and on)" })).on_mouse_down(MouseButton::Left, move |_, window, _| {
+            let mut dk = lock(&desk);
+            let p = dk.snapshot().decks[d].pitch;
+            dk.set_pitch(d, (p + dir as f64 * step).clamp(-1.0, 1.0));
+            HELD.set(Some(Held::Tempo(d, dir)));
+            TEMPO_SINCE.set(Some(std::time::Instant::now()));
             window.refresh();
         })
     };
+    // held: a step every frame after 0.4 s
+    if let Some(Held::Tempo(k, dir)) = HELD.get()
+        && k == d
+        && TEMPO_SINCE.get().is_some_and(|t| t.elapsed().as_secs_f32() > 0.4)
+    {
+        let mut dk = lock(&desk);
+        let p = dk.snapshot().decks[d].pitch;
+        dk.set_pitch(d, (p + dir as f64 * step).clamp(-1.0, 1.0));
+    }
+    let tip_return = if !can {
+        "Synced: this deck's tempo is the master's (SYNC off to take it back to its own)".to_owned()
+    } else if going.is_some() {
+        "Going back to the record's own tempo: press to stop where it is".to_owned()
+    } else {
+        format!("Back to the record's own tempo (0 %), slowly: over {secs:.0} s (Settings → Tempo return)")
+    };
+    let back = button(("tempo-return", d), "0 %", going.is_some(), LIT, l)
+        .w(px(46.))
+        .h(px(15.))
+        .relative()
+        .tooltip(tip(tip_return))
+        .children(going.map(|k| div().absolute().bottom_0().left_0().h(px(2.)).w(px(46. * k as f32)).bg(c(0xffffff))))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if can_now {
+                lock(&this.desk).tempo_return(d);
+            }
+            cx.notify();
+        }));
+    let side = 146.0;
     div()
         .size(px(side))
         .flex_none()
+        .my_auto()
         .relative()
         .child(
             canvas(
@@ -861,13 +1474,13 @@ fn jog(desk: SharedDesk, v: &wo_deskcore::DeckView, d: usize, l: Look) -> Div {
                     disc(window, point(ctr.x + px(rad * turn.cos()), ctr.y + px(rad * turn.sin())), 3.5, c(if held { CUE } else { l.text }));
                     if let Some(cu) = cue {
                         let a = (cu / 1.8).fract() as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-                        disc(window, point(ctr.x + px(rad * a.cos()), ctr.y + px(rad * a.sin())), 2.5, c(HOT));
+                        disc(window, point(ctr.x + px(rad * a.cos()), ctr.y + px(rad * a.sin())), 2.5, c(wave::MEMORY));
                     }
                     let angle = move |p: Point<Pixels>| f32::from(p.y - ctr.y).atan2(f32::from(p.x - ctr.x));
                     let inside = move |p: Point<Pixels>| {
                         let (dx, dy) = (f32::from(p.x - ctr.x), f32::from(p.y - ctr.y));
                         let r = (dx * dx + dy * dy).sqrt();
-                        r <= rad + 6. && r >= rad * 0.55
+                        r <= rad + 6. && r >= rad * 0.62
                     };
                     let down_desk = ring_desk.clone();
                     window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
@@ -907,24 +1520,20 @@ fn jog(desk: SharedDesk, v: &wo_deskcore::DeckView, d: usize, l: Look) -> Div {
                 .flex_col()
                 .items_center()
                 .justify_center()
-                .gap(px(2.))
-                .child(
-                    div()
-                        .flex()
-                        .items_end()
-                        .font_family(mono())
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(c(l.text))
-                        .child(div().text_size(px(24.)).child(whole))
-                        .child(div().text_size(px(13.)).pb(px(3.)).child(format!(".{frac}"))),
-                )
+                .gap(px(1.))
+                .child(div().flex().items_end().font_family(mono()).font_weight(FontWeight::SEMIBOLD).text_color(c(l.text)).child(div().text_size(px(24.)).child(whole)).child(div().text_size(px(13.)).pb(px(3.)).child(format!(".{frac}"))))
                 .child(words(format!("{:+.1}%", (v.rate - 1.0) * 100.0), 10., l.muted).font_family(mono()))
-                .child(div().flex().gap(px(6.)).mt(px(4.)).child(tempo_btn("slower", "−", -1.0)).child(tempo_btn("faster", "+", 1.0))),
+                .child(div().flex().gap(px(6.)).mt(px(3.)).child(tempo_btn("slower", "−", -1)).child(tempo_btn("faster", "+", 1)))
+                .child(div().mt(px(2.)).child(back)),
         )
 }
 
+thread_local! {
+    static TEMPO_SINCE: Cell<Option<std::time::Instant>> = const { Cell::new(None) };
+}
+
 /// SLIP and Q at the top, MT at the foot.
-fn switches(v: &wo_deskcore::DeckView, quantize: bool, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+fn switches(v: &DeckView, quantize: bool, d: usize, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
     div()
         .w(px(42.))
         .flex_none()
@@ -932,29 +1541,92 @@ fn switches(v: &wo_deskcore::DeckView, quantize: bool, d: usize, l: Look, cx: &m
         .flex_col()
         .gap(px(4.))
         .py(px(4.))
-        .child(button(("slip", d), "SLIP", v.slip, LIT, l).h(px(20.)).on_click(cx.listener(move |this, _, _, cx| {
+        .child(button(("slip", d), "SLIP", v.slip, LIT, l).h(px(20.)).tooltip(tip("Slip: a scratch or a loop let go, the record goes on from where it would have been")).on_click(cx.listener(move |this, _, _, cx| {
             lock(&this.desk).toggle_slip(d);
             cx.notify();
         })))
-        .child(button(("q", d), "Q", quantize, LIT, l).h(px(20.)).on_click(cx.listener(move |this, _, _, cx| {
+        .child(button(("q", d), "Q", quantize, LIT, l).h(px(20.)).tooltip(tip("Quantize: cues and loops set by hand land on the beat")).on_click(cx.listener(move |this, _, _, cx| {
             let mut dk = lock(&this.desk);
             let q = dk.snapshot().quantize;
             dk.set_quantize(!q);
             cx.notify();
         })))
         .child(div().flex_1())
-        .child(button(("mt", d), "MT", v.keylock, LIT, l).h(px(20.)).on_click(cx.listener(move |this, _, _, cx| {
+        .child(button(("mt", d), "MT", v.keylock, LIT, l).h(px(20.)).tooltip(tip("Master tempo: its key stays as its tempo moves")).on_click(cx.listener(move |this, _, _, cx| {
             lock(&this.desk).toggle_keylock(d);
             cx.notify();
         })))
 }
 
-/// The narrow mixer: each channel TRIM, HIGH, MID, LOW, CUE (the headphones), its fader and
-/// meter.
+// ---- the mixer and the strip ----
+
+/// The Auto Gain under TRIM, as rekordbox shows it: "AG −6.2" (by hand ✎); dragged up and
+/// down by hand (kept for the record), double-clicked back to the measured.
+fn gain_tag(desk: SharedDesk, d: usize, a: &AutoGain, on: bool, l: Look) -> Stateful<Div> {
+    let w = match (on, a.db) {
+        (false, _) => "AG off".to_owned(),
+        (true, None) => "AG …".to_owned(),
+        (true, Some(db)) => format!("AG {}{:.1}{}", if db < 0.0 { "−" } else { "+" }, db.abs(), if a.source == Some(Source::Hand) { " ✎" } else { "" }),
+    };
+    let t = if !on {
+        "Auto Gain is off (Settings › Booth)".to_owned()
+    } else if let Some(db) = a.db {
+        let measured = a.lufs.map(|l| format!(", measured at {l:.1} LUFS")).unwrap_or_default();
+        let whose = match a.source {
+            Some(Source::Hand) => "set by hand",
+            Some(Source::House) => "the house's measurement (this Desk's own on the way)",
+            _ => "brought to −14 LUFS",
+        };
+        format!("Auto Gain {db:+.1} dB: {whose}{measured}.\nDrag up or down to set it for this record (kept) · double-click: the measured value again")
+    } else {
+        "Auto Gain: the record is being measured".to_owned()
+    };
+    let col = if a.source == Some(Source::Hand) { HAND } else { l.muted };
+    let db = a.db.unwrap_or(0.0);
+    let reset = desk.clone();
+    let drag_desk = desk.clone();
+    div()
+        .id(("gain", d))
+        .tooltip(tip(t))
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(words("TRIM", 7., l.muted))
+        .child(words(w, 7., col))
+        .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, _| {
+            if !on {
+                return;
+            }
+            if e.click_count >= 2 {
+                lock(&reset).set_auto_gain(d, None);
+            } else {
+                HELD.set(Some(Held::Gain(d, f32::from(e.position.y), db)));
+            }
+            window.refresh();
+        })
+        .child(canvas(|_, _, _| (), move |_, _, window, _| {
+            let desk = drag_desk.clone();
+            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
+                if let Some(Held::Gain(k, y0, db0)) = HELD.get()
+                    && phase.bubble()
+                    && k == d
+                {
+                    let fine = e.modifiers.shift;
+                    let now = db0 - (f32::from(e.position.y) - y0) * if fine { 0.02 } else { 0.1 };
+                    lock(&desk).set_auto_gain(d, Some((now * 10.0).round() / 10.0));
+                    window.refresh();
+                }
+            });
+        }).size_0())
+}
+
+/// The narrow mixer: each channel TRIM (its Auto Gain under it), HIGH, MID, LOW, CUE (the
+/// headphones), its fader and meter.
 fn mixer(desk: SharedDesk, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+    let phones = lock(&desk).audio_view().headphones;
     let channel = |d: usize| {
         let v = &s.decks[d];
-        let k = |i: usize, name: &'static str, val: f32, bip: bool| {
+        let k = |i: usize, name: AnyElement, val: f32, bip: bool| {
             let desk = desk.clone();
             div()
                 .flex()
@@ -969,8 +1641,9 @@ fn mixer(desk: SharedDesk, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>
                         _ => dk.set_eq(d, 0, nv),
                     }
                 }))
-                .child(words(name, 7., l.muted))
+                .child(name)
         };
+        let label = |w: &'static str| words(w, 7., l.muted).into_any_element();
         let fader_desk = desk.clone();
         div()
             .flex_1()
@@ -978,14 +1651,21 @@ fn mixer(desk: SharedDesk, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>
             .flex_col()
             .items_center()
             .gap(px(1.))
-            .child(k(0, "TRIM", v.gain, false))
-            .child(k(1, "HIGH", v.eq[2], true))
-            .child(k(2, "MID", v.eq[1], true))
-            .child(k(3, "LOW", v.eq[0], true))
-            .child(button(("phones", d), "CUE", v.headphones, CUE, l).w(px(40.)).h(px(16.)).mt(px(2.)).on_click(cx.listener(move |this, _, _, cx| {
-                lock(&this.desk).toggle_headphones(d);
-                cx.notify();
-            })))
+            .child(k(0, gain_tag(desk.clone(), d, &v.auto_gain, s.auto_gain_on, l).into_any_element(), v.gain, false))
+            .child(k(1, label("HIGH"), v.eq[2], true))
+            .child(k(2, label("MID"), v.eq[1], true))
+            .child(k(3, label("LOW"), v.eq[0], true))
+            .child(
+                button(("phones", d), "CUE", v.headphones, CUE, l)
+                    .w(px(40.))
+                    .h(px(16.))
+                    .mt(px(2.))
+                    .tooltip(tip(if phones { "In the headphones, before the fader" } else { "In the headphones (Settings › Sound: a headphones output first)" }))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        lock(&this.desk).toggle_headphones(d);
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
                     .flex_1()
@@ -993,33 +1673,67 @@ fn mixer(desk: SharedDesk, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>
                     .flex()
                     .gap(px(4.))
                     .py(px(3.))
-                    .child(slide(100 + d as u32, v.fader, true, l, move |nv| lock(&fader_desk).set_fader(d, nv)).w(px(22.)).h_full())
-                    .child(meter(level(v.peak), true, l).w(px(4.)).h_full()),
+                    .child(slide(100 + d as u32, v.fader, true, None, l, move |nv| lock(&fader_desk).set_fader(d, nv)).w(px(22.)).h_full())
+                    .child(meter(level(v.peak), true, 12, l).w(px(4.)).h_full()),
             )
     };
     panel(l).w(px(104.)).flex_none().flex().py(px(4.)).child(channel(0)).child(div().w(px(1.)).bg(c(l.line)).my(px(6.))).child(channel(1))
 }
 
-/// The strip under the decks: the crossfader (its assign either side), REC, the master's
-/// level and meters.
-fn strip(desk: SharedDesk, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
-    let assign = s.crossfader_assign;
+/// The strip under the decks: the headphones' blend and level, the crossfader (its assign
+/// either side), REC, the master's level and meters.
+fn strip(this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+    let desk = this.desk.clone();
+    let audio = lock(&desk).audio_view();
     let side = |sd: XfSide| {
         div().flex().gap(px(2.)).children((0..2).map(|dk| {
-            let on = assign[dk] == sd;
-            button(SharedString::from(format!("xf-{}-{dk}", sd == XfSide::Left)), (dk + 1).to_string(), on, LIT, l).w(px(24.)).h(px(20.)).on_click(cx.listener(move |this, _, _, cx| {
-                let mut d = lock(&this.desk);
-                let mut a = d.snapshot().crossfader_assign;
-                a[dk] = if a[dk] == sd { XfSide::Thru } else { sd };
-                d.set_crossfader_assign(a);
-                cx.notify();
-            }))
+            let on = s.crossfader_assign[dk] == sd;
+            button(SharedString::from(format!("xf-{}-{dk}", sd == XfSide::Left)), (dk + 1).to_string(), on, LIT, l)
+                .w(px(24.))
+                .h(px(20.))
+                .tooltip(tip(format!("Deck {} on the crossfader's {} (again: THRU)", dk + 1, if sd == XfSide::Left { "left" } else { "right" })))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let mut d = lock(&this.desk);
+                    let mut a = d.snapshot().crossfader_assign;
+                    a[dk] = if a[dk] == sd { XfSide::Thru } else { sd };
+                    d.set_crossfader_assign(a);
+                    drop(d);
+                    this.prefs.crossfader_off = false;
+                    this.prefs.crossfader_assign = a;
+                    this.prefs.save();
+                    cx.notify();
+                }))
         }))
     };
     let xf_desk = desk.clone();
     let lvl_desk = desk.clone();
+    let mix_desk = desk.clone();
+    let hl_desk = desk.clone();
     let rec = lock(&desk).recording();
     let (lp, rp) = (s.decks[0].peak_lr.0.max(s.decks[1].peak_lr.0), s.decks[0].peak_lr.1.max(s.decks[1].peak_lr.1));
+    let phones = (!audio.console_mixes).then(|| {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(symbol("audio-headphones", 15., if audio.headphones { l.muted } else { mix(l.muted, l.panel, 0.5) }))
+            .child(knob(301, audio.prefs.head_mix, false, 0.0, l, move |v| lock(&mix_desk).set_head_mix(v)))
+            .child(words("MIX", 9., l.muted).font_weight(FontWeight::SEMIBOLD))
+            .child(knob(302, audio.prefs.head_level, false, 0.75, l, move |v| lock(&hl_desk).set_head_level(v)))
+            .child(words("LEVEL", 9., l.muted).font_weight(FontWeight::SEMIBOLD))
+    });
+    let xf: AnyElement = if s.crossfader_off {
+        div().w(px(220.)).h(px(28.)).flex().items_center().justify_center().child(words("CROSSFADER OFF", 9.5, l.muted)).into_any_element()
+    } else {
+        slide(200, s.crossfader, false, Some(0.5), l, move |x| {
+            let mut d = lock(&xf_desk);
+            d.set_auto(false);
+            d.hand_crossfader(x);
+        })
+        .w(px(220.))
+        .h(px(28.))
+        .into_any_element()
+    };
     panel(l)
         .flex_none()
         .h(px(38.))
@@ -1027,22 +1741,36 @@ fn strip(desk: SharedDesk, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>
         .flex()
         .items_center()
         .gap(px(12.))
+        .children(phones)
         .child(div().flex_1())
         .child(side(XfSide::Left))
-        .child(slide(200, s.crossfader, false, l, move |x| {
-            let mut d = lock(&xf_desk);
-            d.set_auto(false);
-            d.hand_crossfader(x);
-        }).w(px(220.)).h(px(28.)))
+        .child(xf)
         .child(side(XfSide::Right))
         .child(div().flex_1())
+        .when(rec.on, |x| x.child(div().size(px(7.)).rounded_full().bg(c(0xE5202A))))
         .child(
-            button("rec", if rec.on { format!("{}:{:02}", rec.seconds as u64 / 60, rec.seconds as u64 % 60) } else { "REC".into() }, rec.on, 0xC8342C, l).w(px(56.)).h(px(22.)).on_click(cx.listener(|this, _, _, cx| {
-                lock(&this.desk).toggle_recording();
-                cx.notify();
-            })),
+            button("rec", if rec.on { format!("{}:{:02}", rec.seconds as u64 / 60, rec.seconds as u64 % 60) } else { "REC".into() }, rec.on, 0xC8342C, l)
+                .w(px(56.))
+                .h(px(22.))
+                .tooltip(tip(if rec.on { "Recording the master: stop" } else { "Record the master (into Music / WetOwl recordings)" }))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let mut d = lock(&this.desk);
+                    d.toggle_recording();
+                    if !d.recording().on {
+                        let said = match d.last_recording() {
+                            Some(Ok(path)) => Some(format!("Recorded: {}", path.display())),
+                            Some(Err(why)) => Some(format!("The recording failed: {why}")),
+                            None => None,
+                        };
+                        drop(d);
+                        if let Some(s) = said {
+                            this.toast(s);
+                        }
+                    }
+                    cx.notify();
+                })),
         )
-        .child(words("MASTER OUT", 10., l.muted).font_weight(gpui::FontWeight::SEMIBOLD))
+        .child(words("MASTER OUT", 10., l.muted).font_weight(FontWeight::SEMIBOLD))
         .child(knob(300, s.master_level, false, 0.75, l, move |nv| lock(&lvl_desk).set_master_level(nv)))
-        .child(div().w(px(160.)).flex().flex_col().gap(px(3.)).child(meter(level(lp), false, l).h(px(4.)).w_full()).child(meter(level(rp), false, l).h(px(4.)).w_full()))
+        .child(div().w(px(160.)).flex().flex_col().gap(px(3.)).child(meter(level(lp), false, 0, l).h(px(4.)).w_full()).child(meter(level(rp), false, 0, l).h(px(4.)).w_full()))
 }

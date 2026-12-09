@@ -15,6 +15,8 @@ mod frames;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod music;
+mod paint;
+mod wave;
 mod prefs;
 mod wake;
 
@@ -96,6 +98,10 @@ pub struct WetOwl {
     /// The row the track menu was opened on.
     pub menu_target: Option<(usize, wo_deskcore::Record)>,
     pub booth: booth::BoothState,
+    /// The Desk's settings (desk.json, the egui Desk's too).
+    pub prefs: wo_deskcore::Prefs,
+    /// What was said lately, each until its time is up.
+    pub toasts: Vec<(String, Instant)>,
 }
 
 impl WetOwl {
@@ -128,9 +134,19 @@ impl WetOwl {
             covers: covers::Covers::default(),
             menu_target: None,
             booth: booth::BoothState::default(),
+            prefs: wo_deskcore::Prefs::read(),
+            toasts: Vec::new(),
         };
         w.set_page(page, cx);
         w
+    }
+
+    /// Says `s` for a few seconds at the window's foot.
+    pub fn toast(&mut self, s: impl Into<String>) {
+        self.toasts.push((s.into(), Instant::now()));
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
     }
 
     /// Up / down a row in a song list, kept in view.
@@ -186,8 +202,11 @@ impl Render for WetOwl {
             Page::ListenNow => music::listen_now(self, &snap, cx).into_any_element(),
             Page::Songs | Page::Playlist { .. } | Page::Search(_) => music::songs(self, &snap, cx).into_any_element(),
             Page::Booth => {
+                if let Some(z) = booth::ZOOM.take() {
+                    self.booth.zoom = z;
+                }
                 let browser = music::songs(self, &snap, cx);
-                booth::page(self, &snap, browser, cx)
+                booth::page(self, &snap, browser, None, cx)
             }
         };
         let item = |id: SharedString, sym: &str, label: SharedString, page: Page, current: &Page| {
@@ -215,6 +234,7 @@ impl Render for WetOwl {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_track_do))
             .on_action(cx.listener(Self::on_set_fade))
+            .on_action(cx.listener(Self::on_booth_pick))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
                 lock(&this.desk).list_toggle_play();
                 cx.notify();
@@ -268,8 +288,59 @@ impl Render for WetOwl {
                             .child(self.frames.summary()),
                     ),
             )
+            .child(toasts(&mut self.toasts))
             .child(lumen_ui::glass::layer())
     }
+}
+
+/// What was said lately, at the window's foot (each 4 s).
+fn toasts(t: &mut Vec<(String, Instant)>) -> gpui::AnyElement {
+    t.retain(|(_, at)| at.elapsed() < Duration::from_secs(4));
+    if t.is_empty() {
+        return div().into_any_element();
+    }
+    div()
+        .absolute()
+        .bottom(px(48.))
+        .left_0()
+        .right_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.))
+        .children(t.iter().map(|(s, _)| {
+            div()
+                .px(px(14.))
+                .py(px(7.))
+                .rounded(px(10.))
+                .bg(gpui::rgba(pal().menu_solid))
+                .border_1()
+                .border_color(gpui::rgba(pal().separator))
+                .shadow_lg()
+                .text_size(px(12.5))
+                .text_color(rgb(pal().text))
+                .child(s.clone())
+        }))
+        .into_any_element()
+}
+
+/// Following rekordbox when the settings say so (or `--follow rekordbox`): the music
+/// folders and rkbx_link the settings chose (`--music <dir>`… instead, for this run) and
+/// `--rkbx <addr>`.
+fn follow_options(prefs: &wo_deskcore::Prefs, args: &[String]) -> Option<wo_deskcore::FollowOptions> {
+    let after = |name: &str| args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect::<Vec<_>>();
+    if !prefs.follow_rekordbox && !after("--follow").iter().any(|v| v == "rekordbox") {
+        return None;
+    }
+    let mut o = wo_deskcore::FollowOptions { music: prefs.music(), rkbx_link: prefs.rkbx_link.clone(), ..Default::default() };
+    let music: Vec<std::path::PathBuf> = after("--music").into_iter().map(Into::into).collect();
+    if !music.is_empty() {
+        o.music = music;
+    }
+    if let Some(addr) = after("--rkbx").pop() {
+        o.addr = addr;
+    }
+    Some(o)
 }
 
 /// The Desk's own clock, as the egui Desk's: a tick every few ms (sooner when a controller
@@ -324,7 +395,22 @@ fn main() {
         }
     }
 
-    let desk: SharedDesk = Arc::new(Mutex::new(Desk::open(autoplay)));
+    // the settings the egui Desk keeps (desk.json): following rekordbox, the crossfader, Auto
+    // Gain, the Auto DJ's fade and order, the tempo's way back
+    let prefs = wo_deskcore::Prefs::read();
+    let mut desk = match follow_options(&prefs, &args) {
+        Some(o) => Desk::open_following(o).unwrap_or_else(|e| {
+            eprintln!("follow: {e}; opening as usual");
+            Desk::open(autoplay)
+        }),
+        None => Desk::open(autoplay),
+    };
+    desk.set_crossfader_assign(prefs.xf_assign());
+    desk.set_auto_gain_on(prefs.auto_gain);
+    desk.set_fade_secs(prefs.auto_dj_fade);
+    desk.set_tempo_return_secs(prefs.tempo_return_secs);
+    desk.set_in_order(prefs.auto_dj_in_order);
+    let desk: SharedDesk = Arc::new(Mutex::new(desk));
     // --play-bench (with --autoplay): the bench's records played as a list in order, for
     // screenshots of Music without a house
     if args.iter().any(|a| a == "--play-bench") {

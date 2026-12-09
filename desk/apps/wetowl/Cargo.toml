@@ -15,6 +15,9 @@ wo-house = { path = "../../crates/wo-house" }
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # the system's Now Playing / media keys (MPRIS) and the single-instance door
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
