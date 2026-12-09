@@ -32,6 +32,18 @@ const BASE: &str = match option_env!("WO_UPDATE_BASE") {
     Some(b) => b,
     None => "https://github.com/MCDuckler/muse/releases/download",
 };
+/// The program's name in its download (wetowl-desk; the unified app's builds set
+/// WO_UPDATE_EXE=wetowl).
+const EXE: &str = match option_env!("WO_UPDATE_EXE") {
+    Some(e) => e,
+    None => "wetowl-desk",
+};
+
+/// The program's file name here (`.exe` on Windows).
+fn exe_file() -> String {
+    if cfg!(windows) { format!("{EXE}.exe") } else { EXE.to_owned() }
+}
+
 /// How often a running Desk looks again.
 const EVERY: Duration = Duration::from_secs(4 * 3600);
 /// The first look, a little after the start (the Desk busy loading first).
@@ -175,7 +187,7 @@ impl Install {
         if cfg!(target_os = "macos") {
             self.root.clone()
         } else {
-            self.root.join(if cfg!(windows) { "wetowl-desk.exe" } else { "wetowl-desk" })
+            self.root.join(exe_file())
         }
     }
 }
@@ -425,7 +437,7 @@ fn payload(out: &Path) -> Result<PathBuf, String> {
             let mut next = vec![];
             for d in look {
                 for e in entries(&d) {
-                    if e.is_dir() && e.extension().is_some_and(|x| x == "app") && e.join("Contents/MacOS/wetowl-desk").is_file() {
+                    if e.is_dir() && e.extension().is_some_and(|x| x == "app") && e.join("Contents/MacOS").join(EXE).is_file() {
                         return Ok(e);
                     }
                     if e.is_dir() {
@@ -437,10 +449,10 @@ fn payload(out: &Path) -> Result<PathBuf, String> {
         }
         Err("the download holds no WetOwl Desk.app".into())
     } else {
-        let name = if cfg!(windows) { "wetowl-desk.exe" } else { "wetowl-desk" };
+        let name = exe_file();
         let mut d = out.to_path_buf();
         for _ in 0..2 {
-            if d.join(name).is_file() {
+            if d.join(&name).is_file() {
                 return Ok(d);
             }
             match entries(&d).as_slice() {

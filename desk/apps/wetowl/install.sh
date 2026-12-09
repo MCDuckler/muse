@@ -5,6 +5,8 @@
 #   install.sh [PATH-TO-BINARY]   (default: target/release/wetowl, or $CARGO_TARGET_DIR's)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
+# (unpacked from the release's tarball: the binary beside this script)
+if [ -z "${1:-}" ] && [ -x "$here/wetowl" ]; then set -- "$here/wetowl"; fi
 bin=${1:-${CARGO_TARGET_DIR:-$here/target}/release/wetowl}
 [ -x "$bin" ] || { echo "no binary at $bin (cargo build --release first)"; exit 1; }
 dest=$HOME/.local/opt/wetowl-app

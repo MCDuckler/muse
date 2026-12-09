@@ -365,7 +365,10 @@ impl Render for WetOwl {
                     }),
             )
             .children(overlays::view(self, window, cx))
-            .child(toasts(&mut self.toasts))
+            .child({
+                overlays::update_note(self);
+                toasts(&mut self.toasts)
+            })
             .child(lumen_ui::glass::layer())
     }
 }
@@ -505,6 +508,9 @@ fn main() {
     #[cfg(target_os = "linux")]
     mpris::start(desk.clone(), wake::Wake);
 
+    // a newer build fetched last time goes in now (and is started instead of this one)
+    wo_update::at_start();
+    let _ = UPDATES.set(wo_update::Updater::start());
     lumen_ui::app::application().run(move |cx: &mut App| {
         lumen_ui::app::init(cx);
         if prefs::rekordbox_look() && std::env::var_os("LUMEN_UI_MODE").is_none() {
@@ -590,4 +596,13 @@ fn main() {
         cx.activate(true);
     });
     stop.store(true, Ordering::Relaxed);
+    // "Restart now" in the settings: the window gone, the update in, the new WetOwl started
+    if UPDATES.get().is_some_and(wo_update::Updater::restarting)
+        && let Err(e) = wo_update::relaunch_into_update()
+    {
+        eprintln!("updates: {e}");
+    }
 }
+
+/// Keeping this build up to date (off for a build made by hand).
+pub static UPDATES: std::sync::OnceLock<wo_update::Updater> = std::sync::OnceLock::new();

@@ -390,7 +390,39 @@ fn general(this: &mut WetOwl, l: Look, cx: &mut Context<WetOwl>) -> Div {
             l,
         ))
         .child(div().h(px(16.)))
-        .child(faint(format!("WetOwl {} · {}", env!("CARGO_PKG_VERSION"), build.words()), l))
+        .child({
+            // the build, and keeping it up to date
+            let state = crate::UPDATES.get().map(wo_update::Updater::state);
+            let on = state.as_ref().is_some_and(|s| !matches!(s, wo_update::State::Off(_)));
+            let ready = matches!(state, Some(wo_update::State::Ready(_)));
+            let busy = matches!(state, Some(wo_update::State::Checking | wo_update::State::Fetching(..)));
+            let said = state.as_ref().map_or_else(|| "updates off".into(), wo_update::State::words);
+            if busy {
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                    let _ = this.update(cx, |_, cx| cx.notify());
+                })
+                .detach();
+            }
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .child(div().flex_1().min_w_0().child(faint(format!("WetOwl {} · {} · {said}", env!("CARGO_PKG_VERSION"), build.words()), l)))
+                .when(on, |d| {
+                    d.child(button("set-update", if ready { "RESTART NOW" } else { "CHECK FOR UPDATES" }, ready, LIT, l).w(px(150.)).h(px(26.)).when(busy, |b| b.opacity(0.5)).tooltip(tip(said.clone())).on_click(cx.listener(move |_, _, _, cx| {
+                        let Some(u) = crate::UPDATES.get() else { return };
+                        if ready {
+                            if u.restart() {
+                                cx.quit();
+                            }
+                        } else if !busy {
+                            u.check_now();
+                        }
+                        cx.notify();
+                    })))
+                })
+        })
 }
 
 /// Where the sound goes, the headphones; the booth; the waveforms.
@@ -1253,4 +1285,16 @@ fn rekordbox(this: &mut WetOwl, l: Look, cx: &mut Context<WetOwl>) -> Stateful<D
         .child(needs)
         .children(decks)
         .child(faint("Before the set: analyse every track in rekordbox, with phrase analysis on (Preferences → Analysis → Track Analysis Setting). A track loaded before its analysis finished: load it again. The DDJ's faders are not read yet: the show takes the playing deck, both in a blend.", l))
+}
+
+/// A newer build fetched: said once.
+pub fn update_note(this: &mut WetOwl) {
+    static SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+    if let Some(wo_update::State::Ready(m)) = crate::UPDATES.get().map(wo_update::Updater::state) {
+        let mut said = SAID.lock().unwrap_or_else(|e| e.into_inner());
+        if said.as_ref() != Some(&m.stamp) {
+            this.toast(format!("A newer WetOwl ({}) is ready: it goes in at the next start, or now with Settings › Restart now", wo_update::pretty_stamp(&m.stamp)));
+            *said = Some(m.stamp);
+        }
+    }
 }

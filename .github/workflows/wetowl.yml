@@ -3,6 +3,8 @@
 # and lock until the egui Desk is gone (desk/Cargo.toml's exclude), so its own workflow.
 # - windows: built, started on WARP for a few seconds (frame stats in the log), zipped as an
 #   artifact for a real-PC try.
+# - both stamped for the updater (wo-update, WO_UPDATE_EXE=wetowl); pushes to desk publish the
+#   rolling releases wetowl-windows / wetowl-linux with their manifests.
 # - linux: built (Wayland; the run is tested in a nested Lumen locally).
 name: WetOwl
 
@@ -16,6 +18,9 @@ jobs:
   windows:
     runs-on: windows-latest
     timeout-minutes: 90
+    env:
+      WO_UPDATE_CHANNEL: wetowl-windows
+      WO_UPDATE_EXE: wetowl
     defaults:
       run:
         working-directory: desk/apps/wetowl
@@ -25,6 +30,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desk/apps/wetowl
+      - name: Build stamp (the updater compares it)
+        shell: bash
+        run: |
+          echo "WO_BUILD_STAMP=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+          echo "WO_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release
       - name: Smoke — the window opens and draws (WARP, no GPU here)
@@ -45,10 +55,33 @@ jobs:
         with:
           name: wetowl-windows
           path: desk/apps/wetowl/wetowl-windows.zip
+      - name: Published for download (rolling release wetowl-windows)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/desk'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=wetowl-windows
+          file=wetowl-windows.zip
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" \
+            --prerelease --latest=false --target "${{ github.event.repository.default_branch }}" \
+            --title "WetOwl for Windows (rolling)" \
+            --notes "The newest WetOwl (music player and DJ desk) for Windows, from the desk branch."
+          gh release upload "$tag" "$file" --clobber
+          # the manifest the updater reads (after the download it names)
+          size=$(wc -c < "$file" | tr -d ' ')
+          sum=$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | cut -d' ' -f1)
+          printf '{"commit":"%s","stamp":"%s","asset":"%s","size":%s,"sha256":"%s"}\n' "$WO_BUILD_COMMIT" "$WO_BUILD_STAMP" "$(basename "$file")" "$size" "$sum" > "$tag.json"
+          cat "$tag.json"
+          gh release upload "$tag" "$tag.json" --clobber
+          gh release edit "$tag" --notes "Build $WO_BUILD_STAMP $WO_BUILD_COMMIT. The newest WetOwl for Windows, from the desk branch: download $file, unpack it anywhere, run wetowl.exe. It updates itself: a newer build is fetched in the background and goes in at the next start (Settings › Restart now does it at once)."
 
   linux:
     runs-on: ubuntu-22.04
     timeout-minutes: 90
+    env:
+      WO_UPDATE_CHANNEL: wetowl-linux
+      WO_UPDATE_EXE: wetowl
     defaults:
       run:
         shell: bash
@@ -62,5 +95,40 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q cmake ninja-build pkg-config libasound2-dev libudev-dev libegl-dev libgl-dev libxkbcommon-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libssl-dev
+      - name: Build stamp (the updater compares it)
+        shell: bash
+        run: |
+          echo "WO_BUILD_STAMP=$(date -u +%Y%m%d%H%M)" >> "$GITHUB_ENV"
+          echo "WO_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release
+      - name: Package
+        run: |
+          mkdir -p pkg/wetowl
+          cp target/release/wetowl pkg/wetowl/
+          cp install.sh pkg/wetowl/ && mkdir -p pkg/wetowl/data && cp data/io.wetowl.WetOwl.desktop pkg/wetowl/data/
+          tar -czf wetowl-linux.tar.gz -C pkg wetowl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wetowl-linux
+          path: desk/apps/wetowl/wetowl-linux.tar.gz
+      - name: Published for download (rolling release wetowl-linux)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/desk'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=wetowl-linux
+          file=wetowl-linux.tar.gz
+          gh release view "$tag" >/dev/null 2>&1 || gh release create "$tag" \
+            --prerelease --latest=false --target "${{ github.event.repository.default_branch }}" \
+            --title "WetOwl for Linux (rolling)" \
+            --notes "The newest WetOwl (music player and DJ desk) for Linux, from the desk branch."
+          gh release upload "$tag" "$file" --clobber
+          # the manifest the updater reads (after the download it names)
+          size=$(wc -c < "$file" | tr -d ' ')
+          sum=$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | cut -d' ' -f1)
+          printf '{"commit":"%s","stamp":"%s","asset":"%s","size":%s,"sha256":"%s"}\n' "$WO_BUILD_COMMIT" "$WO_BUILD_STAMP" "$(basename "$file")" "$size" "$sum" > "$tag.json"
+          cat "$tag.json"
+          gh release upload "$tag" "$tag.json" --clobber
+          gh release edit "$tag" --notes "Build $WO_BUILD_STAMP $WO_BUILD_COMMIT. The newest WetOwl for Linux, from the desk branch: download $file, unpack it anywhere, run wetowl/wetowl (or wetowl/install.sh for a launcher). It updates itself: a newer build is fetched in the background and goes in at the next start (Settings › Restart now does it at once)."
