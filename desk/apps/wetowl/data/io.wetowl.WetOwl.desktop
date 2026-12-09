@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=WetOwl Music
+GenericName=Music
+Comment=Music player and DJ desk
+Exec=@BIN@ %U
+Icon=io.wetowl.desk
+Terminal=false
+Categories=AudioVideo;Audio;Player;Music;
+StartupWMClass=io.wetowl.WetOwl
+Actions=Listen;Booth;
+
+[Desktop Action Listen]
+Name=Listen Now
+Exec=@BIN@ --page music
+
+[Desktop Action Booth]
+Name=Booth
+Exec=@BIN@ --page booth

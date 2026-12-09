@@ -17,6 +17,71 @@ use wo_deskcore::{Record, Repeat, Snapshot};
 
 use crate::{SharedDesk, WetOwl, lock};
 
+/// What the track menu does with the record it was opened on (WetOwl::menu_target).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Do {
+    PlayNow,
+    PlayNext,
+    AddToQueue,
+    /// Onto deck A (0) or B (1) in the booth.
+    Load(usize),
+    /// Into the Auto DJ's hand queue.
+    AutoDj,
+    AddToPlaylist(i64),
+}
+
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wetowl, no_json)]
+pub struct TrackDo(pub Do);
+
+impl WetOwl {
+    pub fn on_track_do(&mut self, a: &TrackDo, _: &mut Window, cx: &mut Context<Self>) {
+        let Some((i, rec)) = self.menu_target.clone() else { return };
+        let mut d = lock(&self.desk);
+        match a.0 {
+            Do::PlayNow => {
+                drop(d);
+                play_from(self, i);
+            }
+            Do::PlayNext | Do::AddToQueue if d.player().is_none() => {
+                // nothing in order yet: this one starts it
+                d.play_list(self.page.title(), vec![rec], 0);
+            }
+            Do::PlayNext => d.list_play_next(rec),
+            Do::AddToQueue => d.list_add(rec),
+            Do::Load(slot) => d.load(slot, rec),
+            Do::AutoDj => d.queue_add(rec),
+            Do::AddToPlaylist(id) => d.add_to_playlist(id, &rec),
+        }
+        cx.notify();
+    }
+
+    /// The track menu on row `i` (right-click), at `at`.
+    fn track_menu(&mut self, i: usize, rec: Record, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use lumen_ui::menu::Item;
+        let playlists = lock(&self.desk).library().playlists.clone();
+        self.menu_target = Some((i, rec));
+        self.selected = Some(i);
+        let mut items = vec![
+            Item::new("Play", TrackDo(Do::PlayNow)).key("Enter"),
+            Item::new("Play Next", TrackDo(Do::PlayNext)),
+            Item::new("Add to Queue", TrackDo(Do::AddToQueue)),
+            Item::Separator,
+            Item::new("Load to Deck A", TrackDo(Do::Load(0))),
+            Item::new("Load to Deck B", TrackDo(Do::Load(1))),
+            Item::new("Hand to the Auto DJ", TrackDo(Do::AutoDj)),
+        ];
+        if !playlists.is_empty() {
+            items.push(Item::Separator);
+            for p in playlists.iter().filter(|p| p.kind.as_deref() != Some("station")).take(8) {
+                items.push(Item::new(format!("Add to “{}”", p.name), TrackDo(Do::AddToPlaylist(p.id))));
+            }
+        }
+        lumen_ui::menu::open(window, at, items, cx);
+        cx.notify();
+    }
+}
+
 pub fn mmss(s: f64) -> String {
     let s = s.max(0.0) as u64;
     format!("{}:{:02}", s / 60, s % 60)
@@ -108,6 +173,10 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
                         .child(list::cell(COL_BPM, sel).flex().justify_end().child(if r.bpm > 0.0 { format!("{:.0}", r.bpm) } else { String::new() }))
                         .child(list::cell(COL_KEY, sel).child(r.key.clone()))
                         .child(list::cell(COL_TIME, sel).flex().justify_end().child(if r.seconds > 0 { mmss(r.seconds as f64) } else { String::new() }))
+                        .on_mouse_down(MouseButton::Right, {
+                            let r = r.clone();
+                            cx.listener(move |this, e: &MouseDownEvent, window, cx| this.track_menu(i, r.clone(), e.position, window, cx))
+                        })
                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                             this.selected = Some(i);
                             if e.click_count() >= 2 {

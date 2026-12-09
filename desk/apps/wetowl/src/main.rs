@@ -87,6 +87,8 @@ pub struct WetOwl {
     pub songs_scroll: UniformListScrollHandle,
     pub selected: Option<usize>,
     pub covers: covers::Covers,
+    /// The row the track menu was opened on.
+    pub menu_target: Option<(usize, wo_deskcore::Record)>,
 }
 
 impl WetOwl {
@@ -110,6 +112,7 @@ impl WetOwl {
             songs_scroll: UniformListScrollHandle::new(),
             selected: None,
             covers: covers::Covers::default(),
+            menu_target: None,
         };
         w.set_page(page, cx);
         w
@@ -174,6 +177,7 @@ impl Render for WetOwl {
         chrome::window_root()
             .key_context("WetOwl")
             .track_focus(&self.focus)
+            .on_action(cx.listener(Self::on_track_do))
             .child(sidebar)
             .child(
                 chrome::main_column()
