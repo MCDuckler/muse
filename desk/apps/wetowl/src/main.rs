@@ -10,6 +10,7 @@
 //! playing), `--smoke SECS` (quit after SECS, printing frame stats), `--size WxH`.
 
 mod booth;
+mod browser;
 mod covers;
 mod frames;
 #[cfg(target_os = "linux")]
@@ -98,6 +99,8 @@ pub struct WetOwl {
     /// The row the track menu was opened on.
     pub menu_target: Option<(usize, wo_deskcore::Record)>,
     pub booth: booth::BoothState,
+    /// The booth's browser.
+    pub crate_: browser::Crate,
     /// The Desk's settings (desk.json, the egui Desk's too).
     pub prefs: wo_deskcore::Prefs,
     /// What was said lately, each until its time is up.
@@ -134,6 +137,7 @@ impl WetOwl {
             covers: covers::Covers::default(),
             menu_target: None,
             booth: booth::BoothState::default(),
+            crate_: browser::Crate::new(window, cx),
             prefs: wo_deskcore::Prefs::read(),
             toasts: Vec::new(),
         };
@@ -151,6 +155,9 @@ impl WetOwl {
 
     /// Up / down a row in a song list, kept in view.
     fn move_selection(&mut self, by: i64, cx: &mut Context<Self>) {
+        if self.page == Page::Booth {
+            return self.crate_step(by, cx);
+        }
         if !self.page.is_list() {
             return;
         }
@@ -205,7 +212,7 @@ impl Render for WetOwl {
                 if let Some(z) = booth::ZOOM.take() {
                     self.booth.zoom = z;
                 }
-                let browser = music::songs(self, &snap, cx);
+                let browser = browser::view(self, &snap, cx);
                 booth::page(self, &snap, browser, None, cx)
             }
         };
@@ -235,6 +242,7 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_track_do))
             .on_action(cx.listener(Self::on_set_fade))
             .on_action(cx.listener(Self::on_booth_pick))
+            .on_action(cx.listener(Self::on_crate_do))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
                 lock(&this.desk).list_toggle_play();
                 cx.notify();
@@ -248,22 +256,38 @@ impl Render for WetOwl {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                let f = gpui::Focusable::focus_handle(this.search.read(cx), cx);
+                let input = if this.page == Page::Booth { &this.crate_.input } else { &this.search };
+                let f = gpui::Focusable::focus_handle(input.read(cx), cx);
                 window.focus(&f, cx);
             }))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(1, cx)))
             .on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
+                if this.page == Page::Booth {
+                    return this.crate_load(None, cx);
+                }
                 if let Some(i) = this.selected.filter(|_| this.page.is_list()) {
                     music::play_row(this, i);
                     cx.notify();
                 }
             }))
-            .child(sidebar)
+            // the booth has the window to itself, as rekordbox: no sidebar, no status bar
+            .when(music, |r| r.child(sidebar))
             .child(
                 chrome::main_column()
                     .child(
                         chrome::toolbar()
+                            .when(!music, |t| {
+                                t.child(chrome::traffic_lights(window)).child(
+                                    lumen_ui::controls::capsule("to-music")
+                                        .ml(px(12.))
+                                        .px(px(12.))
+                                        .gap(px(6.))
+                                        .child(lumen_ui::controls::symbol("go-previous", 14., pal().text))
+                                        .child(div().text_size(px(13.)).child("Music"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))),
+                                )
+                            })
                             .child(chrome::title(self.page.title()))
                             .child(div().flex_1())
                             .when(music, |t| {
@@ -281,12 +305,14 @@ impl Render for WetOwl {
                     )
                     .child(div().flex_1().min_h_0().overflow_hidden().child(content))
                     .child(bar)
-                    .child(
-                        chrome::status_bar()
-                            .text_size(px(11.))
-                            .text_color(rgb(pal().text_dim))
-                            .child(self.frames.summary()),
-                    ),
+                    .when(music, |c| {
+                        c.child(
+                            chrome::status_bar()
+                                .text_size(px(11.))
+                                .text_color(rgb(pal().text_dim))
+                                .child(self.frames.summary()),
+                        )
+                    }),
             )
             .child(toasts(&mut self.toasts))
             .child(lumen_ui::glass::layer())
