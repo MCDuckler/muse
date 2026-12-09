@@ -101,6 +101,8 @@ pub fn lock(desk: &SharedDesk) -> std::sync::MutexGuard<'_, Desk> {
 pub struct WetOwl {
     pub desk: SharedDesk,
     pub page: Page,
+    /// The booth opening or closing: since when, and the page it comes from.
+    shift: Option<(Instant, Page)>,
     focus: FocusHandle,
     frames: frames::Frames,
     pub search: Entity<TextInput>,
@@ -151,6 +153,7 @@ impl WetOwl {
             page: Page::ListenNow,
             focus: cx.focus_handle(),
             frames: frames::Frames::default(),
+            shift: None,
             search,
             songs_scroll: UniformListScrollHandle::new(),
             selected: None,
@@ -215,34 +218,22 @@ impl WetOwl {
             self.selected = None;
             self.songs_scroll = UniformListScrollHandle::new();
         }
-        self.page = page;
+        // into the booth or out of it: the booth rises over the music, or sinks off it
+        if page.is_music() != self.page.is_music() {
+            let from = std::mem::replace(&mut self.page, page);
+            self.shift = Some((Instant::now(), from));
+        } else {
+            self.page = page;
+        }
         cx.notify();
     }
 }
 
-impl Render for WetOwl {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.frames.mark();
-        let (snap, playlists) = {
-            let mut d = lock(&self.desk);
-            // the stage's picture as smooth as the show while the booth shows it; else a few
-            // a second (for the wallpaper's glass)
-            let big = self.page == Page::Booth && self.booth.room == booth::Room::Show;
-            if std::mem::take(&mut self.side.seen) && big {
-                d.want_stage_pictures(30, 1280);
-            } else if big || std::mem::take(&mut self.side.seen) {
-                d.want_stage_pictures(60, 480);
-            } else {
-                d.want_stage_pictures(10, 640);
-            }
-            (d.snapshot(), d.library().playlists.clone())
-        };
-        // Decks or the player moving: draw every frame the display gives; else the slow
-        // refresh of the watch loop.
-        let moving = snap.decks.iter().any(|k| k.playing) || snap.player.as_ref().is_some_and(|p| p.playing);
-        if moving {
-            window.request_animation_frame();
-        }
+
+impl WetOwl {
+    /// One page as the window shows it: the sidebar and its column (the booth: the window to
+    /// itself). Drawn twice while the booth opens or closes.
+    fn page_layer(&mut self, snap: &wo_deskcore::Snapshot, playlists: &[wo_house::PlaylistSummary], window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let content = match &self.page {
             Page::ListenNow => music::listen_now(self, &snap, cx).into_any_element(),
             Page::Songs | Page::Playlist { .. } | Page::Search(_) => music::songs(self, &snap, cx).into_any_element(),
@@ -267,7 +258,7 @@ impl Render for WetOwl {
             .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page));
         if !playlists.is_empty() {
             nav = nav.child(chrome::sidebar_section("Playlists", false));
-            for p in &playlists {
+            for p in playlists {
                 let page = Page::Playlist { id: p.id, name: p.name.clone() };
                 nav = nav.child(item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page));
             }
@@ -276,6 +267,114 @@ impl Render for WetOwl {
         let music = self.page.is_music();
         let bar = if music { music::player_bar(self, &snap, cx) } else { div().into_any_element() };
         chrome::window_root()
+            .absolute()
+            .inset_0()
+            // the booth has the window to itself, as rekordbox: no sidebar, no status bar
+            .when(music, |r| r.child(sidebar))
+            .child(
+                chrome::main_column()
+                    .child(
+                        chrome::toolbar()
+                            .when(!music, |t| {
+                                t.child(chrome::traffic_lights(window)).child(
+                                    lumen_ui::controls::capsule("to-music")
+                                        .ml(px(12.))
+                                        .px(px(12.))
+                                        .gap(px(6.))
+                                        .child(lumen_ui::controls::symbol("go-previous", 14., pal().text))
+                                        .child(div().text_size(px(13.)).child("Music"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))),
+                                )
+                            })
+                            .child(chrome::title(self.page.title()))
+                            .child(div().flex_1())
+                            .when(music, |t| {
+                                t.child(
+                                    lumen_ui::controls::capsule("search")
+                                        .w(px(220.))
+                                        .gap(px(6.))
+                                        .pl(px(14.))
+                                        .pr(px(10.))
+                                        .child(div().flex_none().child(lumen_ui::controls::symbol("system-search", 16., pal().text_dim)))
+                                        .child(div().flex_1().min_w_0().overflow_hidden().child(self.search.clone())),
+                                )
+                            })
+                            .child(chrome::caption_buttons(window)),
+                    )
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(content))
+                    .child(bar)
+                    .when(music && std::env::var_os("WETOWL_FRAMES").is_some(), |c| {
+                        c.child(
+                            chrome::status_bar()
+                                .text_size(px(11.))
+                                .text_color(rgb(pal().text_dim))
+                                .child(self.frames.summary()),
+                        )
+                    }),
+            )
+    }
+}
+
+/// How long the booth takes to rise or sink.
+const SHIFT_SECS: f32 = 0.38;
+
+impl Render for WetOwl {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.frames.mark();
+        let (snap, playlists) = {
+            let mut d = lock(&self.desk);
+            // the stage's picture as smooth as the show while the booth shows it; else a few
+            // a second (for the wallpaper's glass)
+            let big = self.page == Page::Booth && self.booth.room == booth::Room::Show;
+            if std::mem::take(&mut self.side.seen) && big {
+                d.want_stage_pictures(30, 1280);
+            } else if big || std::mem::take(&mut self.side.seen) {
+                d.want_stage_pictures(60, 480);
+            } else {
+                d.want_stage_pictures(10, 640);
+            }
+            (d.snapshot(), d.library().playlists.clone())
+        };
+        // Decks or the player moving: draw every frame the display gives; else the slow
+        // refresh of the watch loop.
+        let moving = snap.decks.iter().any(|k| k.playing) || snap.player.as_ref().is_some_and(|p| p.playing);
+        if moving {
+            window.request_animation_frame();
+        }
+        let shift = self.shift.clone().and_then(|(at, from)| {
+            let t = at.elapsed().as_secs_f32() / SHIFT_SECS;
+            (t < 1.0).then_some((t, from))
+        });
+        if shift.is_none() {
+            self.shift = None;
+        }
+        let top = self.page_layer(&snap, &playlists, window, cx);
+        let mut layers: Vec<gpui::AnyElement> = vec![];
+        match shift {
+            None => layers.push(top.into_any_element()),
+            Some((t, from)) => {
+                window.request_animation_frame();
+                // the page left drawn under (or over) it as it was
+                let now = std::mem::replace(&mut self.page, from);
+                let other = self.page_layer(&snap, &playlists, window, cx);
+                self.page = now;
+                let opening = self.page == Page::Booth;
+                let (music, booth) = if opening { (other, top) } else { (top, other) };
+                // eased: quick off the mark, settling in
+                let e = 1.0 - (1.0 - t).powi(3);
+                let k = if opening { e } else { 1.0 - e };
+                let h = window.viewport_size().height.as_f32();
+                layers.push(music.into_any_element());
+                layers.push(div().absolute().inset_0().bg(gpui::black().opacity(0.45 * k)).into_any_element());
+                layers.push(booth.absolute().top(px((1.0 - k) * h * 0.18)).left_0().right_0().h(px(h)).opacity(k.clamp(0.0, 1.0)).into_any_element());
+            }
+        }
+        div()
+            .size_full()
+            .relative()
+            .bg(rgb(pal().window_bg))
+            .text_color(gpui::Hsla::from(rgb(pal().text)))
+            .font_family(lumen_ui::theme::FONT)
             .key_context("WetOwl")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_track_do))
@@ -321,49 +420,7 @@ impl Render for WetOwl {
                     cx.notify();
                 }
             }))
-            // the booth has the window to itself, as rekordbox: no sidebar, no status bar
-            .when(music, |r| r.child(sidebar))
-            .child(
-                chrome::main_column()
-                    .child(
-                        chrome::toolbar()
-                            .when(!music, |t| {
-                                t.child(chrome::traffic_lights(window)).child(
-                                    lumen_ui::controls::capsule("to-music")
-                                        .ml(px(12.))
-                                        .px(px(12.))
-                                        .gap(px(6.))
-                                        .child(lumen_ui::controls::symbol("go-previous", 14., pal().text))
-                                        .child(div().text_size(px(13.)).child("Music"))
-                                        .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))),
-                                )
-                            })
-                            .child(chrome::title(self.page.title()))
-                            .child(div().flex_1())
-                            .when(music, |t| {
-                                t.child(
-                                    lumen_ui::controls::capsule("search")
-                                        .w(px(220.))
-                                        .gap(px(6.))
-                                        .pl(px(14.))
-                                        .pr(px(10.))
-                                        .child(div().flex_none().child(lumen_ui::controls::symbol("system-search", 16., pal().text_dim)))
-                                        .child(div().flex_1().min_w_0().overflow_hidden().child(self.search.clone())),
-                                )
-                            })
-                            .child(chrome::caption_buttons(window)),
-                    )
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(content))
-                    .child(bar)
-                    .when(music, |c| {
-                        c.child(
-                            chrome::status_bar()
-                                .text_size(px(11.))
-                                .text_color(rgb(pal().text_dim))
-                                .child(self.frames.summary()),
-                        )
-                    }),
-            )
+            .children(layers)
             .children(overlays::view(self, window, cx))
             .child({
                 overlays::update_note(self);
