@@ -1,1 +1,4 @@
 /target
+
+# local path overrides for the git deps (lumen-ui, lumen)
+.cargo/local-*.toml

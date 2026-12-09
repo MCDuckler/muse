@@ -1,0 +1,66 @@
+# WetOwl (desk/apps/wetowl): the unified music player + DJ desk on GPUI + lumen-ui, which
+# replaces the egui Desk (plan: one app for Lumen, standalone on Windows). Its own workspace
+# and lock until the egui Desk is gone (desk/Cargo.toml's exclude), so its own workflow.
+# - windows: built, started on WARP for a few seconds (frame stats in the log), zipped as an
+#   artifact for a real-PC try.
+# - linux: built (Wayland; the run is tested in a nested Lumen locally).
+name: WetOwl
+
+on:
+  push:
+    branches: [wetowl-app, desk]
+    paths: ["desk/apps/wetowl/**", "desk/crates/**", "app/native/engine/**", ".github/workflows/wetowl.yml"]
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: desk/apps/wetowl
+    steps:
+      - uses: actions/checkout@v4
+      # (the toolchain is the crate's rust-toolchain.toml: 1.100)
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desk/apps/wetowl
+      - name: Build
+        run: cargo build --release
+      - name: Smoke — the window opens and draws (WARP, no GPU here)
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          WO_AUDIO: "off"
+          WO_CONTROLLERS: "off"
+          WO_USB: "off"
+        run: ./target/release/wetowl.exe --page booth --smoke 6
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Copy-Item target/release/wetowl.exe pkg/
+          Compress-Archive -Path pkg/* -DestinationPath wetowl-windows.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wetowl-windows
+          path: desk/apps/wetowl/wetowl-windows.zip
+
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+        working-directory: desk/apps/wetowl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desk/apps/wetowl
+      - name: Tools and libraries
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q cmake ninja-build pkg-config libasound2-dev libudev-dev libegl-dev libgl-dev libxkbcommon-dev libwayland-dev libvulkan-dev libfontconfig-dev libfreetype-dev libssl-dev
+      - name: Build
+        run: cargo build --release

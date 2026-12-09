@@ -2,6 +2,9 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
+# WetOwl on GPUI has its own workspace and lock: egui and GPUI pin clashing versions
+# (unicode-properties). It joins this one once the egui Desk is gone.
+exclude = ["apps/wetowl"]
 
 [workspace.package]
 edition = "2024"

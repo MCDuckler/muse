@@ -1,0 +1,20 @@
+[package]
+name = "wetowl"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+rust-version = "1.100"
+description = "WetOwl: music player and DJ desk in one app, on GPUI + lumen-ui (Lumen's look)"
+
+[dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "9c4be0217f90527a842a388200f8ef0bd88dacdd", package = "gpui" }
+lumen-ui = { git = "https://github.com/MCDuckler/lumen-apps" }
+wo-deskcore = { path = "../../crates/wo-deskcore" }
+
+# Its own workspace (see desk/Cargo.toml's exclude).
+[workspace]
+
+# Decoding and resampling are far too slow unoptimised (as the Desk's workspace).
+[profile.dev.package."*"]
+opt-level = 2

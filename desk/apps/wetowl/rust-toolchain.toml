@@ -1,0 +1,4 @@
+# GPUI (zed git) needs Rust 1.100.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
