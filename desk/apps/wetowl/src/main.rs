@@ -18,6 +18,9 @@ mod show;
 mod rotation;
 mod faves;
 mod scene;
+mod stills;
+mod video;
+mod type3d;
 mod side;
 mod covers;
 mod frames;
@@ -113,6 +116,7 @@ pub struct WetOwl {
     pub show: show::ShowState,
     pub faves: faves::FavesState,
     pub show_scene: Option<String>,
+    pub scene: scene::SceneState,
     pub side: side::SideState,
     /// The page over the booth, if any.
     pub overlay: Option<overlays::Overlay>,
@@ -158,6 +162,7 @@ impl WetOwl {
             show: show::ShowState::new(window, cx),
             faves: faves::FavesState::new(window, cx),
             show_scene: None,
+            scene: scene::SceneState::new(window, cx),
             side: side::SideState::default(),
             overlay: None,
             overlays: overlays::OverlayState::default(),
@@ -280,6 +285,7 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_overlay_pick))
             .on_action(cx.listener(Self::on_booth_key))
             .on_action(cx.listener(Self::on_fave_do))
+            .on_action(cx.listener(Self::on_scene_do))
             .on_key_down(cx.listener(Self::board_key_down))
             .on_key_up(cx.listener(Self::board_key_up))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {

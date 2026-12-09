@@ -96,11 +96,15 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, l: Look, window: &mut Window, cx
     }
     let room = this.show.room;
     let names: Vec<String> = ["Stage", "Rotation", "Favourites"].map(String::from).to_vec();
-    let tabs = div().flex().items_center().gap(px(14.)).child(seg("show-room", &names, Some(room), true, l, cx, |this, i| this.show.room = i)).when(room != 0, |d| d.child(hint("kept in this Desk's show — the stage plays it at once", l)));
+    let tabs = div().flex().items_center().gap(px(14.)).child(seg("show-room", &names, Some(room), true, l, cx, |this, i| {
+        this.show.room = i;
+        // a tab pressed again: out of a scene's page, back to all of them
+        this.show_scene = None;
+    })).when(room != 0, |d| d.child(hint("kept in this Desk's show — the stage plays it at once", l)));
     let left: AnyElement = if room == 2 && v.rust {
         crate::faves::room(this, l, cx).into_any_element()
     } else if room >= 1 {
-        crate::rotation::room(this, snap, l, cx).into_any_element()
+        crate::rotation::room(this, snap, l, window, cx).into_any_element()
     } else {
         div().flex_1().min_h_0().flex().flex_col().gap(px(6.)).child(big_picture(this, &v, board.as_ref(), l, cx)).child(cards(this, &v, board.as_ref(), l, cx)).into_any_element()
     };
@@ -521,7 +525,7 @@ fn hands_tab(v: &StageView, on: bool, l: Look, cx: &mut Context<WetOwl>) -> Div 
 }
 
 /// Who dances: each record its own lead (a mix), or one alone; who may be in the mix.
-fn dancers_tab(v: &StageView, l: Look, cx: &mut Context<WetOwl>) -> Div {
+pub fn dancers_tab(v: &StageView, l: Look, cx: &mut Context<WetOwl>) -> Div {
     let Some(h) = &v.hands else {
         return hint("The dancers are the Rust stage's: the Desk directs it", l);
     };

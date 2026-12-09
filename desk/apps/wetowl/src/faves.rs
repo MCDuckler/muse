@@ -242,6 +242,7 @@ pub fn room(this: &mut WetOwl, l: Look, cx: &mut Context<WetOwl>) -> Stateful<Di
         })))
     });
     let centre = |a: &str, b: &str| div().flex_1().flex().flex_col().items_center().justify_center().gap(px(4.)).child(words(a.to_owned(), 12., l.muted)).child(words(b.to_owned(), 12., l.muted));
+    this.scene.stills.frame();
     let body = if view.faves.is_empty() {
         centre("Nothing kept yet. KEEP (Judge the look) keeps what is on the stage as it is —", "the combination, the MilkDrop preset, the camera")
     } else if shown.is_empty() {
@@ -251,11 +252,27 @@ pub fn room(this: &mut WetOwl, l: Look, cx: &mut Context<WetOwl>) -> Stateful<Di
         let tiles: Vec<_> = shown.iter().map(|f| tile(this, f, on.as_deref() == Some(f.id.as_str()), l, cx)).collect();
         div().flex().flex_wrap().gap(px(10.)).children(tiles)
     };
+    if this.scene.stills.waiting {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(30)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
     panel(l).id("faves").flex_1().min_h_0().overflow_y_scroll().p(px(14.)).flex().flex_col().gap(px(10.)).child(head).children(scenes).children(held).children(undo).child(body)
 }
 
 fn tile(this: &mut WetOwl, f: &FaveRow, on: bool, l: Look, cx: &mut Context<WetOwl>) -> Stateful<Div> {
-    let pic = f.picture.clone().and_then(|p| picture(this, &p));
+    let pic = match &f.picture {
+        Some(p) => picture(this, p),
+        // no picture kept: the look's still
+        None if crate::stills::Stills::has(&f.figure, &f.style) => {
+            let strength = lock(&this.desk).show_finish().strength;
+            let key = crate::stills::StillKey { figure: f.figure.clone(), style: f.style.clone(), ground: f.ground.clone(), mask: f.mask.clone(), mix: f.mix.clone(), strength: (strength * 100.0).round().clamp(0.0, 100.0) as u8 };
+            this.scene.stills.get(&key)
+        }
+        None => None,
+    };
     let (id, id2, id3, title) = (f.id.clone(), f.id.clone(), f.id.clone(), f.title.clone());
     div()
         .id(SharedString::from(format!("fave-tile-{}", f.id)))

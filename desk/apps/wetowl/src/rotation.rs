@@ -109,9 +109,9 @@ pub fn level_row(key: u32, row: &RotationRow, open: bool, l: Look, cx: &mut Cont
         .child(div().id(("rot-share", key as usize)).w(px(56.)).flex().justify_end().tooltip(tip(row.note.clone().unwrap_or_else(|| "Of the night, about (by the plan alone: the music leans every pick)".into()))).child(words(share, 11.5, sink).font_family(MONO)))
 }
 
-pub fn room(this: &mut WetOwl, snap: &Snapshot, l: Look, cx: &mut Context<WetOwl>) -> AnyElement {
+pub fn room(this: &mut WetOwl, snap: &Snapshot, l: Look, window: &mut gpui::Window, cx: &mut Context<WetOwl>) -> AnyElement {
     if let Some(id) = this.show_scene.clone() {
-        return crate::scene::room(this, snap, &id, l, cx);
+        return crate::scene::room(this, snap, &id, l, window, cx);
     }
     let desk = this.desk.clone();
     let (rot, fin, look, stage_on) = {
