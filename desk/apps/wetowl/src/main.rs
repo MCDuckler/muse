@@ -11,7 +11,10 @@
 
 mod booth;
 mod frames;
+#[cfg(target_os = "linux")]
+mod mpris;
 mod music;
+mod wake;
 
 use std::{
     sync::{
@@ -148,9 +151,31 @@ fn main() {
         .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
         .unwrap_or((1440.0, 900.0));
 
+    // Started again while WetOwl runs (the launcher, a dock action): that one shows the page
+    // and comes forward, this one quits. Only for a plain start or `--page X`, so test runs
+    // (other flags, or WETOWL_DESK_NEW=1) start their own.
+    #[cfg(target_os = "linux")]
+    {
+        let handed = match args.as_slice() {
+            [] => Some(String::new()),
+            [f, p] if f == "--page" => Some(p.clone()),
+            _ => None,
+        };
+        if let Some(p) = handed
+            && std::env::var_os("WETOWL_DESK_NEW").is_none()
+            && mpris::hand_off(&p)
+        {
+            eprintln!("WetOwl already runs: handed it {p:?}");
+            return;
+        }
+    }
+
     let desk: SharedDesk = Arc::new(Mutex::new(Desk::open(autoplay)));
     let stop = Arc::new(AtomicBool::new(false));
     keep_time(desk.clone(), stop.clone());
+    // the system's Now Playing and media keys, and the door a second launch knocks on
+    #[cfg(target_os = "linux")]
+    mpris::start(desk.clone(), wake::Wake);
 
     lumen_ui::app::application().run(move |cx: &mut App| {
         lumen_ui::app::init(cx);
@@ -164,12 +189,32 @@ fn main() {
                 lumen_ui::app::watch_appearance(window);
                 let focus = cx.focus_handle();
                 window.focus(&focus, cx);
-                // Nothing moving: still look at the Desk a few times a second (a record
+                // Asked from outside (MPRIS, a second launch): raise, a page; and with
+                // nothing moving still look at the Desk a few times a second (a record
                 // arriving, the house answering).
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    let mut idle = 0u32;
                     loop {
-                        cx.background_executor().timer(Duration::from_millis(250)).await;
-                        if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        cx.background_executor().timer(Duration::from_millis(50)).await;
+                        idle += 1;
+                        let (raise, repaint, page) = wake::take();
+                        #[cfg(target_os = "linux")]
+                        let page = page.or_else(mpris::take_page_request);
+                        let alive = this.update_in(cx, |this: &mut WetOwl, window, cx| {
+                            if raise {
+                                window.activate_window();
+                            }
+                            if let Some(p) = page.as_deref().and_then(Page::named) {
+                                this.page = p;
+                            }
+                            if raise || repaint || page.is_some() || idle >= 5 {
+                                cx.notify();
+                            }
+                        });
+                        if idle >= 5 {
+                            idle = 0;
+                        }
+                        if alive.is_err() {
                             break;
                         }
                     }

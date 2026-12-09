@@ -6235,8 +6235,11 @@ name = "wetowl"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "image",
  "lumen-ui",
+ "serde_json",
  "wo-deskcore",
+ "zbus 5.19.0",
 ]
 
 [[package]]
