@@ -89,9 +89,9 @@ impl Render for WetOwl {
             .child(
                 chrome::sidebar_pane(window)
                     .child(chrome::sidebar_section("Music", true))
-                    .child(item("nav-music", "audio-x-generic-symbolic", "Listen Now", Page::Music, self.page))
+                    .child(item("nav-music", "audio-x-generic", "Listen Now", Page::Music, self.page))
                     .child(chrome::sidebar_section("Perform", false))
-                    .child(item("nav-booth", "media-playlist-shuffle-symbolic", "Booth", Page::Booth, self.page)),
+                    .child(item("nav-booth", "media-playlist-shuffle", "Booth", Page::Booth, self.page)),
             )
             .child(
                 chrome::main_column()
