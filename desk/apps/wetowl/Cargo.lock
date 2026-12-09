@@ -6239,6 +6239,7 @@ dependencies = [
  "lumen-ui",
  "serde_json",
  "wo-deskcore",
+ "wo-house",
  "zbus 5.19.0",
 ]
 

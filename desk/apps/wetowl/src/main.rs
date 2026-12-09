@@ -10,6 +10,7 @@
 //! playing), `--smoke SECS` (quit after SECS, printing frame stats), `--size WxH`.
 
 mod booth;
+mod covers;
 mod frames;
 #[cfg(target_os = "linux")]
 mod mpris;
@@ -25,25 +26,49 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{App, Context, FocusHandle, Render, Window, actions, div, prelude::*, px, rgb};
+use gpui::{App, Context, Entity, FocusHandle, Render, SharedString, UniformListScrollHandle, Window, actions, div, prelude::*, px, rgb};
 use lumen_ui::{chrome, theme::*};
-use wo_deskcore::Desk;
+use lumen_ui::input::{InputEvent, TextInput};
+use wo_deskcore::{Desk, Shelf};
 
 actions!(wetowl, [Quit]);
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Page {
-    Music,
+    /// Music: what plays, big, and what comes next.
+    ListenNow,
+    /// Music: every record on the house.
+    Songs,
+    /// Music: one of this person's playlists.
+    Playlist { id: i64, name: String },
+    /// Music: what the toolbar's search found.
+    Search(String),
+    /// Perform: the decks.
     Booth,
 }
 
 impl Page {
     fn named(s: &str) -> Option<Page> {
         match s {
-            "music" | "listen" => Some(Page::Music),
+            "music" | "listen" => Some(Page::ListenNow),
+            "songs" => Some(Page::Songs),
             "booth" | "perform" => Some(Page::Booth),
             _ => None,
         }
+    }
+
+    pub fn title(&self) -> String {
+        match self {
+            Page::ListenNow => "Listen Now".into(),
+            Page::Songs => "Songs".into(),
+            Page::Playlist { name, .. } => name.clone(),
+            Page::Search(q) => format!("“{q}”"),
+            Page::Booth => "Booth".into(),
+        }
+    }
+
+    pub fn is_music(&self) -> bool {
+        !matches!(self, Page::Booth)
     }
 }
 
@@ -53,15 +78,56 @@ pub fn lock(desk: &SharedDesk) -> std::sync::MutexGuard<'_, Desk> {
     desk.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-struct WetOwl {
-    desk: SharedDesk,
-    page: Page,
+pub struct WetOwl {
+    pub desk: SharedDesk,
+    pub page: Page,
     focus: FocusHandle,
     frames: frames::Frames,
+    pub search: Entity<TextInput>,
+    pub songs_scroll: UniformListScrollHandle,
+    pub selected: Option<usize>,
+    pub covers: covers::Covers,
 }
 
 impl WetOwl {
-    fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+    fn new(desk: SharedDesk, page: Page, window: &mut Window, cx: &mut Context<Self>) -> WetOwl {
+        let search = cx.new(|cx| TextInput::new("", "Search", cx).bare());
+        cx.subscribe_in(&search, window, |this: &mut WetOwl, input, ev: &InputEvent, _window, cx| {
+            if matches!(ev, InputEvent::Submit) {
+                let q = input.read(cx).text().to_string();
+                if !q.trim().is_empty() {
+                    this.set_page(Page::Search(q), cx);
+                }
+            }
+        })
+        .detach();
+        let mut w = WetOwl {
+            desk,
+            page: Page::ListenNow,
+            focus: cx.focus_handle(),
+            frames: frames::Frames::default(),
+            search,
+            songs_scroll: UniformListScrollHandle::new(),
+            selected: None,
+            covers: covers::Covers::default(),
+        };
+        w.set_page(page, cx);
+        w
+    }
+
+    pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        // a list page opens its shelf on the Desk (the crate's, shared with the booth)
+        let shelf = match &page {
+            Page::Songs => Some(Shelf::All),
+            Page::Playlist { id, name } => Some(Shelf::Playlist { id: *id, name: name.clone() }),
+            Page::Search(q) => Some(Shelf::Search(q.clone())),
+            _ => None,
+        };
+        if let Some(shelf) = shelf {
+            lock(&self.desk).open_shelf(shelf);
+            self.selected = None;
+            self.songs_scroll = UniformListScrollHandle::new();
+        }
         self.page = page;
         cx.notify();
     }
@@ -70,44 +136,66 @@ impl WetOwl {
 impl Render for WetOwl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames.mark();
-        // Decks moving: draw every frame the display gives; else the slow refresh below.
-        let moving = {
+        let (snap, playlists) = {
             let d = lock(&self.desk);
-            let s = d.snapshot();
-            s.decks.iter().any(|k| k.playing) || s.player.as_ref().is_some_and(|p| p.playing)
+            (d.snapshot(), d.library().playlists.clone())
         };
+        // Decks or the player moving: draw every frame the display gives; else the slow
+        // refresh of the watch loop.
+        let moving = snap.decks.iter().any(|k| k.playing) || snap.player.as_ref().is_some_and(|p| p.playing);
         if moving {
             window.request_animation_frame();
         }
-        let item = |id: &'static str, sym: &str, label: &'static str, page: Page, current: Page| {
-            chrome::sidebar_item(id, sym, label, page == current).on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
-        };
-        let content = match self.page {
-            Page::Music => music::page(&self.desk).into_any_element(),
+        let content = match &self.page {
+            Page::ListenNow => music::listen_now(self, &snap, cx).into_any_element(),
+            Page::Songs | Page::Playlist { .. } | Page::Search(_) => music::songs(self, &snap, cx).into_any_element(),
             Page::Booth => booth::page(&self.desk).into_any_element(),
         };
+        let item = |id: SharedString, sym: &str, label: SharedString, page: Page, current: &Page| {
+            let on = page == *current;
+            chrome::sidebar_item(id, sym, label, on).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)))
+        };
+        let mut sidebar = chrome::sidebar_pane(window)
+            .child(chrome::sidebar_section("Music", true))
+            .child(item("nav-listen".into(), "audio-x-generic", "Listen Now".into(), Page::ListenNow, &self.page))
+            .child(item("nav-songs".into(), "library-music", "Songs".into(), Page::Songs, &self.page));
+        if !playlists.is_empty() {
+            sidebar = sidebar.child(chrome::sidebar_section("Playlists", false));
+            for p in playlists.iter().take(40) {
+                let page = Page::Playlist { id: p.id, name: p.name.clone() };
+                sidebar = sidebar.child(item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page));
+            }
+        }
+        sidebar = sidebar
+            .child(chrome::sidebar_section("Perform", false))
+            .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page));
+        let music = self.page.is_music();
+        let bar = if music { music::player_bar(self, &snap, cx) } else { div().into_any_element() };
         chrome::window_root()
             .key_context("WetOwl")
             .track_focus(&self.focus)
-            .child(
-                chrome::sidebar_pane(window)
-                    .child(chrome::sidebar_section("Music", true))
-                    .child(item("nav-music", "audio-x-generic", "Listen Now", Page::Music, self.page))
-                    .child(chrome::sidebar_section("Perform", false))
-                    .child(item("nav-booth", "media-playlist-shuffle", "Booth", Page::Booth, self.page)),
-            )
+            .child(sidebar)
             .child(
                 chrome::main_column()
                     .child(
                         chrome::toolbar()
-                            .child(chrome::title(match self.page {
-                                Page::Music => "Listen Now",
-                                Page::Booth => "Booth",
-                            }))
+                            .child(chrome::title(self.page.title()))
                             .child(div().flex_1())
+                            .when(music, |t| {
+                                t.child(
+                                    lumen_ui::controls::capsule("search")
+                                        .w(px(220.))
+                                        .gap(px(6.))
+                                        .pl(px(14.))
+                                        .pr(px(10.))
+                                        .child(div().flex_none().child(lumen_ui::controls::symbol("system-search", 16., pal().text_dim)))
+                                        .child(div().flex_1().min_w_0().overflow_hidden().child(self.search.clone())),
+                                )
+                            })
                             .child(chrome::caption_buttons(window)),
                     )
                     .child(div().flex_1().min_h_0().child(content))
+                    .child(bar)
                     .child(
                         chrome::status_bar()
                             .text_size(px(11.))
@@ -115,6 +203,7 @@ impl Render for WetOwl {
                             .child(self.frames.summary()),
                     ),
             )
+            .child(lumen_ui::glass::layer())
     }
 }
 
@@ -144,7 +233,7 @@ fn keep_time(desk: SharedDesk, stop: Arc<AtomicBool>) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
-    let page = flag("--page").as_deref().and_then(Page::named).unwrap_or(Page::Booth);
+    let page = flag("--page").as_deref().and_then(Page::named).unwrap_or(Page::ListenNow);
     let autoplay = args.iter().any(|a| a == "--autoplay");
     let smoke: Option<f64> = flag("--smoke").and_then(|s| s.parse().ok());
     let (w, h) = flag("--size")
@@ -171,6 +260,17 @@ fn main() {
     }
 
     let desk: SharedDesk = Arc::new(Mutex::new(Desk::open(autoplay)));
+    // --play-bench (with --autoplay): the bench's records played as a list in order, for
+    // screenshots of Music without a house
+    if args.iter().any(|a| a == "--play-bench") {
+        let desk = desk.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(3));
+            let mut d = lock(&desk);
+            let recs: Vec<_> = d.snapshot().decks.iter().map(|k| k.record.clone()).collect();
+            d.play_list("Bench".into(), recs, 0);
+        });
+    }
     let stop = Arc::new(AtomicBool::new(false));
     keep_time(desk.clone(), stop.clone());
     // the system's Now Playing and media keys, and the door a second launch knocks on
@@ -180,6 +280,7 @@ fn main() {
     lumen_ui::app::application().run(move |cx: &mut App| {
         lumen_ui::app::init(cx);
         lumen_ui::menu::bind_keys(cx);
+        lumen_ui::input::bind_keys(cx);
         cx.bind_keys([gpui::KeyBinding::new("ctrl-q", Quit, None)]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         let options = lumen_ui::app::window_options("io.wetowl.WetOwl", w, h, cx);
@@ -187,8 +288,8 @@ fn main() {
         cx.open_window(options, move |window, cx| {
             cx.new(|cx| {
                 lumen_ui::app::watch_appearance(window);
-                let focus = cx.focus_handle();
-                window.focus(&focus, cx);
+                let w = WetOwl::new(desk, page, window, cx);
+                window.focus(&w.focus, cx);
                 // Asked from outside (MPRIS, a second launch): raise, a page; and with
                 // nothing moving still look at the Desk a few times a second (a record
                 // arriving, the house answering).
@@ -205,7 +306,7 @@ fn main() {
                                 window.activate_window();
                             }
                             if let Some(p) = page.as_deref().and_then(Page::named) {
-                                this.page = p;
+                                this.set_page(p, cx);
                             }
                             if raise || repaint || page.is_some() || idle >= 5 {
                                 cx.notify();
@@ -220,7 +321,7 @@ fn main() {
                     }
                 })
                 .detach();
-                WetOwl { desk, page, focus, frames: frames::Frames::default() }
+                w
             })
         })
         .detach();

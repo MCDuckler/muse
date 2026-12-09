@@ -11,11 +11,12 @@ description = "WetOwl: music player and DJ desk in one app, on GPUI + lumen-ui (
 gpui = { git = "https://github.com/zed-industries/zed", rev = "9c4be0217f90527a842a388200f8ef0bd88dacdd", package = "gpui" }
 lumen-ui = { git = "https://github.com/MCDuckler/lumen-apps" }
 wo-deskcore = { path = "../../crates/wo-deskcore" }
+wo-house = { path = "../../crates/wo-house" }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # the system's Now Playing / media keys (MPRIS) and the single-instance door
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 # Its own workspace (see desk/Cargo.toml's exclude).
