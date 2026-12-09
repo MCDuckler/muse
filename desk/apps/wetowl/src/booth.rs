@@ -345,11 +345,13 @@ pub struct BoothState {
     pub zoom: f32,
     /// The loop shown on a lane while it fades (kept after it ends).
     loop_was: [(f64, f64); 2],
+    /// The plan: the move drawn out, with a hand on it (P).
+    pub plan_open: bool,
 }
 
 impl Default for BoothState {
     fn default() -> Self {
-        BoothState { overview: [None, None], pad_mode: [PadMode::HotCue; 2], manual: [false; 2], zoom: 110.0, loop_was: [(0., 0.); 2] }
+        BoothState { overview: [None, None], pad_mode: [PadMode::HotCue; 2], manual: [false; 2], zoom: 110.0, loop_was: [(0., 0.); 2], plan_open: false }
     }
 }
 

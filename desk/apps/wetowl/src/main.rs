@@ -11,6 +11,8 @@
 
 mod booth;
 mod browser;
+mod overlays;
+mod side;
 mod covers;
 mod frames;
 #[cfg(target_os = "linux")]
@@ -101,6 +103,9 @@ pub struct WetOwl {
     pub booth: booth::BoothState,
     /// The booth's browser.
     pub crate_: browser::Crate,
+    pub side: side::SideState,
+    /// The page over the booth, if any.
+    pub overlay: Option<overlays::Overlay>,
     /// The Desk's settings (desk.json, the egui Desk's too).
     pub prefs: wo_deskcore::Prefs,
     /// What was said lately, each until its time is up.
@@ -138,6 +143,8 @@ impl WetOwl {
             menu_target: None,
             booth: booth::BoothState::default(),
             crate_: browser::Crate::new(window, cx),
+            side: side::SideState::default(),
+            overlay: None,
             prefs: wo_deskcore::Prefs::read(),
             toasts: Vec::new(),
         };
@@ -196,7 +203,14 @@ impl Render for WetOwl {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.frames.mark();
         let (snap, playlists) = {
-            let d = lock(&self.desk);
+            let mut d = lock(&self.desk);
+            // the stage's picture as smooth as the show while the booth shows it; else a few
+            // a second (for the wallpaper's glass)
+            if std::mem::take(&mut self.side.seen) {
+                d.want_stage_pictures(60, 480);
+            } else {
+                d.want_stage_pictures(10, 640);
+            }
             (d.snapshot(), d.library().playlists.clone())
         };
         // Decks or the player moving: draw every frame the display gives; else the slow
@@ -213,7 +227,8 @@ impl Render for WetOwl {
                     self.booth.zoom = z;
                 }
                 let browser = browser::view(self, &snap, cx);
-                booth::page(self, &snap, browser, None, cx)
+                let side = side::view(self, &snap, window, cx);
+                booth::page(self, &snap, browser, side, cx)
             }
         };
         let item = |id: SharedString, sym: &str, label: SharedString, page: Page, current: &Page| {
