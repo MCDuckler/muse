@@ -106,7 +106,7 @@ jobs:
         run: |
           mkdir -p pkg/wetowl
           cp target/release/wetowl pkg/wetowl/
-          cp install.sh pkg/wetowl/ && mkdir -p pkg/wetowl/data && cp data/io.wetowl.WetOwl.desktop pkg/wetowl/data/
+          cp install.sh pkg/wetowl/ && cp -r data pkg/wetowl/
           tar -czf wetowl-linux.tar.gz -C pkg wetowl
       - uses: actions/upload-artifact@v4
         with:

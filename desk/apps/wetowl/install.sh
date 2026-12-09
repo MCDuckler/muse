@@ -15,6 +15,12 @@ cp "$bin" "$dest/wetowl.new" && mv "$dest/wetowl.new" "$dest/wetowl"
 # the launcher runs it through run.sh, which keeps its output in ~/.local/state
 printf '#!/bin/sh\nexec "%s/wetowl" "$@" >> "%s/.local/state/wetowl-app.log" 2>&1\n' "$dest" "$HOME" > "$dest/run.sh"
 chmod +x "$dest/run.sh"
+# the icon, at every size a dock or a menu asks for
+for n in 16 24 32 48 64 128 256 512; do
+  d="$HOME/.local/share/icons/hicolor/${n}x${n}/apps"; mkdir -p "$d"
+  install -m 644 "$here/data/icons/$n.png" "$d/io.wetowl.WetOwl.png"
+done
+gtk-update-icon-cache -q -f -t "$HOME/.local/share/icons/hicolor" 2>/dev/null || true
 sed "s|@BIN@|$dest/run.sh|" "$here/data/io.wetowl.WetOwl.desktop" > "$HOME/.local/share/applications/io.wetowl.WetOwl.desktop"
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 echo "installed $dest/wetowl ($(du -h "$dest/wetowl" | cut -f1)), launcher WetOwl Music"
