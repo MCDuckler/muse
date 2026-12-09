@@ -275,7 +275,7 @@ fn cards(this: &mut WetOwl, v: &StageView, board: Option<&ShowBoard>, l: Look, c
         );
     }
     let not_here = "Open the stage: the director starts with it";
-    let centre = |w: &str| div().flex_1().flex().items_center().justify_center().px(px(6.)).child(hint(w.to_owned(), l).text_center());
+    let centre = |w: &str| div().flex_1().flex().items_center().justify_center().px(px(6.)).child(div().w_full().min_w_0().flex().justify_center().child(hint(w.to_owned(), l).min_w_0().text_center().whitespace_normal()));
     let coming = card(l).flex_1().min_w_0().child(section("Coming up", l)).child(match board {
         Some(b) if !b.coming.is_empty() => div().flex().flex_col().gap(px(10.)).children(b.coming.iter().enumerate().map(|(i, (w, _))| {
             div().flex().items_center().gap(px(10.)).child(words((i + 1).to_string(), 11., l.muted).font_family(crate::paint::MONO)).child(div().min_w_0().truncate().text_size(px(13.)).text_color(c(if i == 0 { l.text } else { mix(l.text, l.panel, 0.25) })).child(w.clone()))
