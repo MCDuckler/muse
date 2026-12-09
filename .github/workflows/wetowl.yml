@@ -34,7 +34,7 @@ jobs:
           WO_AUDIO: "off"
           WO_CONTROLLERS: "off"
           WO_USB: "off"
-        run: ./target/release/wetowl.exe --page booth --smoke 6
+        run: ./target/release/wetowl.exe --page booth --autoplay --smoke 8
       - name: Package
         shell: pwsh
         run: |
