@@ -15,6 +15,7 @@ mod frames;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod music;
+mod prefs;
 mod wake;
 
 use std::{
@@ -94,6 +95,7 @@ pub struct WetOwl {
     pub covers: covers::Covers,
     /// The row the track menu was opened on.
     pub menu_target: Option<(usize, wo_deskcore::Record)>,
+    pub booth: booth::BoothState,
 }
 
 impl WetOwl {
@@ -103,7 +105,14 @@ impl WetOwl {
             if matches!(ev, InputEvent::Submit) {
                 let q = input.read(cx).text().to_string();
                 if !q.trim().is_empty() {
-                    this.set_page(Page::Search(q), cx);
+                    if this.page == Page::Booth {
+                        // the booth's browser finds it; the booth stays
+                        lock(&this.desk).open_shelf(Shelf::Search(q));
+                        this.selected = None;
+                        cx.notify();
+                    } else {
+                        this.set_page(Page::Search(q), cx);
+                    }
                 }
             }
         })
@@ -118,6 +127,7 @@ impl WetOwl {
             selected: None,
             covers: covers::Covers::default(),
             menu_target: None,
+            booth: booth::BoothState::default(),
         };
         w.set_page(page, cx);
         w
@@ -175,7 +185,10 @@ impl Render for WetOwl {
         let content = match &self.page {
             Page::ListenNow => music::listen_now(self, &snap, cx).into_any_element(),
             Page::Songs | Page::Playlist { .. } | Page::Search(_) => music::songs(self, &snap, cx).into_any_element(),
-            Page::Booth => booth::page(&self.desk).into_any_element(),
+            Page::Booth => {
+                let browser = music::songs(self, &snap, cx);
+                booth::page(self, &snap, browser, cx)
+            }
         };
         let item = |id: SharedString, sym: &str, label: SharedString, page: Page, current: &Page| {
             let on = page == *current;
@@ -331,6 +344,9 @@ fn main() {
 
     lumen_ui::app::application().run(move |cx: &mut App| {
         lumen_ui::app::init(cx);
+        if prefs::rekordbox_look() && std::env::var_os("LUMEN_UI_MODE").is_none() {
+            lumen_ui::theme::set_mode(lumen_ui::theme::Mode::Rekordbox);
+        }
         lumen_ui::menu::bind_keys(cx);
         lumen_ui::input::bind_keys(cx);
         cx.bind_keys([gpui::KeyBinding::new("ctrl-q", Quit, None)]);

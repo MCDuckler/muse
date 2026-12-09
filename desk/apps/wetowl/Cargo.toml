@@ -13,10 +13,10 @@ lumen-ui = { git = "https://github.com/MCDuckler/lumen-apps" }
 wo-deskcore = { path = "../../crates/wo-deskcore" }
 wo-house = { path = "../../crates/wo-house" }
 image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # the system's Now Playing / media keys (MPRIS) and the single-instance door
-serde_json = "1"
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
 # Its own workspace (see desk/Cargo.toml's exclude).

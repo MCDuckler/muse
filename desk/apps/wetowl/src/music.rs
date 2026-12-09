@@ -204,6 +204,17 @@ pub fn play_row(this: &mut WetOwl, i: usize) {
 
 fn play_from(this: &mut WetOwl, i: usize) {
     let mut d = lock(&this.desk);
+    if this.page == crate::Page::Booth {
+        // in the booth: onto a deck standing still (the one not the master first)
+        let Some(rec) = d.library().rows.get(i).cloned() else { return };
+        let s = d.snapshot();
+        let m = s.decks.iter().position(|k| k.master).unwrap_or(0);
+        let to = [1 - m, m].into_iter().find(|&k| !s.decks[k].playing).unwrap_or(1 - m);
+        if !s.decks[to].playing {
+            d.load_by_hand(to, rec);
+        }
+        return;
+    }
     let rows = d.library().rows.clone();
     let name = this.page.title();
     d.play_list(name, rows, i);
