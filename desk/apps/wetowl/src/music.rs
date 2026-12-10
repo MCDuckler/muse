@@ -162,6 +162,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
         n,
         cx.processor(move |this: &mut WetOwl, range: std::ops::Range<usize>, window, cx| {
             let active = window.is_window_active();
+            let g = list::glide(window, "songs", this.selected);
             let recs: Vec<Record> = {
                 let mut d = lock(&this.desk);
                 // near the end: ask the house for more
@@ -177,7 +178,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
                     let sel = this.selected == Some(i);
                     let now = playing == Some(r.id);
                     let dim = !r.playable();
-                    list::row(("song", i), sel, active, i % 2 == 1)
+                    list::glide_row(&g, i, sel, active, i % 2 == 1)
                         .px(px(10.))
                         .when(dim, |d| d.opacity(0.5))
                         .child(
