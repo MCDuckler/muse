@@ -313,90 +313,6 @@ fn play_from(this: &mut WetOwl, i: usize) {
     d.play_list(name, rows, i);
 }
 
-/// Listen Now: the record playing, big, its place and up next; nothing playing, a way in.
-pub fn now_playing(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
-    let Some(p) = snap.player.clone() else {
-        return div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Nothing playing"))
-            .child(div().text_color(rgb(pal().text_dim)).child("Pick songs or a playlist and double-click one to play from there."))
-            .child(
-                lumen_ui::controls::capsule("open-songs")
-                    .px(px(16.))
-                    .child("Browse Songs")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::Songs, cx))),
-            )
-            .into_any_element();
-    };
-    let path = this.covers.get(&mut lock(&this.desk), &p.record);
-    let up: Vec<(usize, Record)> = p.upcoming.iter().take(60).cloned().collect();
-    let mut next = div().id("up-next").flex().flex_col().gap(px(2.)).min_w(px(280.)).flex_1().h_full().overflow_y_scroll();
-    next = next.child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(pal().text_dim)).pb(px(6.)).child(format!("Up Next · {}", p.name)));
-    for (k, (i, r)) in up.into_iter().enumerate() {
-        let thumb = this.covers.get(&mut lock(&this.desk), &r);
-        next = next.child(
-            div()
-                .id(("next", k))
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .p(px(6.))
-                .rounded(px(8.))
-                .hover(|d| d.bg(rgba(pal().hover)))
-                .child(cover(thumb, &r, 36., 5.))
-                .child(div().flex_1().flex().flex_col().min_w_0().child(div().truncate().child(r.title.clone())).child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(r.artist.clone())))
-                .group("next-row")
-                .child(
-                    div()
-                        .id(("next-remove", k))
-                        .flex_none()
-                        .size(px(22.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .invisible()
-                        .group_hover("next-row", |s| s.visible())
-                        .hover(|d| d.bg(rgba(pal().pressed)))
-                        .child(symbol("window-close", 11., pal().text_dim))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            // out of the list, not played
-                            lock(&this.desk).list_remove(i);
-                            cx.stop_propagation();
-                            cx.notify();
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    lock(&this.desk).play_at(i);
-                    cx.notify();
-                })),
-        );
-    }
-    div()
-        .size_full()
-        .overflow_hidden()
-        .flex()
-        .gap(px(40.))
-        .p(px(32.))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(14.))
-                .child(cover(path, &p.record, 360., 14.))
-                .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::BOLD).max_w(px(360.)).truncate().child(p.record.title.clone()))
-                .child(div().text_size(px(15.)).text_color(rgb(pal().text_dim)).max_w(px(360.)).truncate().child(p.record.artist.clone()))
-                .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(format!("{} of {}", p.at + 1, p.len))),
-        )
-        .child(next)
-        .into_any_element()
-}
-
 /// A round transport button with a symbol; `on` tints it (shuffle, repeat).
 fn transport(id: &'static str, sym: &str, sz: f32, on: bool) -> gpui::Stateful<Div> {
     div()
@@ -517,21 +433,45 @@ pub fn player_bar(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
     let path = this.covers.get(&mut lock(&this.desk), &p.record);
     let frac = if p.length > 0.0 { (p.position / p.length) as f32 } else { 0.0 };
     let repeat_sym = if p.repeat == Repeat::One { "media-playlist-repeat-song" } else { "media-playlist-repeat" };
+    let fav = this.lib.favs.contains(&p.record.id);
+    let rid = p.record.id;
+    let on_now = this.page == crate::Page::NowPlaying;
     base.child(
         div()
             .w(px(280.))
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(cover(path, &p.record, 52., 6.))
             .child(
                 div()
-                    .flex()
-                    .flex_col()
+                    .id("bar-now")
+                    .flex_1()
                     .min_w_0()
-                    .child(div().truncate().font_weight(gpui::FontWeight::MEDIUM).child(p.record.title.clone()))
-                    .child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(p.record.artist.clone())),
-            ),
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .p(px(4.))
+                    .rounded(px(8.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgba(pal().hover)))
+                    .tooltip(lumen_ui::controls::tip(if on_now { "Back" } else { "Now Playing" }))
+                    .child(cover(path, &p.record, 48., 6.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(div().truncate().font_weight(gpui::FontWeight::MEDIUM).child(p.record.title.clone()))
+                            .child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(p.record.artist.clone())),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let to = if on_now { this.back_page.clone().unwrap_or(crate::Page::ListenNow) } else { crate::Page::NowPlaying };
+                        this.set_page(to, cx);
+                    })),
+            )
+            .when(rid > 0, |d| {
+                d.child(div().id("bar-heart").flex_none().cursor_pointer().child(crate::library::heart(fav, 16.)).on_click(cx.listener(move |this, _, _, cx| this.toggle_fav(rid, cx))))
+            }),
     )
     .child(
         div()
@@ -610,7 +550,21 @@ pub fn player_bar(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                         }
                     }),
             )
+            .child(transport("bar-lyrics", "format-justify-left", 15., on_now && this.now.side == crate::nowplaying::Side::Lyrics).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::Lyrics, cx))))
+            .child(transport("bar-queue", "view-list", 15., on_now && this.now.side == crate::nowplaying::Side::UpNext).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::UpNext, cx))))
             .child(volume(this.desk.clone(), snap.master_level)),
     )
     .into_any_element()
+}
+
+impl WetOwl {
+    /// Now Playing with its words or up next (again: back where it was).
+    fn show_now(&mut self, side: crate::nowplaying::Side, cx: &mut Context<Self>) {
+        if self.page == crate::Page::NowPlaying && self.now.side == side {
+            let to = self.back_page.clone().unwrap_or(crate::Page::ListenNow);
+            return self.set_page(to, cx);
+        }
+        self.now.side = side;
+        self.set_page(crate::Page::NowPlaying, cx);
+    }
 }

@@ -608,7 +608,7 @@ fn tree(this: &mut WetOwl, k: Ink, cx: &mut Context<WetOwl>) -> Div {
     let d = lock(&this.desk);
     let house = d.house().map(|(s, u)| (s.to_owned(), u.map(str::to_owned)));
     let lib = d.library();
-    let (shelf, total, lists, sticks, signing) = (lib.shelf.clone(), lib.total, lib.playlists.clone(), lib.sticks.clone(), lib.signing_in);
+    let (shelf, total, lists, sticks, signing) = (lib.shelf.clone(), lib.total, lib.playlists.iter().filter(|p| p.items > 0).cloned().collect::<Vec<_>>(), lib.sticks.clone(), lib.signing_in);
     let error = lib.error.clone();
     let queued = d.queue().len();
     let days = d.history_days().to_vec();

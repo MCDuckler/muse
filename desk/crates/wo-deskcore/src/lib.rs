@@ -1999,6 +1999,13 @@ impl Desk {
     }
 
     /// Who is signed in, and where: (server, user).
+    /// The playlists asked again (one made, renamed, deleted).
+    pub fn refresh_playlists(&mut self) {
+        if let Some(h) = &self.house {
+            library::fetch_playlists(&self.done_tx, h);
+        }
+    }
+
     /// The house's client, for the music player's own calls (made off the window's thread).
     pub fn house_client(&self) -> Option<wo_house::House> {
         self.house.clone()

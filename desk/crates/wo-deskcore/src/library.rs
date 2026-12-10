@@ -296,8 +296,7 @@ pub(crate) fn fetch_playlists(tx: &Sender<Done>, house: &House) {
     thread::spawn(move || {
         let mut lists = house.playlists().map_err(|e| e.to_string());
         if let Ok(l) = &mut lists {
-            // pinned first, then the house's order; the empty ones are no use to a DJ
-            l.retain(|p| p.items > 0);
+            // pinned first, then the house's order (the booth leaves out the empty ones)
             l.sort_by_key(|p| !p.pinned.unwrap_or(false));
         }
         let _ = tx.send(Done::Playlists(lists));

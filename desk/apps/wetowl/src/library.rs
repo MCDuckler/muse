@@ -653,7 +653,7 @@ pub fn track_rows(this: &mut WetOwl, snap: &Snapshot, key: &'static str, name: &
                         .w(px(26.))
                         .flex()
                         .justify_center()
-                        .child(symbol(if fav { "emblem-favorite" } else { "emblem-favorite-symbolic" }, 13., if fav { 0xE5484D } else { pal().text_dim }))
+                        .child(heart(fav, 13.))
                         .when(!fav, |d| d.opacity(0.35).hover(|d| d.opacity(1.)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -689,4 +689,10 @@ impl WetOwl {
             Err(e) => this.toast(format!("No station: {e}")),
         });
     }
+}
+
+/// A heart: full and red when it is a favourite, an outline otherwise (a glyph: drawn the
+/// same without an icon theme, as on Windows).
+pub fn heart(on: bool, size: f32) -> Div {
+    div().text_size(px(size)).line_height(px(size + 2.)).text_color(rgb(if on { 0xE5484D } else { pal().text_dim })).child(if on { "♥" } else { "♡" })
 }

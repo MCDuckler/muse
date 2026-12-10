@@ -28,6 +28,8 @@ mod frames;
 mod mpris;
 mod music;
 mod library;
+mod nowplaying;
+mod playlists;
 mod paint;
 mod wave;
 mod prefs;
@@ -134,6 +136,11 @@ pub struct WetOwl {
     pub covers: covers::Covers,
     /// The music player's library (what the house said).
     pub lib: library::Lib,
+    pub now: nowplaying::NowState,
+    /// The page Now Playing was opened from (its way back).
+    pub back_page: Option<Page>,
+    /// The playlist prompt open (new, rename, delete).
+    pub pl_prompt: Option<playlists::Prompt>,
     /// A row selected in one of the library's lists: (the list, the row).
     pub lib_sel: Option<(&'static str, usize)>,
     /// The row the track menu was opened on.
@@ -187,6 +194,9 @@ impl WetOwl {
             covers: covers::Covers::default(),
             menu_target: None,
             lib: library::Lib::default(),
+            now: nowplaying::NowState::default(),
+            back_page: None,
+            pl_prompt: None,
             lib_sel: None,
             booth: booth::BoothState::default(),
             crate_: browser::Crate::new(window, cx),
@@ -248,6 +258,9 @@ impl WetOwl {
     }
 
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page == Page::NowPlaying && self.page != Page::NowPlaying && self.page.is_music() {
+            self.back_page = Some(self.page.clone());
+        }
         // a list page opens its shelf on the Desk (the crate's, shared with the booth)
         let shelf = match &page {
             Page::Songs => Some(Shelf::All),
@@ -278,7 +291,7 @@ impl WetOwl {
     fn page_layer(&mut self, snap: &wo_deskcore::Snapshot, playlists: &[wo_house::PlaylistSummary], window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let content = match &self.page {
             Page::ListenNow => library::listen_now(self, snap, cx),
-            Page::NowPlaying => music::now_playing(self, snap, cx),
+            Page::NowPlaying => nowplaying::view(self, snap, cx),
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
@@ -292,6 +305,7 @@ impl WetOwl {
                 booth::page(self, &snap, browser, side, window, cx)
             }
         };
+        let pl_head = playlists::section_head(cx);
         let item = |id: SharedString, sym: &str, label: SharedString, page: Page, current: &Page| {
             let on = page == *current;
             chrome::sidebar_item(id, sym, label, on).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)))
@@ -305,12 +319,11 @@ impl WetOwl {
             .child(item("nav-recent".into(), "document-open-recent", "Recently Played".into(), Page::Recent, &self.page))
             .child(chrome::sidebar_section("Perform", false))
             .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page));
-        if !playlists.is_empty() {
-            nav = nav.child(chrome::sidebar_section("Playlists", false));
-            for p in playlists {
-                let page = Page::Playlist { id: p.id, name: p.name.clone() };
-                nav = nav.child(item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page));
-            }
+        nav = nav.child(pl_head);
+        for p in playlists {
+            let page = Page::Playlist { id: p.id, name: p.name.clone() };
+            let (id, name) = (p.id, p.name.clone());
+            nav = nav.child(item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page).on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| playlists::menu(id, &name, e.position, window, cx)));
         }
         let sidebar = chrome::sidebar_pane(window).child(nav);
         let music = self.page.is_music();
@@ -434,6 +447,7 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_booth_key))
             .on_action(cx.listener(Self::on_fave_do))
             .on_action(cx.listener(Self::on_scene_do))
+            .on_action(cx.listener(Self::on_pl_do))
             .on_key_down(cx.listener(Self::board_key_down))
             .on_key_up(cx.listener(Self::board_key_up))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
@@ -471,6 +485,7 @@ impl Render for WetOwl {
             }))
             .children(layers)
             .children(overlays::view(self, window, cx))
+            .children(playlists::prompt_view(self, cx))
             .child({
                 overlays::update_note(self);
                 toasts(&mut self.toasts)
