@@ -513,6 +513,11 @@ impl Desk {
         self.requeue_next();
     }
 
+    /// The music player's crossfade, seconds (0: gapless).
+    pub fn listen_fade(&self) -> f64 {
+        self.listen_fade
+    }
+
     /// The crossfade between records (0: gapless); kept for the next list too.
     pub fn list_set_fade(&mut self, secs: f64) {
         self.listen_fade = secs.clamp(0.0, 12.0);

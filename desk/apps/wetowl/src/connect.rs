@@ -13,7 +13,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, Entity, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px, rgb, rgba};
-use lumen_ui::controls::{capsule, symbol};
+use lumen_ui::controls::symbol;
 use lumen_ui::input::TextInput;
 use lumen_ui::theme::*;
 use wo_deskcore::{Record, Snapshot};
@@ -584,12 +584,12 @@ pub fn devices_view(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>
                 .child(round(("dev-pp", k), if playing { "media-playback-pause" } else { "media-playback-start" }).on_click(cx.listener(move |this, _, _, cx| this.tell(id, if playing { "pause" } else { "play" }, None, None, 0, cx))))
                 .child(round(("dev-next", k), "media-skip-forward").on_click(cx.listener(move |this, _, _, cx| this.tell(id, "next", None, None, 0, cx))))
                 .when(dd.track.is_some(), |r| {
-                    r.child(capsule(SharedString::from(format!("dev-here-{k}"))).px(px(10.)).child(div().text_size(px(11.)).child("Play Here")).on_click(cx.listener(move |this, _, _, cx| {
+                    r.child(crate::library::pill(SharedString::from(format!("dev-here-{k}"))).px(px(10.)).child(div().text_size(px(11.)).child("Play Here")).on_click(cx.listener(move |this, _, _, cx| {
                         this.take_from(&dt, cx);
                         this.link.devices_open = false;
                     })))
                 })
-                .child(capsule(SharedString::from(format!("dev-there-{k}"))).px(px(10.)).child(div().text_size(px(11.)).child("Play There")).on_click(cx.listener(move |this, _, _, cx| {
+                .child(crate::library::pill(SharedString::from(format!("dev-there-{k}"))).px(px(10.)).child(div().text_size(px(11.)).child("Play There")).on_click(cx.listener(move |this, _, _, cx| {
                     this.hand_to(id, &sn, cx);
                     this.link.devices_open = false;
                 })));
@@ -714,7 +714,7 @@ fn lobby(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
                                 .child(div().font_weight(FontWeight::MEDIUM).child(format!("{}'s jam", r.host.clone().unwrap_or_default())))
                                 .child(dim(format!("{} listening{}", r.listening.unwrap_or(0), r.playing.map(|p| format!(" · {p}")).unwrap_or_default()), 12.)),
                         )
-                        .child(capsule(SharedString::from(format!("jam-run-j{i}"))).px(px(12.)).child(div().text_size(px(12.)).child("Join")))
+                        .child(crate::library::pill(SharedString::from(format!("jam-run-j{i}"))).px(px(12.)).child(div().text_size(px(12.)).child("Join")))
                         .on_click(cx.listener(move |this, _, _, cx| this.join_jam(c.clone(), cx))),
                 );
             }

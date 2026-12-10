@@ -1732,6 +1732,11 @@ impl House {
         Ok((a.me, a.devices))
     }
 
+    /// One of this account's devices forgotten: gone from the list, signed out there.
+    pub fn forget_device(&self, id: i64) -> Result<()> {
+        self.send("DELETE", &format!("/devices/{id}"), None).map(|_| ())
+    }
+
     /// This device saying what it is doing (POST /devices/state).
     pub fn report_state(&self, playing: bool, track_id: Option<i64>, queue_id: Option<i64>, position_ms: i64) -> Result<()> {
         self.send("POST", "/devices/state", Some(&serde_json::json!({ "playing": playing, "track_id": track_id, "queue_id": queue_id, "position_ms": position_ms, "kind": "desktop" }))).map(|_| ())

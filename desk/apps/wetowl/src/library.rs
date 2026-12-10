@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba, uniform_list};
-use lumen_ui::controls::{capsule, placeholder, symbol};
+use lumen_ui::controls::{placeholder, symbol};
 use lumen_ui::{list, theme::*};
 use wo_deskcore::{Audio, Loudness, Record, Snapshot, Tags};
 use wo_house::{AlbumSummary, ArtistSummary, House, Lyrics, PickSection};
@@ -300,9 +300,15 @@ pub(crate) fn shelf(id: &str, title: &str, hint: Option<String>, cards: Vec<AnyE
         .child(div().id(SharedString::from(id.to_owned())).overflow_x_scroll().child(div().flex().gap(px(6.)).children(cards)))
 }
 
+/// A pill button without control glass: Lumen's glass is not clipped by a scrolling page,
+/// so a page that scrolls draws its buttons plain.
+pub fn pill(id: impl Into<SharedString>) -> Stateful<Div> {
+    div().id(id.into()).h(px(30.)).flex().flex_none().items_center().rounded_full().cursor_pointer().bg(rgba(pal().hover)).hover(|d| d.bg(rgba(pal().pressed))).active(|d| d.opacity(0.85))
+}
+
 pub(crate) fn big_button(id: &'static str, sym: &str, label: &str, primary: bool) -> Stateful<Div> {
     let ink = if primary { 0xffffff } else { pal().accent };
-    capsule(id)
+    crate::library::pill(id)
         .px(px(16.))
         .gap(px(6.))
         .when(primary, |d| d.bg(rgb(pal().accent)))
@@ -410,7 +416,7 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
             );
         }
         col = col.child(shelf("shelf-recent", "Recently Played", None, cards).child(
-            div().px(px(6.)).child(capsule("all-recent").px(px(12.)).child(div().text_size(px(12.)).child("See all")).on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Recent, cx)))),
+            div().px(px(6.)).child(crate::library::pill("all-recent").px(px(12.)).child(div().text_size(px(12.)).child("See all")).on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Recent, cx)))),
         ));
     }
     // the playlists
@@ -544,7 +550,7 @@ fn sort_bar(id: &str, sorts: &[(&'static str, &'static str)], now: &'static str,
     div().flex_none().flex().items_center().gap(px(6.)).px(px(20.)).py(px(10.)).children(sorts.iter().map(|&(key, label)| {
         let set = set.clone();
         let on = key == now;
-        capsule(SharedString::from(format!("{id}-sort-{key}")))
+        crate::library::pill(SharedString::from(format!("{id}-sort-{key}")))
             .px(px(12.))
             .when(on, |d| d.bg(rgb(pal().accent)))
             .child(div().text_size(px(12.)).text_color(rgb(if on { 0xffffff } else { pal().text })).child(label))

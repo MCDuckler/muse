@@ -28,6 +28,7 @@ mod frames;
 mod mpris;
 mod music;
 mod library;
+mod settings;
 mod downloads;
 mod connect;
 mod equalizer;
@@ -87,6 +88,8 @@ pub enum Page {
     Jam,
     /// Music: the songs kept on this computer.
     Downloads,
+    /// Music: its settings.
+    Settings,
     /// Perform: the decks.
     Booth,
 }
@@ -103,6 +106,7 @@ impl Page {
             "eq" | "equalizer" => Some(Page::Equalizer),
             "jam" => Some(Page::Jam),
             "downloads" => Some(Page::Downloads),
+            "settings" => Some(Page::Settings),
             "booth" | "perform" => Some(Page::Booth),
             _ => None,
         }
@@ -125,6 +129,7 @@ impl Page {
             Page::Equalizer => "Equalizer".into(),
             Page::Jam => "Jam".into(),
             Page::Downloads => "Downloads".into(),
+            Page::Settings => "Settings".into(),
             Page::Booth => "Booth".into(),
         }
     }
@@ -323,6 +328,7 @@ impl WetOwl {
             Page::Equalizer => equalizer::view(self, window, cx),
             Page::Jam => connect::jam_page(self, snap, window, cx),
             Page::Downloads => downloads::view(self, snap, window, cx),
+            Page::Settings => settings::view(self, window, cx),
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
@@ -356,7 +362,8 @@ impl WetOwl {
             .child(item("nav-downloads".into(), "folder-download", "Downloads".into(), Page::Downloads, &self.page))
             .child(item("nav-jam".into(), "system-users", if self.link.jam.is_some() { "Jam · live".into() } else { "Jam".into() }, Page::Jam, &self.page))
             .child(chrome::sidebar_section("Perform", false))
-            .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page));
+            .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page))
+            .child(item("nav-settings".into(), "preferences-system", "Settings".into(), Page::Settings, &self.page));
         nav = nav.child(pl_head);
         for p in playlists {
             let page = Page::Playlist { id: p.id, name: p.name.clone() };

@@ -2,7 +2,6 @@
 //! presets that come with it and this person's own. The curve drawn is what the engine
 //! does (the same filters, their response summed); a band's handle is dragged up or down.
 use gpui::{AnyElement, Bounds, Context, Div, FontWeight, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, SharedString, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size};
-use lumen_ui::controls::capsule;
 use lumen_ui::theme::*;
 use wo_deskcore::audio::{EQ_HZ, EQ_PRESETS};
 
@@ -194,7 +193,7 @@ pub fn switch(id: impl Into<gpui::ElementId>, on: bool) -> gpui::Stateful<Div> {
 }
 
 fn chip(id: SharedString, label: String, on: bool) -> gpui::Stateful<Div> {
-    capsule(id).px(px(12.)).when(on, |d| d.bg(rgb(pal().accent))).child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(if on { 0xffffff } else { pal().text })).child(label))
+    crate::library::pill(id).px(px(12.)).when(on, |d| d.bg(rgb(pal().accent))).child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(if on { 0xffffff } else { pal().text })).child(label))
 }
 
 pub fn view(this: &mut WetOwl, _window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
@@ -238,7 +237,7 @@ pub fn view(this: &mut WetOwl, _window: &mut Window, cx: &mut Context<WetOwl>) -
     }
     if preset.is_empty() {
         chips = chips.child(chip("eq-custom".into(), "Custom".into(), true)).child(
-            capsule("eq-save").px(px(12.)).child(div().text_size(px(12.)).text_color(rgb(pal().accent)).child("Save as Preset…")).on_click(cx.listener(|this, _, window, cx| this.on_eq_do(&EqDo(EqOp::Save), window, cx))),
+            crate::library::pill("eq-save").px(px(12.)).child(div().text_size(px(12.)).text_color(rgb(pal().accent)).child("Save as Preset…")).on_click(cx.listener(|this, _, window, cx| this.on_eq_do(&EqDo(EqOp::Save), window, cx))),
         );
     }
 
@@ -297,7 +296,7 @@ pub fn view(this: &mut WetOwl, _window: &mut Window, cx: &mut Context<WetOwl>) -
                 .children(hint.map(|h| dim(h, 12.)))
                 .child(
                     div().flex().child(
-                        capsule("eq-reset").px(px(14.)).child(div().text_size(px(12.)).child("Reset to Flat")).on_click(cx.listener(|this, _, _, cx| {
+                        crate::library::pill("eq-reset").px(px(14.)).child(div().text_size(px(12.)).child("Reset to Flat")).on_click(cx.listener(|this, _, _, cx| {
                             let mut d = lock(&this.desk);
                             let on = d.audio_view().prefs.eq_on;
                             d.set_listen_eq(on, [0.0; 10], 0.0, "Flat");

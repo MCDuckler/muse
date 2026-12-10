@@ -5,7 +5,6 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use gpui::{AnyElement, Context, Window, div, prelude::*, px};
-use lumen_ui::controls::capsule;
 use wo_deskcore::{Record, Snapshot};
 use wo_house::{Track, offline};
 
@@ -133,7 +132,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
         .child(div().flex().flex_col().gap(px(4.)).child(h1("Downloads")).child(dim(format!("{} · {} on this computer · they play without a connection", songs(recs.len()), human_bytes(bytes)), 13.)))
         .child(div().flex_1())
         .when(!recs.is_empty(), |d| {
-            d.child(capsule("dl-clear").px(px(14.)).child(div().text_size(px(12.)).child("Remove All")).on_click(cx.listener(move |this, _, _, cx| {
+            d.child(crate::library::pill("dl-clear").px(px(14.)).child(div().text_size(px(12.)).child("Remove All")).on_click(cx.listener(move |this, _, _, cx| {
                 for id in &ids {
                     this.remove_download(*id);
                 }
