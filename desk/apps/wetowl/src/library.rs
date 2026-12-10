@@ -415,10 +415,19 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
     // the playlists
     let playlists = lock(&this.desk).library().playlists.clone();
     if !playlists.is_empty() {
+        let faces: Vec<Option<std::path::PathBuf>> = {
+            let d = lock(&this.desk);
+            playlists.iter().map(|p| p.cover_large().and_then(|u| this.covers.url(&d, &u))).collect()
+        };
         let cards = playlists
             .iter()
             .enumerate()
             .map(|(i, p)| {
+                if let Some(path) = faces.get(i).cloned().flatten() {
+                    let art = gpui::img(path).size(px(156.)).object_fit(gpui::ObjectFit::Cover).into_any_element();
+                    let page = Page::Playlist { id: p.id, name: p.name.clone() };
+                    return card(("pl-card", i), art, p.name.clone(), format!("{} songs", p.items), 168.).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element();
+                }
                 let hue = [0xE5484D, 0x3E63DD, 0x30A46C, 0xF76B15, 0x8E4EC6, 0x12A594][p.id.unsigned_abs() as usize % 6];
                 let art = div()
                     .size(px(156.))
@@ -451,8 +460,11 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
         let p = &this.lib.albums;
         return div().size_full().flex().flex_col().child(bar).child(placeholder(p.error.clone().unwrap_or_else(|| "Loading albums…".into()))).into_any_element();
     }
-    let w = window.viewport_size().width.as_f32() - 260.;
-    let cols = ((w / (TILE + 12.)) as usize).max(1);
+    // the tiles stretch to fill the row (the sidebar, the window's insets and the row's
+    // padding taken off)
+    let w = window.viewport_size().width.as_f32() - lumen_ui::theme::SIDEBAR_W - 3. * lumen_ui::theme::INSET - 44.;
+    let cols = (((w + 12.) / (TILE + 12.)) as usize).max(1);
+    let tile = ((w - 12. * (cols as f32 - 1.)) / cols as f32).max(120.);
     let rows = this.lib.albums.items.len().div_ceil(cols);
     let grid = uniform_list(
         "albums-grid",
@@ -466,13 +478,13 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
                 let mut row = div().flex().gap(px(12.)).px(px(22.)).pb(px(14.));
                 for i in r * cols..((r + 1) * cols).min(this.lib.albums.items.len()) {
                     let a = this.lib.albums.items[i].clone();
-                    let art = this.id_cover(a.cover_track_id, TILE - 12., 8.);
+                    let art = this.id_cover(a.cover_track_id, tile - 12., 8.);
                     let sub = match a.year {
                         Some(y) => format!("{} · {y}", a.artist),
                         None => a.artist.clone(),
                     };
                     let page = Page::Album { name: a.name.clone(), artist: a.artist.clone() };
-                    row = row.child(card(("album", i), art, a.name.clone(), sub, TILE).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))));
+                    row = row.child(card(("album", i), art, a.name.clone(), sub, tile).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))));
                 }
                 out.push(row.into_any_element());
             }

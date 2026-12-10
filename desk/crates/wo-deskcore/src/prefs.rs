@@ -28,6 +28,8 @@ pub struct Prefs {
     pub stage_panel: bool,
     pub auto_dj_panel: bool,
     pub club_auto_dj: bool,
+    /// The music's sidebar beside the booth (hidden: the decks have the window's width).
+    pub booth_sidebar: bool,
     /// The crossfader off, as rekordbox's (Preferences → Controller → Mixer): both channels
     /// straight through, the channel faders mix. (Kept for older settings: the assign says it.)
     pub crossfader_off: bool,
@@ -119,6 +121,7 @@ impl Default for Prefs {
             stage_panel: true,
             auto_dj_panel: true,
             club_auto_dj: false,
+            booth_sidebar: true,
             crossfader_off: false,
             crossfader_assign: XfSide::USUAL,
             auto_gain: true,

@@ -30,6 +30,7 @@ mod mpris;
 mod smtc;
 mod music;
 mod library;
+mod album_view;
 mod toolbar;
 mod settings;
 mod downloads;
@@ -170,6 +171,7 @@ pub struct WetOwl {
     pub now: nowplaying::NowState,
     pub link: connect::Link,
     pub dl: downloads::Downloads,
+    pub grouped: album_view::Grouped,
     /// The page Now Playing was opened from (its way back).
     pub back_page: Option<Page>,
     /// The playlist prompt open (new, rename, delete).
@@ -231,6 +233,7 @@ impl WetOwl {
             now: nowplaying::NowState::default(),
             link: connect::Link::default(),
             dl: downloads::Downloads::new(),
+            grouped: Default::default(),
             back_page: None,
             pl_prompt: None,
             lib_sel: None,
@@ -309,13 +312,7 @@ impl WetOwl {
             self.selected = None;
             self.songs_scroll = UniformListScrollHandle::new();
         }
-        // into the booth or out of it: the booth rises over the music, or sinks off it
-        if page.is_music() != self.page.is_music() {
-            let from = std::mem::replace(&mut self.page, page);
-            self.shift = Some((Instant::now(), from));
-        } else {
-            self.page = page;
-        }
+        self.page = page;
         cx.notify();
     }
 }
@@ -327,7 +324,7 @@ impl WetOwl {
     fn page_layer(&mut self, snap: &wo_deskcore::Snapshot, playlists: &[wo_house::PlaylistSummary], window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let content = match &self.page {
             Page::ListenNow => library::listen_now(self, snap, cx),
-            Page::NowPlaying => nowplaying::view(self, snap, cx),
+            Page::NowPlaying => nowplaying::view(self, snap, window, cx),
             Page::Equalizer => equalizer::view(self, window, cx),
             Page::Jam => connect::jam_page(self, snap, window, cx),
             Page::Downloads => downloads::view(self, snap, window, cx),
@@ -335,7 +332,7 @@ impl WetOwl {
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
-            Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) => music::songs(self, &snap, cx).into_any_element(),
+            Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) => music::songs(self, &snap, window, cx).into_any_element(),
             Page::Search(q) => {
                 let q = q.clone();
                 search::view(self, &q, snap, window, cx)
@@ -351,28 +348,58 @@ impl WetOwl {
             }
         };
         let pl_head = playlists::section_head(cx);
-        let item = |id: SharedString, sym: &str, label: SharedString, page: Page, current: &Page| {
-            let on = page == *current;
-            chrome::sidebar_item(id, sym, label, on).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)))
+        let in_booth = self.page == Page::Booth;
+        let booth_shelf = in_booth.then(|| lock(&self.desk).library().shelf.clone());
+        // each playlist's own face (the house draws it from its records), small
+        let pl_art: Vec<Option<std::path::PathBuf>> = {
+            let d = lock(&self.desk);
+            playlists.iter().map(|p| p.cover_small().and_then(|u| self.covers.url(&d, &u))).collect()
+        };
+        let ic = |s: &str| lumen_ui::controls::symbol(s, 16., pal().accent);
+        let item = |id: SharedString, icon: gpui::AnyElement, label: SharedString, page: Page, current: &Page| {
+            // in the booth a list lights when its browser shows it
+            let on = match (&booth_shelf, &page) {
+                (Some(Shelf::Playlist { id: a, .. }), Page::Playlist { id: b, .. }) => a == b,
+                (Some(Shelf::All), Page::Songs) => true,
+                (Some(_), _) => page == *current && !matches!(page, Page::Booth) || (matches!(page, Page::Booth) && matches!(booth_shelf, Some(Shelf::Queue | Shelf::Fits { .. } | Shelf::Similar { .. } | Shelf::Check | Shelf::Search(_) | Shelf::History { .. } | Shelf::Usb { .. }))),
+                _ => page == *current,
+            };
+            chrome::sidebar_item_with(id, icon, label, on).on_click(cx.listener(move |this, _, _, cx| {
+                if this.page == Page::Booth {
+                    let shelf = match &page {
+                        Page::Playlist { id, name } => Some(Shelf::Playlist { id: *id, name: name.clone() }),
+                        Page::Songs => Some(Shelf::All),
+                        _ => None,
+                    };
+                    if let Some(s) = shelf {
+                        return this.booth_open_shelf(s, cx);
+                    }
+                }
+                this.set_page(page.clone(), cx)
+            }))
         };
         let mut nav = chrome::sidebar_scroll("sidebar-scroll")
             .child(chrome::sidebar_section("Music", true))
-            .child(item("nav-listen".into(), "audio-x-generic", "Listen Now".into(), Page::ListenNow, &self.page))
-            .child(item("nav-songs".into(), "library-music", "Songs".into(), Page::Songs, &self.page))
-            .child(item("nav-albums".into(), "media-optical", "Albums".into(), Page::Albums, &self.page))
-            .child(item("nav-artists".into(), "microphone", "Artists".into(), Page::Artists, &self.page))
-            .child(item("nav-recent".into(), "document-open-recent", "Recently Played".into(), Page::Recent, &self.page))
-            .child(item("nav-downloads".into(), "folder-download", "Downloads".into(), Page::Downloads, &self.page))
-            .child(item("nav-jam".into(), "system-users", if self.link.jam.is_some() { "Jam · live".into() } else { "Jam".into() }, Page::Jam, &self.page))
+            .child(item("nav-listen".into(), ic("audio-x-generic"), "Listen Now".into(), Page::ListenNow, &self.page))
+            .child(item("nav-songs".into(), ic("library-music"), "Songs".into(), Page::Songs, &self.page))
+            .child(item("nav-albums".into(), ic("media-optical"), "Albums".into(), Page::Albums, &self.page))
+            .child(item("nav-artists".into(), ic("microphone"), "Artists".into(), Page::Artists, &self.page))
+            .child(item("nav-recent".into(), ic("document-open-recent"), "Recently Played".into(), Page::Recent, &self.page))
+            .child(item("nav-downloads".into(), ic("folder-download"), "Downloads".into(), Page::Downloads, &self.page))
+            .child(item("nav-jam".into(), ic("system-users"), if self.link.jam.is_some() { "Jam · live".into() } else { "Jam".into() }, Page::Jam, &self.page))
             .child(chrome::sidebar_section("Perform", false))
-            .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page))
-            .child(item("nav-settings".into(), "preferences-system", "Settings".into(), Page::Settings, &self.page));
+            .child(item("nav-booth".into(), ic("audio-headphones"), "Booth".into(), Page::Booth, &self.page))
+            .child(item("nav-settings".into(), ic("preferences-system"), "Settings".into(), Page::Settings, &self.page));
         nav = nav.child(pl_head);
-        for p in playlists {
+        for (k, p) in playlists.iter().enumerate() {
+            let art = match pl_art.get(k).cloned().flatten() {
+                Some(path) => gpui::img(path).size(px(18.)).rounded(px(4.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+                None => ic("view-queue"),
+            };
             let page = Page::Playlist { id: p.id, name: p.name.clone() };
             let (id, name) = (p.id, p.name.clone());
             nav = nav.child(
-                item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page)
+                item(format!("nav-pl-{}", p.id).into(), art, p.name.clone().into(), page, &self.page)
                     .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| playlists::menu(id, &name, e.position, window, cx))
                     // a song dropped on a playlist: added to it
                     .drag_over::<music::Dragged>(|st, _, _, _| st.bg(gpui::rgba(lumen_ui::theme::pal().accent << 8 | 0x40)))
@@ -409,24 +436,31 @@ impl WetOwl {
                         .when(std::env::var_os("WETOWL_FRAMES").is_some(), |c| c.child(div().absolute().bottom_0().left_0().right_0().child(chrome::status_bar().child(self.frames.summary())))),
                 );
         }
+        // the booth: the same frame, the music's sidebar beside it (hidden, the decks have
+        // the window), its own controls in the glass toolbar
+        let with_side = self.prefs.booth_sidebar;
+        let side_btn = lumen_ui::controls::round_button("bt-sidebar", "view-list", 32., 15.)
+            .tooltip(lumen_ui::controls::tip(if with_side { "Hide the sidebar" } else { "Show the sidebar" }))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.prefs.booth_sidebar = !this.prefs.booth_sidebar;
+                this.prefs.save();
+                cx.notify();
+            }));
         chrome::window_root()
             .absolute()
             .inset_0()
+            .when(with_side, |r| r.child(sidebar))
             .child(
                 chrome::main_column()
                     .child(
                         chrome::toolbar()
-                            .child(chrome::traffic_lights(window))
-                            .child(
-                                lumen_ui::controls::button("to-music", Some("go-previous"), "Music")
-                                    .ml(px(12.))
-                                    .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))),
-                            )
-                            .child(chrome::title(self.page.title()))
-                            .child(div().flex_1())
+                            .when(!with_side, |t| t.child(div().pl(px(8.)).child(chrome::traffic_lights(window))))
+                            .child(side_btn)
+                            .child(booth::toolbar(self, snap, window, cx))
                             .child(chrome::caption_buttons(window)),
                     )
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(content)),
+                    .child(div().flex_1().min_h_0().overflow_hidden().rounded(px(lumen_ui::theme::PANE_RADIUS)).child(content))
+                    .child(div().h(px(lumen_ui::theme::INSET))),
             )
     }
 }

@@ -2,7 +2,7 @@
 //! its album and artist (a click goes there), the heart; beside it its words (timed ones
 //! follow the record, the line sung lit and kept in view) or what comes next.
 use gpui::{AnyElement, Context, Div, FontWeight, ScrollHandle, SharedString, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba};
-use lumen_ui::controls::{capsule, symbol};
+use lumen_ui::controls::symbol;
 use lumen_ui::theme::*;
 use wo_deskcore::{Record, Snapshot};
 
@@ -55,11 +55,8 @@ fn dim(t: impl Into<SharedString>, size: f32) -> Div {
     div().text_size(px(size)).text_color(rgb(pal().text_dim)).child(t.into())
 }
 
-fn tab(id: &'static str, label: &str, on: bool) -> gpui::Stateful<Div> {
-    capsule(id).px(px(14.)).when(on, |d| d.bg(rgb(pal().accent))).child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(if on { 0xffffff } else { pal().text })).child(label.to_owned()))
-}
 
-pub fn view(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
+pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut gpui::Window, cx: &mut Context<WetOwl>) -> AnyElement {
     let Some(p) = snap.player.clone() else {
         return div()
             .size_full()
@@ -70,7 +67,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> Any
             .gap(px(12.))
             .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child("Nothing playing"))
             .child(dim("Pick something on Listen Now, or double-click a song.", 14.))
-            .child(capsule("np-home").px(px(16.)).child("Listen Now").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))))
+            .child(lumen_ui::controls::button("np-home", None, "Listen Now").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))))
             .into_any_element();
     };
     this.want_favs(cx);
@@ -103,18 +100,14 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> Any
         .when(!album.is_empty(), |d| d.child(link("np-album", album.clone(), 13.).on_click(cx.listener(move |this, _, _, cx| this.set_page(Page::Album { name: al.clone(), artist: a2.clone() }, cx)))))
         .child(dim(format!("{} · {} of {} · {} / {}", p.name, p.at + 1, p.len, mmss(p.position), mmss(p.length)), 12.));
     let side = this.now.side;
-    let tabs = div()
-        .flex()
-        .gap(px(6.))
-        .child(tab("np-lyrics", "Lyrics", side == Side::Lyrics).on_click(cx.listener(|this, _, _, cx| {
-            this.now.side = Side::Lyrics;
+    let me = cx.entity();
+    let tabs = div().flex().child(lumen_ui::controls::segmented_text("np-tabs", &["Lyrics", "Playing Next"], 104., if side == Side::Lyrics { 0 } else { 1 }, move |i, _, cx| {
+        me.update(cx, |this, cx| {
+            this.now.side = if i == 0 { Side::Lyrics } else { Side::UpNext };
             this.now.shown = None;
             cx.notify();
-        })))
-        .child(tab("np-next", "Up Next", side == Side::UpNext).on_click(cx.listener(|this, _, _, cx| {
-            this.now.side = Side::UpNext;
-            cx.notify();
-        })));
+        });
+    }, window));
     let body = match side {
         Side::Lyrics => lyrics(this, &rec, p.position, cx),
         Side::UpNext => up_next(this, &p.upcoming, &p.name, cx),

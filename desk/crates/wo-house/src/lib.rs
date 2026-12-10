@@ -218,6 +218,31 @@ pub struct PlaylistSummary {
     pub items: i64,
     #[serde(default)]
     pub pinned: Option<bool>,
+    /// Its face, drawn by the house from its records or chosen ("/playlists/{id}/cover"),
+    /// and the version that changes with it.
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    #[serde(default)]
+    pub cover_version: Option<String>,
+}
+
+impl PlaylistSummary {
+    /// The small cover's address (versioned: a changed list asks anew).
+    pub fn cover_small(&self) -> Option<String> {
+        let u = self.cover_url.as_deref()?;
+        Some(match &self.cover_version {
+            Some(v) => format!("{u}?size=sm&v={v}"),
+            None => format!("{u}?size=sm"),
+        })
+    }
+
+    pub fn cover_large(&self) -> Option<String> {
+        let u = self.cover_url.as_deref()?;
+        Some(match &self.cover_version {
+            Some(v) => format!("{u}?v={v}"),
+            None => u.to_owned(),
+        })
+    }
 }
 
 /// A record that goes with others (GET /recommend): where it is (`library`: this person's,

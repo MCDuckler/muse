@@ -45,17 +45,19 @@ pub struct Look {
     pub lane: u32,
     pub well: u32,
     pub dark: bool,
+    /// Lumen's look: softer corners, no outlines on buttons (rekordbox's stay square).
+    pub lumen: bool,
 }
 
 pub fn look() -> Look {
     if theme::mode() == Mode::Rekordbox {
-        return Look { ground: 0x0E0E0F, panel: 0x1B1B1D, raised: 0x262628, line: 0x323234, text: 0xE8E8EA, muted: 0xA0A0A6, lane: 0x050506, well: 0x0A0A0B, dark: true };
+        return Look { ground: 0x0E0E0F, panel: 0x1B1B1D, raised: 0x262628, line: 0x323234, text: 0xE8E8EA, muted: 0xA0A0A6, lane: 0x050506, well: 0x0A0A0B, dark: true, lumen: false };
     }
     let p = pal();
     if p.dark {
-        Look { ground: p.window_bg, panel: p.sidebar_bg, raised: 0x3a3a3e, line: 0x48484c, text: p.text, muted: p.text_dim, lane: 0x101012, well: 0x141416, dark: true }
+        Look { ground: p.window_bg, panel: p.sidebar_bg, raised: 0x3a3a3e, line: 0x48484c, text: p.text, muted: p.text_dim, lane: 0x101012, well: 0x141416, dark: true, lumen: true }
     } else {
-        Look { ground: p.window_bg, panel: p.sidebar_bg, raised: 0xe4e4e8, line: 0xcfcfd4, text: p.text, muted: p.text_dim, lane: 0x18181b, well: 0xdcdce2, dark: false }
+        Look { ground: p.window_bg, panel: p.sidebar_bg, raised: 0xe4e4e8, line: 0xcfcfd4, text: p.text, muted: p.text_dim, lane: 0x18181b, well: 0xdcdce2, dark: false, lumen: true }
     }
 }
 
@@ -137,9 +139,9 @@ pub fn button(id: impl Into<gpui::ElementId>, word: impl Into<SharedString>, on:
         .justify_center()
         .px(px(4.))
         .h(px(18.))
-        .rounded(px(2.))
+        .rounded(px(if l.lumen { 5. } else { 2. }))
         .border_1()
-        .border_color(c(if on { lit } else { l.line }))
+        .border_color(c(if on { lit } else if l.lumen { l.raised } else { l.line }))
         .bg(c(if on { lit } else { l.raised }))
         .text_size(px(9.5))
         .font_weight(FontWeight::SEMIBOLD)
@@ -151,7 +153,7 @@ pub fn button(id: impl Into<gpui::ElementId>, word: impl Into<SharedString>, on:
 }
 
 pub fn panel(l: Look) -> Div {
-    div().bg(c(l.panel)).border_1().border_color(c(l.line)).rounded(px(2.))
+    div().bg(c(l.panel)).border_1().border_color(c(if l.lumen { mix(l.panel, l.line, 0.5) } else { l.line })).rounded(px(if l.lumen { 8. } else { 2. }))
 }
 
 pub fn words(s: impl Into<SharedString>, size: f32, color: u32) -> Div {
@@ -159,7 +161,7 @@ pub fn words(s: impl Into<SharedString>, size: f32, color: u32) -> Div {
 }
 
 fn well(l: Look) -> Div {
-    div().rounded(px(2.)).bg(c(l.well)).flex().items_center().justify_center()
+    div().rounded(px(if l.lumen { 6. } else { 2. })).bg(c(l.well)).flex().items_center().justify_center()
 }
 
 fn ring(window: &mut Window, ctr: Point<Pixels>, r: f32, width: f32, color: Hsla) {
@@ -553,7 +555,7 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Optio
             _ => crate::show::view(this, snap, l, window, cx).into_any_element(),
         };
         let prompt = crate::faves::prompt(this, l, cx);
-        return div().size_full().relative().flex().flex_col().gap(px(G)).p(px(4.)).bg(c(l.ground)).child(top_bar(this, snap, l, cx)).child(room).children(prompt).into_any_element();
+        return div().size_full().relative().flex().flex_col().gap(px(G)).p(px(4.)).bg(c(l.ground)).child(room).children(prompt).into_any_element();
     }
     let fx_on = this.prefs.club_fx;
     let rest = div().flex_1().min_h_0().flex().gap(px(G)).child(panel(l).flex_1().min_w_0().overflow_hidden().child(browser)).children(side.map(|s| div().w(px(380.)).flex_none().child(s)));
@@ -564,7 +566,6 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Optio
         .gap(px(G))
         .p(px(4.))
         .bg(c(l.ground))
-        .child(top_bar(this, snap, l, cx))
         .when(fx_on, |d| d.child(fx_panel(this, l, cx)))
         .child(if this.booth.plan_open { crate::plan::view(this, l, 190., cx).into_any_element() } else { lanes(this, snap, l).into_any_element() })
         .child(div().flex_none().h(px(258.)).flex().gap(px(G)).child(deck(this, snap, 0, l, cx)).child(mixer(desk.clone(), snap, l, cx)).child(deck(this, snap, 1, l, cx)))
@@ -574,108 +575,111 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Optio
         .into_any_element()
 }
 
-/// The bar on top: the look; the side panels and FX; the master's deck, tempo and the set's
-/// time; the load, the clock, what is connected; AUTO DJ.
-fn top_bar(this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+/// The booth in the window's toolbar (Lumen glass, as the music's): the rooms, the side
+/// panels and the effects; the booth's LCD (the master, its tempo, the set's time, the load);
+/// what is connected, the settings, the Auto DJ.
+pub fn toolbar(this: &mut WetOwl, s: &Snapshot, window: &mut Window, cx: &mut gpui::Context<WetOwl>) -> Div {
+    use lumen_ui::controls::{button, button_prominent, capsule, round_button, segmented_text};
+    let l = look();
     let m = s.decks.iter().position(|d| d.master).unwrap_or(0);
     let set = s.set_seconds as u64;
-    let rekordbox = theme::mode() == Mode::Rekordbox;
     let (stage_on, auto_on, fx_on) = (this.prefs.stage_panel, this.prefs.club_auto_dj, this.prefs.club_fx);
     let fx_lit = lock(&this.desk).fx_units().iter().any(|u| u.on);
     let cpu = (s.load.average * 100.0).clamp(0.0, 100.0) as f32;
     let lc = if cpu > 85.0 { HOT } else if cpu > 60.0 { CUE } else { PLAY };
-    let clock = clock();
-    div()
-        .flex_none()
-        .h(px(30.))
-        .px(px(8.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .bg(c(mix(l.ground, l.panel, 0.5)))
-        .child(
-            button("look", if rekordbox { "LOOK · REKORDBOX" } else { "LOOK · LUMEN" }, false, LIT, l).w(px(120.)).h(px(22.)).tooltip(tip("The booth's look: rekordbox's greys or Lumen's (the layout stays)")).on_click(cx.listener(move |_, _, window, cx| {
-                if rekordbox {
-                    theme::set_mode(Mode::System);
-                    theme::follow_system(window.appearance());
-                } else {
-                    theme::set_mode(Mode::Rekordbox);
-                }
-                crate::prefs::set_look(!rekordbox);
-                window.refresh();
-                cx.notify();
-            })),
-        )
-        .child(div().w(px(8.)))
-        .children([("PERFORMANCE", Room::Performance, 92.), ("BOARD", Room::Board, 64.), ("SHOW", Room::Show, 60.)].map(|(w, room, bw)| {
-            button(SharedString::from(format!("room-{w}")), w, this.booth.room == room, 0x3A3A40, l).w(px(bw)).h(px(22.)).on_click(cx.listener(move |this, _, _, cx| {
-                this.booth.room = room;
-                cx.notify();
-            }))
-        }))
-        .child(div().w(px(8.)))
-        .child(button("side-stage", "STAGE", stage_on, 0x3A3A40, l).w(px(56.)).h(px(22.)).tooltip(tip("The show's picture beside the browser  (C: every side panel)")).on_click(cx.listener(|this, _, _, cx| {
+    let room_i = match this.booth.room {
+        Room::Performance => 0,
+        Room::Board => 1,
+        Room::Show => 2,
+    };
+    let me = cx.entity();
+    let rooms = segmented_text("bt-rooms", &["Decks", "Board", "Show"], 62., room_i, move |i, _, cx| {
+        me.update(cx, |this, cx| {
+            this.booth.room = [Room::Performance, Room::Board, Room::Show][i.min(2)];
+            cx.notify();
+        });
+    }, window);
+    let toggle = |id: &'static str, label: &'static str, on: bool, lit: bool| {
+        div()
+            .id(id)
+            .h(px(26.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded_full()
+            .cursor_pointer()
+            .when(on, |d| d.bg(gpui::rgba(lumen_ui::theme::pal().pressed)))
+            .child(div().text_size(px(12.)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).text_color(c(if lit { CUE } else if on { lumen_ui::theme::pal().text } else { lumen_ui::theme::pal().text_dim })).child(label))
+    };
+    let panels = capsule("bt-panels")
+        .child(toggle("bt-stage", "Stage", stage_on, false).tooltip(tip("The show's picture beside the browser  (C: every side panel)")).on_click(cx.listener(|this, _, _, cx| {
             this.prefs.stage_panel = !this.prefs.stage_panel;
             this.prefs.save();
             cx.notify();
         })))
-        .child(button("side-auto", "AUTO", auto_on, 0x3A3A40, l).w(px(40.)).h(px(22.)).tooltip(tip("The Auto DJ's panel beside the browser")).on_click(cx.listener(|this, _, _, cx| {
+        .child(toggle("bt-auto", "Auto DJ", auto_on, false).tooltip(tip("The Auto DJ's panel beside the browser")).on_click(cx.listener(|this, _, _, cx| {
             this.prefs.club_auto_dj = !this.prefs.club_auto_dj;
             this.prefs.save();
             cx.notify();
         })))
-        .child(button("fx", "FX", fx_on || fx_lit, if fx_lit { CUE } else { 0x3A3A40 }, l).w(px(44.)).h(px(22.)).tooltip(tip("rekordbox's effects over the waveforms  (E)")).on_click(cx.listener(|this, _, _, cx| {
+        .child(toggle("bt-fx", "FX", fx_on, fx_lit).tooltip(tip("rekordbox's effects over the waveforms  (E)")).on_click(cx.listener(|this, _, _, cx| {
             this.prefs.club_fx = !this.prefs.club_fx;
             this.prefs.save();
             cx.notify();
-        })))
-        .child(div().flex_1())
-        .child(words(format!("MASTER {}", m + 1), 10., MASTER).font_weight(FontWeight::SEMIBOLD))
-        .child(words(format!("{:.2}", s.master_bpm), 16., l.text).font_family(mono()).font_weight(FontWeight::SEMIBOLD))
-        .child(words(format!("{}:{:02}:{:02}", set / 3600, set / 60 % 60, set % 60), 12., l.muted).font_family(mono()))
-        .child(div().flex_1())
-        .child(
-            div()
-                .id("cpu")
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .tooltip(tip(format!("The sound's load: {cpu:.0} % of the time it has (late: {})", s.load.late)))
-                .child(words("CPU", 9.5, l.muted).font_weight(FontWeight::SEMIBOLD))
-                .child(div().w(px(40.)).h(px(6.)).rounded(px(1.)).bg(c(l.well)).child(div().h_full().w(px(40. * cpu / 100.)).rounded(px(1.)).bg(c(lc)))),
-        )
-        .children(clock.map(|t| words(t, 13., l.text).font_family(mono()).font_weight(FontWeight::SEMIBOLD).ml(px(8.))))
+        })));
+    // the booth's LCD: the master and its tempo, the set's time, the sound's load
+    let lcd = {
+        let base = div()
+            .id("bt-lcd")
+            .relative()
+            .flex_1()
+            .min_w(px(240.))
+            .max_w(px(460.))
+            .h(px(40.))
+            .rounded(px(10.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(14.))
+            .px(px(14.))
+            .when(!lumen_ui::glass::available(), |d| d.bg(gpui::rgba(lumen_ui::theme::pal().capsule)))
+            .child(lumen_ui::glass::region_live(10.0, lumen_ui::glass::Material::Control, "bt-lcd".into()));
+        lumen_ui::interact::attach(base, "bt-lcd".into())
+            .child(div().flex().flex_col().items_center().child(words("MASTER", 9., l.muted).font_weight(FontWeight::SEMIBOLD)).child(words(format!("{}", m + 1), 15., MASTER).font_weight(FontWeight::BOLD)))
+            .child(div().flex().flex_col().items_center().child(words("BPM", 9., l.muted).font_weight(FontWeight::SEMIBOLD)).child(words(format!("{:.2}", s.master_bpm), 15., lumen_ui::theme::pal().text).font_family(mono()).font_weight(FontWeight::SEMIBOLD)))
+            .child(div().flex().flex_col().items_center().child(words("SET", 9., l.muted).font_weight(FontWeight::SEMIBOLD)).child(words(format!("{}:{:02}:{:02}", set / 3600, set / 60 % 60, set % 60), 13., lumen_ui::theme::pal().text).font_family(mono())))
+            .child(
+                div()
+                    .id("bt-cpu")
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(3.))
+                    .tooltip(tip(format!("The sound's load: {cpu:.0} % of the time it has (late: {})", s.load.late)))
+                    .child(words("CPU", 9., l.muted).font_weight(FontWeight::SEMIBOLD))
+                    .child(div().w(px(34.)).h(px(5.)).rounded_full().bg(gpui::rgba(lumen_ui::theme::pal().pressed)).child(div().h_full().w(px(34. * cpu / 100.)).rounded_full().bg(c(lc)))),
+            )
+    };
+    let auto = if s.auto { button_prominent("bt-autodj", Some("media-playlist-shuffle"), "Auto DJ") } else { button("bt-autodj", Some("media-playlist-shuffle"), "Auto DJ") };
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(rooms)
+        .child(panels)
+        .child(div().flex_1().min_w(px(8.)))
+        .child(lcd)
+        .child(div().flex_1().min_w(px(8.)))
         .child(status_icons(this, l, cx))
-        .child(
-            div().id("keys").size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().hover(|s| s.bg(c(mix(l.raised, l.text, 0.06)))).tooltip(tip("The keys  (?)")).child(symbol("input-keyboard", 14., l.muted)).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Keys, cx))),
-        )
-        .child(
-            div().id("settings").size(px(24.)).rounded(px(4.)).flex().items_center().justify_center().hover(|s| s.bg(c(mix(l.raised, l.text, 0.06)))).tooltip(tip("Settings  (Ctrl ,)")).child(symbol("emblem-system", 14., l.muted)).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Settings, cx))),
-        )
-        .child(button("auto-dj", "AUTO DJ", s.auto, 0x1E8F55, l).w(px(84.)).h(px(22.)).tooltip(tip("The Auto DJ mixes the next record in  (A)")).on_click(cx.listener(|this, _, _, cx| {
+        .child(round_button("bt-settings", "emblem-system", 32., 15.).tooltip(tip("Booth settings  (Ctrl ,)")).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Settings, cx))))
+        .child(auto.tooltip(tip("The Auto DJ mixes the next record in  (A)")).on_click(cx.listener(|this, _, _, cx| {
             let mut d = lock(&this.desk);
             let on = d.snapshot().auto;
             d.set_auto(!on);
             cx.notify();
         })))
-}
-
-/// The local time, "21:07".
-fn clock() -> Option<String> {
-    #[cfg(unix)]
-    {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as libc::time_t;
-        // SAFETY: localtime_r writes into `tm` only.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
-            return None;
-        }
-        Some(format!("{:02}:{:02}", tm.tm_hour, tm.tm_min))
-    }
-    #[cfg(not(unix))]
-    {
-        None
-    }
 }
 
 /// What is connected: the stage, the controllers, the house, rekordbox; each lit, busy or in

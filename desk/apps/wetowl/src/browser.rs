@@ -329,6 +329,11 @@ impl WetOwl {
         cx.notify();
     }
 
+    /// A list from the music's sidebar into the booth's browser.
+    pub fn booth_open_shelf(&mut self, s: Shelf, cx: &mut Context<Self>) {
+        self.open_shelf_clean(s, cx);
+    }
+
     fn open_shelf_clean(&mut self, s: Shelf, cx: &mut Context<Self>) {
         self.crate_.input.update(cx, |i, cx| i.set_text("", cx));
         self.crate_.typed_at = None;

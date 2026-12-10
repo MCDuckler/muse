@@ -132,7 +132,7 @@ impl WetOwl {
     }
 
     /// The track menu on row `i` of the open shelf (right-click), at `at`.
-    fn track_menu(&mut self, i: usize, rec: Record, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn track_menu(&mut self, i: usize, rec: Record, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         self.selected = Some(i);
         let playlist = match &self.page {
             crate::Page::Playlist { id, .. } => Some(*id),
@@ -223,7 +223,7 @@ pub fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> Any
 
 /// The songs table of the open shelf. Double-click (or Enter later) plays the shelf from
 /// that record, in order.
-pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
+pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     let (n, total, loading, error) = {
         let d = lock(&this.desk);
         let l = d.library();
@@ -240,7 +240,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
     }
     let playing = snap.player.as_ref().map(|p| p.record.id);
     let header = list::header()
-        .child(list::header_cell("h-title", "Title", None).flex_1().pl(px(44.)))
+        .child(list::header_cell("h-title", "Title", None).flex_1().pl(px(64.)))
         .child(list::header_cell("h-artist", "Artist", None).w(px(COL_ARTIST)))
         .child(list::header_cell("h-bpm", "BPM", None).w(px(COL_BPM)).justify_end())
         .child(list::header_cell("h-key", "Key", None).w(px(COL_KEY)))
@@ -264,9 +264,14 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
                 let rows = &d.library().rows;
                 range.clone().filter_map(|i| rows.get(i).cloned()).collect()
             };
+            let arts: Vec<Option<PathBuf>> = {
+                let mut d = lock(&this.desk);
+                recs.iter().map(|r| this.covers.get(&mut d, r)).collect()
+            };
             recs.into_iter()
+                .zip(arts)
                 .zip(range)
-                .map(|(r, i)| {
+                .map(|((r, art), i)| {
                     let sel = this.selected == Some(i);
                     let now = playing == Some(r.id);
                     let dim = !r.playable();
@@ -282,7 +287,8 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
                                 .text_color(rgb(if sel { pal().text } else { pal().text_dim }))
                                 .child(if now { symbol("audio-volume-high", 13., if sel { pal().text } else { pal().accent }) } else { div().child(format!("{}", i + 1)).into_any_element() }),
                         )
-                        .child(div().flex_1().min_w_0().px(px(6.)).truncate().when(now && !sel, |d| d.text_color(rgb(pal().accent))).child(r.title.clone()))
+                        .child(cover(art, &r, 20., 3.))
+                        .child(div().flex_1().min_w_0().px(px(8.)).truncate().when(now && !sel, |d| d.text_color(rgb(pal().accent))).child(r.title.clone()))
                         .child(list::cell(COL_ARTIST, sel).child(r.artist.clone()))
                         .child(list::cell(COL_BPM, sel).flex().justify_end().child(if r.bpm > 0.0 { format!("{:.0}", r.bpm) } else { String::new() }))
                         .child(list::cell(COL_KEY, sel).child(r.key.clone()))
@@ -314,13 +320,17 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
     .track_scroll(&this.songs_scroll)
     .flex_1()
     .px(px(10.));
-    let head = list_head(this, cx);
+    let head = list_head(this, window, cx);
+    if this.grouped.on {
+        let blocks = crate::album_view::view(this, snap, cx);
+        return div().size_full().flex().flex_col().child(head).child(div().h(px(1.)).mx(px(28.)).bg(gpui::rgba(pal().separator))).child(div().flex_1().min_h_0().child(blocks)).into_any_element();
+    }
     div().size_full().flex().flex_col().child(head).child(header).child(rows).into_any_element()
 }
 
 /// A list page's head: four covers, its name, how many songs, Play and Shuffle; a playlist's
 /// ⋯ (rename, delete).
-fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
+fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     let (recs, total): (Vec<Record>, i64) = {
         let d = lock(&this.desk);
         let l = d.library();
@@ -338,6 +348,19 @@ fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
         cover(p, r, 160., 12.)
     } else {
         cover(None, &crate::library::cover_record(0), 160., 12.)
+    };
+    // a playlist's own face, as the house draws (or was given) it
+    let face = match &this.page {
+        crate::Page::Playlist { id, .. } => {
+            let d = lock(&this.desk);
+            let url = d.library().playlists.iter().find(|p| p.id == *id).and_then(|p| p.cover_large());
+            url.and_then(|u| this.covers.url(&d, &u))
+        }
+        _ => None,
+    };
+    let art = match face {
+        Some(p) => gpui::img(p).size(px(160.)).rounded(px(12.)).object_fit(ObjectFit::Cover).into_any_element(),
+        None => art,
     };
     // the whole library is a page, not an album: its name alone, as Music's Songs
     let art = if matches!(this.page, crate::Page::Songs) { None } else { Some(div().flex_none().rounded(px(12.)).shadow_lg().child(art)) };
@@ -385,6 +408,17 @@ fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
                             this.download(&rows);
                             cx.notify();
                         })))
+                        .child(div().flex_1())
+                        .child({
+                            let me = cx.entity();
+                            lumen_ui::controls::segmented("lh-view", &["view-list", "media-optical"], this.grouped.on as usize, move |i, _, cx| {
+                                me.update(cx, |this, cx| {
+                                    this.grouped.on = i == 1;
+                                    cx.notify();
+                                });
+                            }, window)
+                            .tooltip(lumen_ui::controls::tip("Songs · By album"))
+                        })
                         .when_some(playlist, |d, (id, name)| {
                             d.child(
                                 lumen_ui::controls::round_button("lh-more", "view-more", 28., 14.)
@@ -447,7 +481,7 @@ impl WetOwl {
 impl WetOwl {
     /// Record `rid` of playlist `pid` moved to row `to` (dropped there): the house moves it,
     /// the list asked again.
-    fn move_row(&mut self, pid: i64, rid: i64, to: usize, cx: &mut Context<Self>) {
+    pub(crate) fn move_row(&mut self, pid: i64, rid: i64, to: usize, cx: &mut Context<Self>) {
         let Some(from) = lock(&self.desk).library().rows.iter().position(|r| r.id == rid) else { return };
         if from == to {
             return;
