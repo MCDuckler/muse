@@ -513,6 +513,13 @@ impl Engine {
         unsafe { sys::we_master_level(gain) }
     }
 
+    /// The listener's equalizer on the master, before its limiter: dB at 31.25, 62.5, 125,
+    /// 250, 500, 1k, 2k, 4k, 8k and 16k Hz (the outer two shelves) and a preamp in dB; off,
+    /// the sound is untouched.
+    pub fn set_master_eq(&self, enabled: bool, gains_db: [f32; 10], preamp_db: f32) {
+        unsafe { sys::we_master_eq(enabled as i32, gains_db.as_ptr(), preamp_db) }
+    }
+
     /// Pad `slot` (0..PADS) plays `source` from `from` to `to` seconds (to <= from: its
     /// end), once or round (`looped`), at `gain`, from the moment `at` is heard ([Engine::now]
     /// time; now or past: at once). Playing a slot again starts it over.

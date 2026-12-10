@@ -623,7 +623,7 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
                         .child(big_button("d-play", "media-playback-start", "Play", true).on_click(cx.listener(move |this, _, _, cx| this.play_records(n1.clone(), r1.clone(), 0, false, cx))))
                         .child(big_button("d-shuffle", "media-playlist-shuffle", "Shuffle", false).on_click(cx.listener(move |this, _, _, cx| this.play_records(n2.clone(), r2.clone(), 0, true, cx))))
                         .when_some(station, |d, (kind, track, album, artist)| {
-                            d.child(big_button("d-station", "network-wireless", "Station", false).on_click(cx.listener(move |this, _, _, cx| this.start_station(kind, track, album.clone(), artist.clone(), cx))))
+                            d.child(big_button("d-station", "radio", "Station", false).on_click(cx.listener(move |this, _, _, cx| this.start_station(kind, track, album.clone(), artist.clone(), cx))))
                         }),
                 ),
         );

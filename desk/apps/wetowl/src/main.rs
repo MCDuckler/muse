@@ -28,6 +28,7 @@ mod frames;
 mod mpris;
 mod music;
 mod library;
+mod equalizer;
 mod search;
 mod nowplaying;
 mod playlists;
@@ -78,6 +79,8 @@ pub enum Page {
     Recent,
     /// Music: the record playing, big: its words, up next.
     NowPlaying,
+    /// Music: the equalizer.
+    Equalizer,
     /// Perform: the decks.
     Booth,
 }
@@ -91,6 +94,7 @@ impl Page {
             "artists" => Some(Page::Artists),
             "recent" => Some(Page::Recent),
             "now" | "playing" => Some(Page::NowPlaying),
+            "eq" | "equalizer" => Some(Page::Equalizer),
             "booth" | "perform" => Some(Page::Booth),
             _ => None,
         }
@@ -110,6 +114,7 @@ impl Page {
             Page::Artist { name } => name.clone(),
             Page::Recent => "Recently Played".into(),
             Page::NowPlaying => "Now Playing".into(),
+            Page::Equalizer => "Equalizer".into(),
             Page::Booth => "Booth".into(),
         }
     }
@@ -267,7 +272,7 @@ impl WetOwl {
     }
 
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if page == Page::NowPlaying && self.page != Page::NowPlaying && self.page.is_music() {
+        if matches!(page, Page::NowPlaying | Page::Equalizer) && self.page != page && !matches!(self.page, Page::NowPlaying | Page::Equalizer) && self.page.is_music() {
             self.back_page = Some(self.page.clone());
         }
         // a list page opens its shelf on the Desk (the crate's, shared with the booth)
@@ -301,6 +306,7 @@ impl WetOwl {
         let content = match &self.page {
             Page::ListenNow => library::listen_now(self, snap, cx),
             Page::NowPlaying => nowplaying::view(self, snap, cx),
+            Page::Equalizer => equalizer::view(self, window, cx),
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
@@ -329,7 +335,7 @@ impl WetOwl {
             .child(item("nav-listen".into(), "audio-x-generic", "Listen Now".into(), Page::ListenNow, &self.page))
             .child(item("nav-songs".into(), "library-music", "Songs".into(), Page::Songs, &self.page))
             .child(item("nav-albums".into(), "media-optical", "Albums".into(), Page::Albums, &self.page))
-            .child(item("nav-artists".into(), "avatar-default", "Artists".into(), Page::Artists, &self.page))
+            .child(item("nav-artists".into(), "system-users", "Artists".into(), Page::Artists, &self.page))
             .child(item("nav-recent".into(), "document-open-recent", "Recently Played".into(), Page::Recent, &self.page))
             .child(chrome::sidebar_section("Perform", false))
             .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page));
@@ -474,6 +480,7 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_fave_do))
             .on_action(cx.listener(Self::on_scene_do))
             .on_action(cx.listener(Self::on_pl_do))
+            .on_action(cx.listener(Self::on_eq_do))
             .on_key_down(cx.listener(Self::board_key_down))
             .on_key_up(cx.listener(Self::board_key_up))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {

@@ -30,11 +30,37 @@ pub struct AudioPrefs {
     pub head_mix: f32,
     /// Their level knob, 0..1 (0.75 unity).
     pub head_level: f32,
+    /// The listener's equalizer on the master (the music player's): on, dB at the ten
+    /// bands ([`EQ_HZ`]), the preamp's dB, the preset it was set from ("" by hand), and the
+    /// presets this person made.
+    pub eq_on: bool,
+    pub eq_gains: [f32; 10],
+    pub eq_preamp: f32,
+    pub eq_preset: String,
+    pub eq_custom: Vec<(String, [f32; 10])>,
 }
+
+/// The equalizer's ten bands, in hertz: an octave apart (the Android app's, so a curve is
+/// the same curve on either).
+pub const EQ_HZ: [f32; 10] = [31.25, 62.5, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+
+/// The presets that come with it (the Android app's): named for what they do.
+pub const EQ_PRESETS: [(&str, [f32; 10]); 10] = [
+    ("Flat", [0., 0., 0., 0., 0., 0., 0., 0., 0., 0.]),
+    ("Loudness", [6., 5., 3., 1., 0., 0., 0., 1., 3., 4.]),
+    ("Bass lift", [7., 6., 4., 2., 0., 0., 0., 0., 0., 0.]),
+    ("Warm", [3., 3., 2., 1., 0., 0., -1., -2., -2., -3.]),
+    ("Bright", [0., 0., 0., 0., 0., 1., 2., 4., 5., 5.]),
+    ("Voices", [-3., -2., -1., 1., 3., 4., 4., 2., 0., -1.]),
+    ("Small speakers", [-6., -2., 3., 4., 2., 0., 1., 2., 3., 2.]),
+    ("Late night", [-5., -4., -2., 0., 1., 2., 2., 1., -1., -3.]),
+    ("Club", [5., 6., 3., 0., -1., -1., 0., 2., 3., 3.]),
+    ("Old radio", [-12., -9., -4., 0., 3., 5., 4., -2., -8., -12.]),
+];
 
 impl Default for AudioPrefs {
     fn default() -> Self {
-        AudioPrefs { auto: true, route: Route::default(), head_mix: 0.0, head_level: 0.75 }
+        AudioPrefs { auto: true, route: Route::default(), head_mix: 0.0, head_level: 0.75, eq_on: false, eq_gains: [0.0; 10], eq_preamp: 0.0, eq_preset: "Flat".into(), eq_custom: vec![] }
     }
 }
 
@@ -266,6 +292,7 @@ impl Desk {
         self.audio.plan = Some(plan);
         if self.audio.applied.as_ref() == Some(&want) && !(self.audio.failed && retry) {
             self.apply_head();
+            self.apply_eq();
             return;
         }
         match self.engine.route(&want) {
@@ -281,6 +308,7 @@ impl Desk {
         }
         self.audio.applied = Some(want);
         self.apply_head();
+        self.apply_eq();
         self.apply_levels();
         self.changes += 1;
     }
@@ -293,6 +321,36 @@ impl Desk {
         } else {
             self.engine.set_cue_mix(self.audio.prefs.head_mix, level_gain(self.audio.prefs.head_level));
         }
+    }
+
+    /// The equalizer into the engine, as kept.
+    fn apply_eq(&self) {
+        let p = &self.audio.prefs;
+        self.engine.set_master_eq(p.eq_on, p.eq_gains, p.eq_preamp);
+    }
+
+    /// The equalizer set: on or off, the ten bands' dB, the preamp's, the preset named (""
+    /// by hand). Heard at once, kept a moment later.
+    pub fn set_listen_eq(&mut self, on: bool, gains: [f32; 10], preamp: f32, preset: &str) {
+        let p = &mut self.audio.prefs;
+        p.eq_on = on;
+        p.eq_gains = gains.map(|g| g.clamp(-12.0, 12.0));
+        p.eq_preamp = preamp.clamp(-12.0, 12.0);
+        p.eq_preset = preset.to_owned();
+        self.apply_eq();
+        self.audio.dirty.get_or_insert_with(Instant::now);
+        self.changes += 1;
+    }
+
+    /// A preset of this person's kept (by its name: the same name replaced), or removed.
+    pub fn keep_eq_preset(&mut self, name: &str, gains: Option<[f32; 10]>) {
+        let c = &mut self.audio.prefs.eq_custom;
+        c.retain(|(n, _)| n != name);
+        if let Some(g) = gains {
+            c.push((name.to_owned(), g));
+        }
+        self.audio.prefs.save();
+        self.changes += 1;
     }
 
     /// Whether the routed console blends the headphones itself.

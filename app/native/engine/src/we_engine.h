@@ -178,6 +178,10 @@ WE_API void we_deck_echo(int deck, float send, float dry, double beat);
 // The brake: the record slowed to a stop over seconds, pitch going down with it.
 WE_API void we_deck_brake(int deck, double seconds);
 WE_API void we_master_level(float gain);
+// The listener's equalizer on the master (before its limiter): ten gains in dB at 31.25,
+// 62.5, 125, 250, 500, 1k, 2k, 4k, 8k and 16k Hz (the outer two shelves), a preamp in dB;
+// enabled 0 leaves the sound untouched.
+WE_API void we_master_eq(int enabled, const float* gains_db, float preamp_db);
 // rekordbox's BEAT FX (fx.h): `unit` 0 or 1; `kind` DELAY 0, ECHO, PING PONG, SPIRAL,
 // REVERB, TRANS, FILTER, FLANGER, PHASER, PITCH, SLIP ROLL, ROLL, VINYL BRAKE, HELIX 13;
 // `level` its LEVEL/DEPTH 0..1; `beats` its length (or LFO cycle) in beats; `param` the

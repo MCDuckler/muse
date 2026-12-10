@@ -364,7 +364,7 @@ fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
                                     .w(px(32.))
                                     .justify_center()
                                     .tooltip(lumen_ui::controls::tip("More"))
-                                    .child(symbol("view-more-horizontal", 14., pal().text))
+                                    .child(symbol("view-more", 14., pal().text))
                                     .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| crate::playlists::menu(id, &name, e.position, window, cx)),
                             )
                         }),
@@ -417,7 +417,7 @@ thread_local! {
 }
 
 /// A thin slider: the track, `frac` filled; a press or a drag sets it (`set` gets 0..1).
-fn slider(id: &'static str, frac: f32, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
+pub(crate) fn slider(id: &'static str, frac: f32, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
     canvas(
         |_, _, _| (),
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx| {
@@ -634,8 +634,12 @@ pub fn player_bar(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                         }
                     }),
             )
-            .child(transport("bar-lyrics", "format-justify-left", 15., on_now && this.now.side == crate::nowplaying::Side::Lyrics).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::Lyrics, cx))))
+            .child(transport("bar-lyrics", "lyrics", 15., on_now && this.now.side == crate::nowplaying::Side::Lyrics).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::Lyrics, cx))))
             .child(transport("bar-queue", "view-list", 15., on_now && this.now.side == crate::nowplaying::Side::UpNext).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::UpNext, cx))))
+            .child(transport("bar-eq", "equalizer", 15., this.page == crate::Page::Equalizer || lock(&this.desk).audio_view().prefs.eq_on).tooltip(lumen_ui::controls::tip("Equalizer")).on_click(cx.listener(|this, _, _, cx| {
+                let to = if this.page == crate::Page::Equalizer { this.back_page.clone().unwrap_or(crate::Page::ListenNow) } else { crate::Page::Equalizer };
+                this.set_page(to, cx);
+            })))
             .child(volume(this.desk.clone(), snap.master_level)),
     )
     .into_any_element()

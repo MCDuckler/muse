@@ -13,6 +13,8 @@ pub enum Ask {
     New,
     Rename(i64),
     Delete(i64, String),
+    /// The equalizer's curve kept as a preset of this person's.
+    EqPreset,
 }
 
 pub struct Prompt {
@@ -67,7 +69,14 @@ impl WetOwl {
             PlOp::Rename(id, name) => (Ask::Rename(id), name),
             PlOp::Delete(id, name) => (Ask::Delete(id, name), String::new()),
         };
-        let field = cx.new(|cx| TextInput::new(text, "Playlist name", cx));
+        self.open_name_prompt(ask, &text, window, cx);
+    }
+
+    /// The sheet asking `ask`, its field holding `text`.
+    pub fn open_name_prompt(&mut self, ask: Ask, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = if matches!(ask, Ask::EqPreset) { "Preset name" } else { "Playlist name" };
+        let text = text.to_owned();
+        let field = cx.new(|cx| TextInput::new(text, hint, cx));
         cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Submit) {
                 this.pl_prompt_done(true, cx);
@@ -110,6 +119,12 @@ impl WetOwl {
                     Err(e) => this.toast(format!("Not renamed: {e}")),
                 });
             }
+            Ask::EqPreset if !name.is_empty() => {
+                let mut d = lock(&self.desk);
+                let p = d.audio_view().prefs;
+                d.keep_eq_preset(&name, Some(p.eq_gains));
+                d.set_listen_eq(p.eq_on, p.eq_gains, p.eq_preamp, &name);
+            }
             Ask::Delete(id, name) => {
                 self.ask_house(cx, move |h| h.delete_playlist(id), move |this, r| match r {
                     Ok(()) => {
@@ -134,6 +149,7 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
         Ask::New => ("New Playlist".to_owned(), "Create", false),
         Ask::Rename(_) => ("Rename Playlist".to_owned(), "Rename", false),
         Ask::Delete(_, name) => (format!("Delete “{name}”?"), "Delete", true),
+        Ask::EqPreset => ("Save Preset".to_owned(), "Save", false),
     };
     let body = match &p.ask {
         Ask::Delete(..) => div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("The playlist goes from the house; its songs stay.").into_any_element(),

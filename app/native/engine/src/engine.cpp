@@ -194,7 +194,7 @@ struct Deck {
 
 enum CmdKind {
   kSource, kSourceGain, kPlay, kSeek, kRate, kBend, kKeylock, kShift, kBeats, kSync, kBarOne, kStart,
-  kLoop, kLoopBeats, kLevel, kEq, kFilter, kGate, kEcho, kBrake, kMaster, kFreeSource, kSyncOffset, kAlign, kSyncOctave,
+  kLoop, kLoopBeats, kLevel, kEq, kFilter, kGate, kEcho, kBrake, kMaster, kMasterEq, kFreeSource, kSyncOffset, kAlign, kSyncOctave,
   kPadPlay, kPadStop, kPadGain, kPadsLevel, kScratch, kScratchBy, kCue, kCueMix,
   kBeatFx, kReleaseFx, kColorFx, kSlip, kSlipLoop
 };
@@ -328,6 +328,7 @@ struct Engine {
   std::atomic<double> padPos[WE_PADS]{};
   Ramp master;
   Limiter limiter;
+  MasterEq meq;          // the listener's equalizer, before the limiter
   // rekordbox's BEAT FX: two units, each on a deck (0, 1) or the master (-1), in time with
   // a deck's beat (`fxTempo`) or a tapped tempo (`fxBpm` > 0); each with its RELEASE FX
   BeatFx fx[2];
@@ -1018,6 +1019,12 @@ void applyFx(const Cmd& c) {
 void apply(const Cmd& c) {
   if (c.kind == kBeatFx || c.kind == kReleaseFx) { applyFx(c); return; }
   if (c.kind == kMaster) { E->master.set(c.f0, (int)(E->rate * 0.02)); return; }
+  // i0: a band (its dB in f0), or -1: on or off (i1) with the preamp's dB (f0)
+  if (c.kind == kMasterEq) {
+    if (c.i0 < 0) E->meq.setOn(c.i1 != 0, c.f0, (int)(E->rate * 0.05));
+    else E->meq.setBand(c.i0, c.f0);
+    return;
+  }
   if (c.kind == kCueMix) { E->cueMix.set(c.f0, (int)(E->rate * 0.02)); E->cueLevel.set(c.f1, (int)(E->rate * 0.02)); return; }
   if (c.kind == kPadPlay || c.kind == kPadStop || c.kind == kPadGain || c.kind == kPadsLevel) { applyPad(c); return; }
   if (c.kind == kFreeSource) {
@@ -1399,7 +1406,7 @@ void block(float* out, int n, float** deckOut, double at, float* cue) {
     }
     E->cueLimiter.run(cue, n);
   }
-  if (!E->split) E->limiter.run(out, n);
+  if (!E->split) { E->meq.run(out, n); E->limiter.run(out, n); }
   // REC: the block into the ring (a full ring drops it, counted)
   if (E->recOn.load(std::memory_order_relaxed) && !E->recRing.empty()) {
     const int64_t cap = (int64_t)E->recRing.size() / 2;
@@ -1709,6 +1716,7 @@ WE_API int we_start(int rate, int device) {
   E->scratchL.assign(8192, 0.f); E->scratchR.assign(8192, 0.f);
   for (auto& r : E->tap.ring) r.assign((size_t)kTap, 0.f);
   E->limiter.init(E->rate);
+  E->meq.init(E->rate);
   E->cueLimiter.init(E->rate);
   E->master.now = E->master.target = 1;
   E->cueMix.now = E->cueMix.target = 0;
@@ -2055,6 +2063,10 @@ WE_API void we_color_fx(int deck, int kind, float knob, float param) {
   Cmd c{kColorFx}; c.deck = deck; c.i0 = kind; c.f0 = knob; c.f1 = param; push(c);
 }
 WE_API void we_master_level(float gain) { Cmd c{kMaster}; c.f0 = gain; push(c); }
+WE_API void we_master_eq(int enabled, const float* gains_db, float preamp_db) {
+  for (int i = 0; i < MasterEq::kBands; i++) { Cmd c{kMasterEq}; c.i0 = i; c.f0 = std::clamp(gains_db[i], -15.0f, 15.0f); push(c); }
+  Cmd c{kMasterEq}; c.i0 = -1; c.i1 = enabled; c.f0 = std::clamp(preamp_db, -15.0f, 15.0f); push(c);
+}
 
 WE_API void we_pad_play(int slot, int source, double at, double from, double to, int loop, float gain) {
   Cmd c{kPadPlay}; c.i0 = slot; c.i1 = source; c.i2 = loop; c.d0 = at; c.d1 = from; c.d2 = to; c.f0 = gain; push(c);

@@ -43,6 +43,26 @@ struct Biquad {
     double a0 = 1 + al;
     b0 = (1 + c) / 2 / a0; b1 = -(1 + c) / a0; b2 = b0; a1 = -2 * c / a0; a2 = (1 - al) / a0;
   }
+  // RBJ peaking and shelves (`db` gain at `f`; a shelf's slope 1)
+  void peaking(double f, double rate, double db, double q) {
+    double A = std::pow(10.0, db / 40), w = 2 * kPi * f / rate, c = std::cos(w), al = std::sin(w) / (2 * q);
+    double a0 = 1 + al / A;
+    b0 = (1 + al * A) / a0; b1 = -2 * c / a0; b2 = (1 - al * A) / a0; a1 = -2 * c / a0; a2 = (1 - al / A) / a0;
+  }
+  void shelf(double f, double rate, double db, bool high) {
+    double A = std::pow(10.0, db / 40), w = 2 * kPi * f / rate, c = std::cos(w), s = std::sin(w);
+    double al = s / 2 * std::sqrt(2.0), k = 2 * std::sqrt(A) * al;
+    double a0;
+    if (high) {
+      a0 = (A + 1) - (A - 1) * c + k;
+      b0 = A * ((A + 1) + (A - 1) * c + k) / a0; b1 = -2 * A * ((A - 1) + (A + 1) * c) / a0;
+      b2 = A * ((A + 1) + (A - 1) * c - k) / a0; a1 = 2 * ((A - 1) - (A + 1) * c) / a0; a2 = ((A + 1) - (A - 1) * c - k) / a0;
+    } else {
+      a0 = (A + 1) + (A - 1) * c + k;
+      b0 = A * ((A + 1) - (A - 1) * c + k) / a0; b1 = 2 * A * ((A - 1) - (A + 1) * c) / a0;
+      b2 = A * ((A + 1) - (A - 1) * c - k) / a0; a1 = -2 * ((A - 1) + (A + 1) * c) / a0; a2 = ((A + 1) + (A - 1) * c - k) / a0;
+    }
+  }
   inline float run(int ch, float x) {
     double y = b0 * x + z1[ch];
     z1[ch] = b1 * x - a1 * y + z2[ch];
@@ -50,6 +70,43 @@ struct Biquad {
     return (float)y;
   }
   void clear() { z1[0] = z1[1] = z2[0] = z2[1] = 0; }
+};
+
+// The listener's equalizer on the master: ten bands an octave apart (31 Hz … 16 kHz, the
+// outer two shelves), a preamp; off, nothing touches the sound.
+struct MasterEq {
+  static constexpr int kBands = 10;
+  static constexpr double kHz[kBands] = {31.25, 62.5, 125, 250, 500, 1000, 2000, 4000, 8000, 16000};
+  Biquad band[kBands];
+  float gain[kBands] = {0};
+  Ramp pre;
+  bool on = false;
+  double rate = 48000;
+  void init(double r) { rate = r; pre.set(1, 0); for (int i = 0; i < kBands; i++) design(i); }
+  void design(int i) {
+    // the shelves' corners half an octave in: at their own band they are (nearly) whole
+    const double hz = i == 0 ? kHz[i] * M_SQRT2 : i == kBands - 1 ? kHz[i] / M_SQRT2 : kHz[i];
+    const double f = std::min(hz, rate * 0.45);
+    if (i == 0) band[i].shelf(f, rate, gain[i], false);
+    else if (i == kBands - 1) band[i].shelf(f, rate, gain[i], true);
+    else band[i].peaking(f, rate, gain[i], 1.41);
+  }
+  void setBand(int i, float db) { if (i >= 0 && i < kBands) { gain[i] = db; design(i); } }
+  void setOn(bool o, float preDb, int samples) {
+    if (o && !on) for (auto& b : band) b.clear();
+    on = o; pre.set(dbToGain(preDb), samples);
+  }
+  void run(float* lr, int frames) {
+    if (!on) return;
+    for (int i = 0; i < frames; i++) {
+      const float g = pre.next();
+      for (int ch = 0; ch < 2; ch++) {
+        float x = lr[i * 2 + ch] * g;
+        for (int b = 0; b < kBands; b++) if (gain[b] != 0) x = band[b].run(ch, x);
+        lr[i * 2 + ch] = x;
+      }
+    }
+  }
 };
 
 // The three bands: Linkwitz-Riley crossovers (two cascaded Butterworths a side) at
