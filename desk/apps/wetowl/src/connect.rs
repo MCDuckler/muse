@@ -617,8 +617,8 @@ fn panel(body: AnyElement, cx: &mut Context<WetOwl>) -> AnyElement {
                 .id("dev-panel")
                 .occlude()
                 .absolute()
-                .right(px(16.))
-                .bottom(px(crate::music::BAR_H + 8.))
+                .right(px(60.))
+                .top(px(crate::TOP + 6.))
                 .w(px(440.))
                 .max_h(px(520.))
                 .overflow_y_scroll()
@@ -642,7 +642,7 @@ pub fn jam_page(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mu
         Some(j) => in_jam(this, &j, snap, cx),
         None => lobby(this, cx),
     };
-    div().id("jam-page").size_full().overflow_y_scroll().child(div().flex().flex_col().gap(px(24.)).p(px(26.)).max_w(px(900.)).child(body)).into_any_element()
+    div().id("jam-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(div().flex().flex_col().gap(px(24.)).p(px(26.)).max_w(px(900.)).child(body)).into_any_element()
 }
 
 fn lobby(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {

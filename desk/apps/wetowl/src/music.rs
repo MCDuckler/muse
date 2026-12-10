@@ -4,18 +4,15 @@
 //! as the booth, so the Auto DJ can take a record over.
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Window, canvas, div, fill, img, point, prelude::*, px, rgb, rgba, size,
-    uniform_list,
-};
+use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, ObjectFit, Pixels, Window, div, img, prelude::*, px, rgb, uniform_list};
 use lumen_ui::{
     controls::{placeholder, symbol},
     list,
     theme::*,
 };
-use wo_deskcore::{Record, Repeat, Snapshot};
+use wo_deskcore::{Record, Snapshot};
 
-use crate::{SharedDesk, WetOwl, lock};
+use crate::{WetOwl, lock};
 
 /// A record dragged from a song list (onto a deck, a playlist).
 #[derive(Clone)]
@@ -203,7 +200,6 @@ const COL_ARTIST: f32 = 220.;
 const COL_BPM: f32 = 60.;
 const COL_KEY: f32 = 50.;
 const COL_TIME: f32 = 60.;
-pub const BAR_H: f32 = 76.;
 
 /// A cover `side` px square: the image when the house has sent it, else its colour.
 pub fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> AnyElement {
@@ -333,16 +329,18 @@ fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
     let mut tiles = vec![];
     for r in &recs {
         let p = this.covers.get(&mut lock(&this.desk), r);
-        tiles.push(cover(p, r, 60., 0.));
+        tiles.push(cover(p, r, 80., 0.));
     }
     let art = if tiles.len() == 4 {
-        div().size(px(120.)).rounded(px(10.)).overflow_hidden().flex().flex_wrap().children(tiles).into_any_element()
+        div().size(px(160.)).rounded(px(12.)).overflow_hidden().flex().flex_wrap().children(tiles).into_any_element()
     } else if let Some(r) = recs.first() {
         let p = this.covers.get(&mut lock(&this.desk), r);
-        cover(p, r, 120., 10.)
+        cover(p, r, 160., 12.)
     } else {
-        cover(None, &crate::library::cover_record(0), 120., 10.)
+        cover(None, &crate::library::cover_record(0), 160., 12.)
     };
+    // the whole library is a page, not an album: its name alone, as Music's Songs
+    let art = if matches!(this.page, crate::Page::Songs) { None } else { Some(div().flex_none().rounded(px(12.)).shadow_lg().child(art)) };
     let (kind, playlist) = match &this.page {
         crate::Page::Playlist { id, name } => ("PLAYLIST", Some((*id, name.clone()))),
         crate::Page::SearchSongs(_) => ("SEARCH", None),
@@ -353,11 +351,11 @@ fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
     div()
         .flex()
         .items_end()
-        .gap(px(20.))
-        .px(px(24.))
-        .pt(px(20.))
-        .pb(px(14.))
-        .child(art)
+        .gap(px(22.))
+        .px(px(28.))
+        .pt(px(10.))
+        .pb(px(16.))
+        .children(art)
         .child(
             div()
                 .flex_1()
@@ -365,8 +363,8 @@ fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
                 .flex()
                 .flex_col()
                 .gap(px(4.))
-                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::BOLD).text_color(rgb(pal().text_dim)).child(kind))
-                .child(div().truncate().text_size(px(26.)).font_weight(gpui::FontWeight::BOLD).child(title))
+                .when(kind != "LIBRARY", |d| d.child(div().text_size(px(11.)).font_weight(gpui::FontWeight::BOLD).text_color(rgb(pal().text_dim)).child(kind)))
+                .child(div().truncate().text_size(px(28.)).font_weight(gpui::FontWeight::BOLD).child(title))
                 .child(div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(format!("{total} songs")))
                 .child(
                     div()
@@ -389,11 +387,8 @@ fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
                         })))
                         .when_some(playlist, |d, (id, name)| {
                             d.child(
-                                lumen_ui::controls::capsule("lh-more")
-                                    .w(px(32.))
-                                    .justify_center()
+                                lumen_ui::controls::round_button("lh-more", "view-more", 28., 14.)
                                     .tooltip(lumen_ui::controls::tip("More"))
-                                    .child(symbol("view-more", 14., pal().text))
                                     .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| crate::playlists::menu(id, &name, e.position, window, cx)),
                             )
                         }),
@@ -426,96 +421,6 @@ fn play_from(this: &mut WetOwl, i: usize) {
     d.play_list(name, rows, i);
 }
 
-/// A round transport button with a symbol; `on` tints it (shuffle, repeat).
-fn transport(id: &'static str, sym: &str, sz: f32, on: bool) -> gpui::Stateful<Div> {
-    div()
-        .id(id)
-        .size(px(sz + 14.))
-        .rounded_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .hover(|d| d.bg(rgba(pal().hover)))
-        .active(|d| d.bg(rgba(pal().pressed)))
-        .child(symbol(sym, sz, if on { pal().accent } else { pal().text }))
-}
-
-thread_local! {
-    /// The slider the left button went down on, held while it is dragged.
-    static HELD: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
-}
-
-/// A thin slider: the track, `frac` filled; a press or a drag sets it (`set` gets 0..1).
-pub(crate) fn slider(id: &'static str, frac: f32, set: impl Fn(f32) + Clone + 'static) -> gpui::Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx| {
-            let h = px(4.);
-            let y = bounds.origin.y + (bounds.size.height - h) / 2.;
-            let track = Bounds::new(point(bounds.origin.x, y), size(bounds.size.width, h));
-            let mut dim: Hsla = rgba(pal().pressed).into();
-            dim.a = dim.a.max(0.12);
-            window.paint_quad(fill(track, dim).corner_radii(px(2.)));
-            let f = frac.clamp(0., 1.);
-            let done = Bounds::new(track.origin, size(bounds.size.width * f, h));
-            window.paint_quad(fill(done, rgb(pal().text)).corner_radii(px(2.)));
-            if HELD.get() == Some(id) {
-                let r = px(6.);
-                let c = point(bounds.origin.x + bounds.size.width * f - r, bounds.origin.y + bounds.size.height / 2. - r);
-                window.paint_quad(fill(Bounds::new(c, size(r * 2., r * 2.)), rgb(pal().text)).corner_radii(r));
-            }
-            let at = move |x: Pixels| (f32::from(x - bounds.origin.x) / f32::from(bounds.size.width)).clamp(0., 1.);
-            let down = set.clone();
-            window.on_mouse_event(move |e: &MouseDownEvent, phase, window, _| {
-                if phase.bubble() && e.button == MouseButton::Left && bounds.contains(&e.position) {
-                    HELD.set(Some(id));
-                    down(at(e.position.x));
-                    window.refresh();
-                }
-            });
-            let moved = set.clone();
-            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
-                if phase.bubble() && HELD.get() == Some(id) {
-                    if e.pressed_button == Some(MouseButton::Left) {
-                        moved(at(e.position.x));
-                    } else {
-                        HELD.set(None);
-                    }
-                    window.refresh();
-                }
-            });
-            window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
-                if phase.bubble() && e.button == MouseButton::Left && HELD.get() == Some(id) {
-                    HELD.set(None);
-                    window.refresh();
-                }
-            });
-        },
-    )
-    .h(px(14.))
-}
-
-/// The scrubber: what has played filled; a press or a drag seeks there.
-fn scrubber(desk: SharedDesk, frac: f32) -> impl IntoElement {
-    slider("scrub", frac, move |f| {
-        let mut d = lock(&desk);
-        if let Some(p) = d.player() {
-            d.list_seek(p.length * f as f64);
-        }
-    })
-    .flex_1()
-}
-
-/// The volume: the master level (0..1 of its range shown linear).
-fn volume(desk: SharedDesk, level: f32) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .child(symbol(if level <= 0.001 { "audio-volume-muted" } else { "audio-volume-high" }, 14., pal().text_dim))
-        .child(slider("volume", level, move |f| lock(&desk).set_master_level(f)).w(px(96.)))
-}
-
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = wetowl, no_json)]
 pub struct SetFade(pub u8);
@@ -527,148 +432,9 @@ impl WetOwl {
     }
 }
 
-/// The crossfade menu under the player bar's right: none (gapless) to 12 s.
-fn fade_menu(now: f64, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut App) {
-    use lumen_ui::menu::Item;
-    let items = [0u8, 2, 4, 6, 8, 10, 12]
-        .into_iter()
-        .map(|s| Item::new(if s == 0 { "No crossfade (gapless)".to_string() } else { format!("{s} s") }, SetFade(s)).checked((now - s as f64).abs() < 0.5))
-        .collect();
-    lumen_ui::menu::open(window, at, items, cx);
-}
-
-/// The player bar: the record, the transport and the scrubber, the crossfade.
-pub fn player_bar(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
-    let base = div().flex_none().h(px(BAR_H)).flex().items_center().gap(px(16.)).px(px(14.)).border_t_1().border_color(rgba(pal().hairline));
-    let Some(p) = snap.player.clone() else {
-        return base.text_color(rgb(pal().text_dim)).text_size(px(12.)).child("Not playing").into_any_element();
-    };
-    let path = this.covers.get(&mut lock(&this.desk), &p.record);
-    let frac = if p.length > 0.0 { (p.position / p.length) as f32 } else { 0.0 };
-    let repeat_sym = if p.repeat == Repeat::One { "media-playlist-repeat-song" } else { "media-playlist-repeat" };
-    let fav = this.lib.favs.contains(&p.record.id);
-    let rid = p.record.id;
-    let on_now = this.page == crate::Page::NowPlaying;
-    base.child(
-        div()
-            .w(px(280.))
-            .flex()
-            .items_center()
-            .gap(px(10.))
-            .child(
-                div()
-                    .id("bar-now")
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .p(px(4.))
-                    .rounded(px(8.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(rgba(pal().hover)))
-                    .tooltip(lumen_ui::controls::tip(if on_now { "Back" } else { "Now Playing" }))
-                    .child(cover(path, &p.record, 48., 6.))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(div().truncate().font_weight(gpui::FontWeight::MEDIUM).child(p.record.title.clone()))
-                            .child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(p.record.artist.clone())),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let to = if on_now { this.back_page.clone().unwrap_or(crate::Page::ListenNow) } else { crate::Page::NowPlaying };
-                        this.set_page(to, cx);
-                    })),
-            )
-            .when(rid > 0, |d| {
-                d.child(div().id("bar-heart").flex_none().cursor_pointer().child(crate::library::heart(fav, 16.)).on_click(cx.listener(move |this, _, _, cx| this.toggle_fav(rid, cx))))
-            }),
-    )
-    .child(
-        div()
-            .flex_1()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(2.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .child(transport("shuffle", "media-playlist-shuffle", 15., p.shuffle).on_click(cx.listener(move |this, _, _, cx| {
-                        lock(&this.desk).list_set_shuffle(!p.shuffle);
-                        cx.notify();
-                    })))
-                    .child(transport("back", "media-skip-backward", 18., false).on_click(cx.listener(|this, _, _, cx| this.t_back(cx))))
-                    .child(transport("play", if p.playing { "media-playback-pause" } else { "media-playback-start" }, 24., false).on_click(cx.listener(|this, _, _, cx| this.t_toggle(cx))))
-                    .child(transport("next", "media-skip-forward", 18., false).on_click(cx.listener(|this, _, _, cx| this.t_next(cx))))
-                    .child(transport("repeat", repeat_sym, 15., p.repeat != Repeat::Off).on_click(cx.listener(move |this, _, _, cx| {
-                        let next = match p.repeat {
-                            Repeat::Off => Repeat::All,
-                            Repeat::All => Repeat::One,
-                            Repeat::One => Repeat::Off,
-                        };
-                        lock(&this.desk).list_set_repeat(next);
-                        cx.notify();
-                    }))),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(560.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(px(11.))
-                    .text_color(rgb(pal().text_dim))
-                    .child(div().w(px(38.)).flex().justify_end().child(mmss(p.position)))
-                    .child(scrubber(this.desk.clone(), frac))
-                    .child(div().w(px(38.)).child(mmss(p.length))),
-            ),
-    )
-    .child(
-        div()
-            .w(px(280.))
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(14.))
-            .child(
-                div()
-                    .id("fade")
-                    .px(px(8.))
-                    .py(px(3.))
-                    .rounded(px(6.))
-                    .text_size(px(11.))
-                    .text_color(rgb(pal().text_dim))
-                    .hover(|d| d.bg(rgba(pal().hover)))
-                    .child(if p.fade > 0.0 { format!("Crossfade {:.0} s", p.fade) } else { "Gapless".into() })
-                    .on_mouse_down(MouseButton::Left, {
-                        let fade = p.fade;
-                        move |e: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            fade_menu(fade, e.position, window, cx)
-                        }
-                    }),
-            )
-            .child(transport("bar-lyrics", "lyrics", 15., on_now && this.now.side == crate::nowplaying::Side::Lyrics).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::Lyrics, cx))))
-            .child(transport("bar-queue", "view-list", 15., on_now && this.now.side == crate::nowplaying::Side::UpNext).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::UpNext, cx))))
-            .child(transport("bar-eq", "equalizer", 15., this.page == crate::Page::Equalizer || lock(&this.desk).audio_view().prefs.eq_on).tooltip(lumen_ui::controls::tip("Equalizer")).on_click(cx.listener(|this, _, _, cx| {
-                let to = if this.page == crate::Page::Equalizer { this.back_page.clone().unwrap_or(crate::Page::ListenNow) } else { crate::Page::Equalizer };
-                this.set_page(to, cx);
-            })))
-            .child(transport("bar-devices", "airplay", 15., this.link.devices_open || this.link.jam.is_some()).tooltip(lumen_ui::controls::tip("Devices")).on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx))))
-            .child(volume(this.desk.clone(), snap.master_level)),
-    )
-    .into_any_element()
-}
-
 impl WetOwl {
     /// Now Playing with its words or up next (again: back where it was).
-    fn show_now(&mut self, side: crate::nowplaying::Side, cx: &mut Context<Self>) {
+    pub fn show_now(&mut self, side: crate::nowplaying::Side, cx: &mut Context<Self>) {
         if self.page == crate::Page::NowPlaying && self.now.side == side {
             let to = self.back_page.clone().unwrap_or(crate::Page::ListenNow);
             return self.set_page(to, cx);

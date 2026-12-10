@@ -1,127 +1,248 @@
-//! The music player's settings, in Lumen's look: playback, the equalizer, sound, downloads,
-//! the devices, the account, the look, the build. The booth's own (routing, controllers,
-//! rekordbox, the stage) stay in its sheet, a click away.
+//! The music player's settings, laid out as macOS System Settings: grouped cards of rows, each
+//! with a coloured symbol tile, a name (and a line of help) and its control at the right:
+//! Lumen glass switches, pop-up buttons, the glass slider. The booth's own settings (routing
+//! by channel, controllers, rekordbox, the stage) open from here in its sheet.
 use gpui::{AnyElement, Context, Div, FontWeight, SharedString, Window, div, prelude::*, px, rgb, rgba};
+use lumen_ui::controls::{button, popup_button, slider, switch, symbol};
+use lumen_ui::menu::{self, Item};
 use lumen_ui::theme::{self, Mode, pal};
 
-use crate::equalizer::switch;
-use crate::library::{Load, dim, h1};
+use crate::library::{Load, dim};
 use crate::{Page, WetOwl, lock};
 
-fn group(title: &str) -> Div {
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(2.))
-        .child(div().px(px(4.)).pb(px(6.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal().text_dim)).child(title.to_uppercase()))
+/// A pop-up's choice.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Pick {
+    Fade(u8),
+    Look(bool),
+    Output(Option<String>),
+    OutputAuto,
 }
 
-fn row(name: &str, hint: impl Into<SharedString>, what: impl IntoElement) -> Div {
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wetowl, no_json)]
+pub struct SettingPick(pub Pick);
+
+impl WetOwl {
+    pub fn on_setting_pick(&mut self, a: &SettingPick, _: &mut Window, cx: &mut Context<Self>) {
+        match a.0.clone() {
+            Pick::Fade(s) => lock(&self.desk).list_set_fade(s as f64),
+            Pick::Look(rek) => {
+                theme::set_mode(if rek { Mode::Rekordbox } else { Mode::System });
+                crate::prefs::set_look(rek);
+            }
+            Pick::Output(n) => {
+                let mut d = lock(&self.desk);
+                let mut route = d.audio_view().prefs.route.clone();
+                route.master = n;
+                route.master_ch = 0;
+                d.set_audio_choice(false, route);
+            }
+            Pick::OutputAuto => {
+                let mut d = lock(&self.desk);
+                let route = d.audio_view().prefs.route.clone();
+                d.set_audio_choice(true, route);
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// A rounded square of colour with a white symbol (System Settings' row icons).
+fn tile(sym: &str, color: u32) -> Div {
+    div().flex_none().size(px(24.)).rounded(px(6.)).bg(rgb(color)).flex().items_center().justify_center().child(symbol(sym, 14., 0xffffff))
+}
+
+fn row(sym: &str, color: u32, name: impl Into<SharedString>, hint: impl Into<SharedString>, what: impl IntoElement) -> Div {
     let hint: SharedString = hint.into();
     div()
         .flex()
         .items_center()
-        .gap(px(16.))
-        .px(px(16.))
-        .py(px(12.))
-        .bg(rgba(pal().hover))
-        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().text_size(px(14.)).child(name.to_owned())).when(!hint.is_empty(), |d| d.child(dim(hint, 12.))))
-        .child(what)
+        .gap(px(10.))
+        .min_h(px(44.))
+        .px(px(12.))
+        .py(px(7.))
+        .child(tile(sym, color))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().text_size(px(13.)).child(name.into()))
+                .when(!hint.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(hint))),
+        )
+        .child(div().flex_none().flex().items_center().gap(px(8.)).child(what))
 }
 
-/// Rows of a group: rounded as one card, hairlines between.
-fn card(rows: Vec<Div>) -> Div {
+/// A group: its heading over a card of rows with hairlines between (inset past the tiles).
+fn group(title: &str, rows: Vec<Div>) -> Div {
     let n = rows.len();
-    div().flex().flex_col().rounded(px(12.)).overflow_hidden().gap(px(1.)).children(rows.into_iter().enumerate().map(move |(i, r)| r.when(i + 1 < n, |r| r)))
+    let card = div()
+        .flex()
+        .flex_col()
+        .rounded(px(10.))
+        .bg(rgb(pal().field_bg))
+        .border_1()
+        .border_color(rgba(pal().hairline))
+        .children(rows.into_iter().enumerate().map(move |(i, r)| {
+            div().child(r).when(i + 1 < n, |d| d.child(div().ml(px(46.)).h(px(1.)).bg(rgba(pal().separator))))
+        }));
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .when(!title.is_empty(), |d| d.child(div().px(px(10.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned())))
+        .child(card)
 }
 
-/// A plain pill (no control glass: the page scrolls, and glass is not clipped by it).
-fn pill(id: impl Into<SharedString>) -> gpui::Stateful<Div> {
-    div().id(id.into()).h(px(26.)).flex().items_center().rounded_full().cursor_pointer().bg(rgba(pal().hover)).hover(|d| d.bg(rgba(pal().pressed)))
+fn pop(id: &'static str, label: String, items: impl Fn() -> Vec<Item> + 'static) -> gpui::Stateful<Div> {
+    popup_button(id, label).on_click(move |e, window, cx| {
+        let at = e.position();
+        menu::open(window, at, items(), cx);
+    })
 }
 
-fn chip(id: impl Into<SharedString>, label: String, on: bool) -> gpui::Stateful<Div> {
-    pill(id).px(px(10.)).when(on, |d| d.bg(rgb(pal().accent))).child(div().text_size(px(12.)).text_color(rgb(if on { 0xffffff } else { pal().text })).child(label))
-}
+const RED: u32 = 0xff3b30;
+const ORANGE: u32 = 0xff9500;
+const GREEN: u32 = 0x34c759;
+const BLUE: u32 = 0x007aff;
+const PURPLE: u32 = 0xaf52de;
+const PINK: u32 = 0xff2d55;
+const GREY: u32 = 0x8e8e93;
+const TEAL: u32 = 0x30b0c7;
+const INDIGO: u32 = 0x5856d6;
 
-fn link(id: &'static str, label: &str) -> gpui::Stateful<Div> {
-    pill(id).px(px(12.)).child(div().text_size(px(12.)).text_color(rgb(pal().accent)).child(label.to_owned()))
-}
-
-pub fn view(this: &mut WetOwl, _window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
-    let (fade, eq, house, audio) = {
+pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    let (fade, prefs, house, audio, level) = {
         let d = lock(&this.desk);
         let v = d.audio_view();
-        (d.listen_fade(), (v.prefs.eq_on, v.prefs.eq_preset.clone()), d.house().map(|(s, u)| (s.trim_start_matches("https://").to_owned(), u.map(str::to_owned))), v)
+        (d.listen_fade(), v.prefs.clone(), d.house().map(|(s, u)| (s.trim_start_matches("https://").to_owned(), u.map(str::to_owned))), v, snap.master_level)
     };
-    let mut col = div().flex().flex_col().gap(px(26.)).p(px(26.)).max_w(px(760.)).child(h1("Settings"));
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .gap(px(22.))
+        .px(px(28.))
+        .pt(px(6.))
+        .pb(px(40.))
+        .w_full()
+        .max_w(px(680.))
+        .mx_auto()
+        .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).child("Settings"));
 
     // playback
-    let mut fades = div().flex().gap(px(4.));
-    for s in [0u8, 2, 4, 6, 8, 12] {
-        fades = fades.child(chip(format!("st-fade-{s}"), if s == 0 { "Gapless".into() } else { format!("{s} s") }, (fade - s as f64).abs() < 0.5).on_click(cx.listener(move |this, _, _, cx| {
-            lock(&this.desk).list_set_fade(s as f64);
-            cx.notify();
-        })));
-    }
-    col = col.child(group("Playback").child(card(vec![row("Crossfade", "How long one song fades into the next", fades)])));
-
-    // the equalizer
-    let (eq_on, preset) = eq;
-    col = col.child(
-        group("Equalizer").child(card(vec![
+    let fade_label = if fade < 0.5 { "Off".to_string() } else { format!("{fade:.0} seconds") };
+    col = col.child(group(
+        "Playback",
+        vec![
             row(
-                "Equalizer",
-                if eq_on { format!("On · {}", if preset.is_empty() { "Custom".into() } else { preset }) } else { "Off".into() },
-                switch("st-eq", eq_on).on_click(cx.listener(|this, _, _, cx| {
-                    let mut d = lock(&this.desk);
-                    let p = d.audio_view().prefs;
-                    d.set_listen_eq(!p.eq_on, p.eq_gains, p.eq_preamp, &p.eq_preset);
-                    cx.notify();
-                })),
+                "media-playlist-shuffle",
+                PINK,
+                "Crossfade songs",
+                "One song fades into the next; off plays them gapless",
+                pop("st-fade", fade_label, move || {
+                    [0u8, 2, 4, 6, 8, 10, 12].into_iter().map(|s| Item::new(if s == 0 { "Off".to_string() } else { format!("{s} seconds") }, SettingPick(Pick::Fade(s))).checked((fade - s as f64).abs() < 0.5)).collect()
+                }),
             ),
-            row("Bands and presets", "", link("st-eq-open", "Open Equalizer").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Equalizer, cx)))),
-        ])),
-    );
+            row(
+                "audio-volume-high",
+                RED,
+                "Volume",
+                "",
+                slider("st-volume", level, 160., window, {
+                    let desk = this.desk.clone();
+                    move |v, window, _| {
+                        lock(&desk).set_master_level(v);
+                        window.refresh();
+                    }
+                }),
+            ),
+        ],
+    ));
 
     // sound
-    let out = audio.route.as_ref().and_then(|r| r.master.clone()).unwrap_or_else(|| "The system's own".into());
-    col = col.child(
-        group("Sound").child(card(vec![row(
-            "Output",
-            format!("{}{}", if audio.prefs.auto { "Automatic · " } else { "" }, out),
-            link("st-sound", "Sound Settings…").on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Settings, cx))),
-        )])),
-    );
+    let outputs: Vec<String> = audio.outputs.iter().map(|o| o.name.clone()).collect();
+    let chosen = prefs.route.master.clone();
+    let out_label = if prefs.auto { "Automatic".to_string() } else { chosen.clone().unwrap_or_else(|| "System Default".into()) };
+    let eq_on = prefs.eq_on;
+    let preset = if prefs.eq_preset.is_empty() { "Custom".to_string() } else { prefs.eq_preset.clone() };
+    col = col.child(group(
+        "Sound",
+        vec![
+            row("audio-speakers", BLUE, "Output", audio.why.clone().filter(|_| prefs.auto).unwrap_or_default(), {
+                let auto = prefs.auto;
+                pop("st-out", out_label, move || {
+                    let mut v = vec![Item::new("Automatic", SettingPick(Pick::OutputAuto)).checked(auto), Item::Separator, Item::new("System Default", SettingPick(Pick::Output(None))).checked(!auto && chosen.is_none())];
+                    v.extend(outputs.iter().map(|n| Item::new(n.clone(), SettingPick(Pick::Output(Some(n.clone())))).checked(!auto && chosen.as_ref() == Some(n))));
+                    v
+                })
+            }),
+            row(
+                "equalizer",
+                ORANGE,
+                "Equalizer",
+                if eq_on { preset } else { "Off".into() },
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(button("st-eq-open", None, "Edit…").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Equalizer, cx))))
+                    .child(switch("st-eq", eq_on, window).on_click(cx.listener(|this, _, _, cx| {
+                        let mut d = lock(&this.desk);
+                        let p = d.audio_view().prefs;
+                        d.set_listen_eq(!p.eq_on, p.eq_gains, p.eq_preamp, &p.eq_preset);
+                        cx.notify();
+                    }))),
+            ),
+            row(
+                "preferences-system",
+                GREY,
+                "Booth sound",
+                "Outputs by channel, the cue, the waveforms",
+                button("st-booth-sound", None, "Booth Settings…").on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Settings, cx))),
+            ),
+        ],
+    ));
 
     // downloads
     let n = wo_house::offline::index().len();
     let size = crate::downloads::human_bytes(wo_house::offline::size());
-    col = col.child(
-        group("Downloads").child(card(vec![row(
+    col = col.child(group(
+        "Downloads",
+        vec![row(
+            "folder-download",
+            GREEN,
             "Downloaded songs",
-            format!("{} · {size}", crate::downloads::songs(n)),
-            link("st-dl", "Show Downloads").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Downloads, cx))),
-        )])),
-    );
+            format!("{} · {size} on this computer", crate::downloads::songs(n)),
+            button("st-dl", None, "Show…").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Downloads, cx))),
+        )],
+    ));
 
-    // the devices
+    // devices
     if this.link.devices.idle() {
         this.want_devices(cx);
     }
     let mut devs = vec![];
     if let Load::Ok(list) = this.link.devices.clone() {
-        for (k, d) in list.into_iter().take(12).enumerate() {
+        for (k, d) in list.into_iter().take(14).enumerate() {
             let id = d.id;
+            let (sym, color) = match d.platform.as_deref().unwrap_or("") {
+                "ios" | "android" => ("audio-headphones", INDIGO),
+                "web" => ("network-server", TEAL),
+                _ => ("audio-speakers", GREY),
+            };
             let hint = if d.is_this {
                 "This computer".to_string()
             } else if d.live {
-                "Around now".to_string()
+                "Online now".to_string()
             } else {
                 d.platform.clone().unwrap_or_default()
             };
-            devs.push(row(&d.label(), hint, if d.is_this { div().into_any_element() } else {
-                link(Box::leak(format!("st-forget-{k}").into_boxed_str()), "Forget")
+            let what = if d.is_this {
+                div().into_any_element()
+            } else {
+                button(SharedString::from(format!("st-forget-{k}")), None, "Forget")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ask_house(cx, move |h| h.forget_device(id), |this, r| match r {
                             Ok(()) => {
@@ -132,63 +253,60 @@ pub fn view(this: &mut WetOwl, _window: &mut Window, cx: &mut Context<WetOwl>) -
                         });
                     }))
                     .into_any_element()
-            }));
+            };
+            devs.push(row(sym, color, d.label(), hint, what));
         }
     }
     if !devs.is_empty() {
-        col = col.child(group("Devices").child(card(devs)).child(div().pt(px(6.)).px(px(4.)).child(dim("Forgetting a device signs it out of the house.", 11.))));
+        col = col.child(group("Devices", devs).child(div().px(px(10.)).child(dim("Forgetting a device signs it out of the house.", 11.))));
     }
 
-    // the account
+    // account
     let account = match house {
         Some((server, user)) => row(
-            &user.unwrap_or_else(|| "Signed in".into()),
+            "system-users",
+            BLUE,
+            user.unwrap_or_else(|| "Signed in".into()),
             server,
-            link("st-signout", "Sign Out").on_click(cx.listener(|this, _, _, cx| {
+            button("st-signout", None, "Sign Out").on_click(cx.listener(|this, _, _, cx| {
                 lock(&this.desk).sign_out();
                 this.lib = Default::default();
                 this.link = Default::default();
                 cx.notify();
             })),
         ),
-        None => row("Not signed in", "Sign in from the booth's browser to reach the house's music", link("st-signin", "Open Booth").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Booth, cx)))),
+        None => row("system-users", GREY, "Not signed in", "Sign in from the booth to reach the house's music", button("st-signin", None, "Open Booth").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Booth, cx)))),
     };
-    col = col.child(group("Account").child(card(vec![account])));
+    col = col.child(group("Account", vec![account]));
 
-    // the look
+    // appearance
     let rek = theme::mode() == Mode::Rekordbox;
-    col = col.child(
-        group("Appearance").child(card(vec![row(
+    col = col.child(group(
+        "Appearance",
+        vec![row(
+            "weather-clear-night",
+            PURPLE,
             "Look",
-            "Lumen (light or dark as the system), or rekordbox's greys",
-            div()
-                .flex()
-                .gap(px(4.))
-                .child(chip("st-look-l", "Lumen".into(), !rek).on_click(cx.listener(|_, _, _, cx| {
-                    theme::set_mode(Mode::System);
-                    crate::prefs::set_look(false);
-                    cx.notify();
-                })))
-                .child(chip("st-look-r", "rekordbox".into(), rek).on_click(cx.listener(|_, _, _, cx| {
-                    theme::set_mode(Mode::Rekordbox);
-                    crate::prefs::set_look(true);
-                    cx.notify();
-                }))),
-        )])),
-    );
+            "Lumen follows the system's light or dark",
+            pop("st-look", if rek { "rekordbox".into() } else { "Lumen".into() }, move || vec![Item::new("Lumen", SettingPick(Pick::Look(false))).checked(!rek), Item::new("rekordbox", SettingPick(Pick::Look(true))).checked(rek)]),
+        )],
+    ));
 
-    // the build
+    // about
     let state = crate::UPDATES.get().map(wo_update::Updater::state);
     let ready = matches!(state, Some(wo_update::State::Ready(_)));
     let busy = matches!(state, Some(wo_update::State::Checking | wo_update::State::Fetching(..)));
     let on = state.as_ref().is_some_and(|s| !matches!(s, wo_update::State::Off(_)));
     let said = state.as_ref().map_or_else(|| "updates off".into(), wo_update::State::words);
-    col = col.child(
-        group("About").child(card(vec![row(
-            &format!("WetOwl {}", env!("CARGO_PKG_VERSION")),
+    col = col.child(group(
+        "About",
+        vec![row(
+            "dialog-information",
+            GREY,
+            format!("WetOwl {}", env!("CARGO_PKG_VERSION")),
             format!("{} · {said}", wo_update::this_build().words()),
             if on {
-                link("st-update", if ready { "Restart Now" } else if busy { "Checking…" } else { "Check for Updates" })
+                button("st-update", None, if ready { "Restart Now" } else if busy { "Checking…" } else { "Check for Updates" })
                     .on_click(cx.listener(move |_, _, _, cx| {
                         let Some(u) = crate::UPDATES.get() else { return };
                         if ready {
@@ -204,7 +322,7 @@ pub fn view(this: &mut WetOwl, _window: &mut Window, cx: &mut Context<WetOwl>) -
             } else {
                 div().into_any_element()
             },
-        )])),
-    );
-    div().id("settings-page").size_full().overflow_y_scroll().child(col).into_any_element()
+        )],
+    ));
+    div().id("settings-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col).into_any_element()
 }

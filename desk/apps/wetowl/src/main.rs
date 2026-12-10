@@ -30,6 +30,7 @@ mod mpris;
 mod smtc;
 mod music;
 mod library;
+mod toolbar;
 mod settings;
 mod downloads;
 mod connect;
@@ -330,7 +331,7 @@ impl WetOwl {
             Page::Equalizer => equalizer::view(self, window, cx),
             Page::Jam => connect::jam_page(self, snap, window, cx),
             Page::Downloads => downloads::view(self, snap, window, cx),
-            Page::Settings => settings::view(self, window, cx),
+            Page::Settings => settings::view(self, snap, window, cx),
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
@@ -384,57 +385,54 @@ impl WetOwl {
                     })),
             );
         }
-        let sidebar = chrome::sidebar_pane(window).child(nav);
+        let sidebar = chrome::sidebar_pane(window).child(toolbar::sidebar_search(self)).child(nav);
         let music = self.page.is_music();
-        let bar = if music { music::player_bar(self, &snap, cx) } else { div().into_any_element() };
+        if music {
+            // the toolbar floats over the page (its glass refracts what scrolls under it)
+            let tb = chrome::toolbar()
+                .child(toolbar::transport(self, snap, cx))
+                .child(div().flex_1().min_w(px(8.)))
+                .child(toolbar::lcd(self, snap, window, cx))
+                .child(div().flex_1().min_w(px(8.)))
+                .child(toolbar::side(self, snap, window, cx))
+                .child(chrome::caption_buttons(window));
+            let list_page = matches!(self.page, Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Albums | Page::Artists);
+            return chrome::window_root()
+                .absolute()
+                .inset_0()
+                .child(sidebar)
+                .child(
+                    chrome::main_column()
+                        .relative()
+                        .child(div().absolute().inset_0().overflow_hidden().when(list_page, |d| d.pt(px(TOP))).child(content))
+                        .child(chrome::scroll_edge().child(tb).child(chrome::scroll_edge_fade()))
+                        .when(std::env::var_os("WETOWL_FRAMES").is_some(), |c| c.child(div().absolute().bottom_0().left_0().right_0().child(chrome::status_bar().child(self.frames.summary())))),
+                );
+        }
         chrome::window_root()
             .absolute()
             .inset_0()
-            // the booth has the window to itself, as rekordbox: no sidebar, no status bar
-            .when(music, |r| r.child(sidebar))
             .child(
                 chrome::main_column()
                     .child(
                         chrome::toolbar()
-                            .when(!music, |t| {
-                                t.child(chrome::traffic_lights(window)).child(
-                                    lumen_ui::controls::capsule("to-music")
-                                        .ml(px(12.))
-                                        .px(px(12.))
-                                        .gap(px(6.))
-                                        .child(lumen_ui::controls::symbol("go-previous", 14., pal().text))
-                                        .child(div().text_size(px(13.)).child("Music"))
-                                        .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))),
-                                )
-                            })
+                            .child(chrome::traffic_lights(window))
+                            .child(
+                                lumen_ui::controls::button("to-music", Some("go-previous"), "Music")
+                                    .ml(px(12.))
+                                    .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))),
+                            )
                             .child(chrome::title(self.page.title()))
                             .child(div().flex_1())
-                            .when(music, |t| {
-                                t.child(
-                                    lumen_ui::controls::capsule("search")
-                                        .w(px(220.))
-                                        .gap(px(6.))
-                                        .pl(px(14.))
-                                        .pr(px(10.))
-                                        .child(div().flex_none().child(lumen_ui::controls::symbol("system-search", 16., pal().text_dim)))
-                                        .child(div().flex_1().min_w_0().overflow_hidden().child(self.search.clone())),
-                                )
-                            })
                             .child(chrome::caption_buttons(window)),
                     )
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(content))
-                    .child(bar)
-                    .when(music && std::env::var_os("WETOWL_FRAMES").is_some(), |c| {
-                        c.child(
-                            chrome::status_bar()
-                                .text_size(px(11.))
-                                .text_color(rgb(pal().text_dim))
-                                .child(self.frames.summary()),
-                        )
-                    }),
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(content)),
             )
     }
 }
+
+/// The room a page leaves at its top for the toolbar floating over it.
+pub const TOP: f32 = lumen_ui::theme::TOOLBAR_H;
 
 /// How long the booth takes to rise or sink.
 const SHIFT_SECS: f32 = 0.38;
@@ -509,6 +507,8 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_scene_do))
             .on_action(cx.listener(Self::on_pl_do))
             .on_action(cx.listener(Self::on_eq_do))
+            .on_action(cx.listener(Self::on_setting_pick))
+            .on_action(cx.listener(Self::on_sort_pick))
             .on_key_down(cx.listener(Self::board_key_down))
             .on_key_up(cx.listener(Self::board_key_up))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {

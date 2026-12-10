@@ -272,20 +272,19 @@ pub(crate) fn dim(t: impl Into<SharedString>, size: f32) -> Div {
     div().text_size(px(size)).text_color(rgb(pal().text_dim)).child(t.into())
 }
 
-/// A card: its cover, two lines under it; it lifts under the pointer.
+/// A card: its cover, two lines under it; under the pointer the cover lifts (a shadow).
 pub(crate) fn card(id: impl Into<gpui::ElementId>, art: AnyElement, title: String, sub: String, w: f32) -> Stateful<Div> {
     div()
         .id(id)
+        .group("card")
         .w(px(w))
         .flex_none()
         .flex()
         .flex_col()
-        .gap(px(6.))
+        .gap(px(2.))
         .p(px(6.))
-        .rounded(px(12.))
         .cursor_pointer()
-        .hover(|d| d.bg(rgba(pal().hover)))
-        .child(art)
+        .child(div().mb(px(6.)).rounded(px(10.)).overflow_hidden().shadow_sm().group_hover("card", |s| s.shadow_lg()).child(art))
         .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(title))
         .child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(sub))
 }
@@ -296,24 +295,18 @@ pub(crate) fn shelf(id: &str, title: &str, hint: Option<String>, cards: Vec<AnyE
         .flex()
         .flex_col()
         .gap(px(8.))
-        .child(div().flex().items_baseline().gap(px(10.)).px(px(6.)).child(h2(title.to_owned())).children(hint.map(|h| dim(h, 12.))))
+        .child(div().flex().items_center().gap(px(4.)).px(px(6.)).child(h2(title.to_owned())).child(symbol("go-next", 14., pal().text_dim)).children(hint.map(|h| dim(h, 12.).ml(px(8.)))))
         .child(div().id(SharedString::from(id.to_owned())).overflow_x_scroll().child(div().flex().gap(px(6.)).children(cards)))
 }
 
-/// A pill button without control glass: Lumen's glass is not clipped by a scrolling page,
-/// so a page that scrolls draws its buttons plain.
+/// A glass pill (Lumen control glass, clipped to the page it scrolls in).
 pub fn pill(id: impl Into<SharedString>) -> Stateful<Div> {
-    div().id(id.into()).h(px(30.)).flex().flex_none().items_center().rounded_full().cursor_pointer().bg(rgba(pal().hover)).hover(|d| d.bg(rgba(pal().pressed))).active(|d| d.opacity(0.85))
+    lumen_ui::controls::capsule(id).h(px(28.)).flex_none().cursor_pointer()
 }
 
+/// A page's action button: Play is the prominent one (accent glass), the rest plain glass.
 pub(crate) fn big_button(id: &'static str, sym: &str, label: &str, primary: bool) -> Stateful<Div> {
-    let ink = if primary { 0xffffff } else { pal().accent };
-    crate::library::pill(id)
-        .px(px(16.))
-        .gap(px(6.))
-        .when(primary, |d| d.bg(rgb(pal().accent)))
-        .child(symbol(sym, 13., ink))
-        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink)).child(label.to_owned()))
+    if primary { lumen_ui::controls::button_prominent(id, Some(sym), label.to_owned()) } else { lumen_ui::controls::button(id, Some(sym), label.to_owned()) }
 }
 
 impl WetOwl {
@@ -338,7 +331,7 @@ impl WetOwl {
 pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
     this.want_home(cx);
     this.want_favs(cx);
-    let mut col = div().flex().flex_col().gap(px(26.)).p(px(26.)).child(h1("Listen Now"));
+    let mut col = div().flex().flex_col().gap(px(28.)).px(px(22.)).pt(px(10.)).pb(px(30.)).child(h1("Listen Now").text_size(px(28.)).px(px(6.)));
     // what plays: the way back to it
     if let Some(p) = snap.player.clone() {
         let art = this.rec_cover(&p.record, 120., 10.);
@@ -429,8 +422,7 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                 let hue = [0xE5484D, 0x3E63DD, 0x30A46C, 0xF76B15, 0x8E4EC6, 0x12A594][p.id.unsigned_abs() as usize % 6];
                 let art = div()
                     .size(px(156.))
-                    .rounded(px(8.))
-                    .bg(rgb(hue))
+                    .bg(gpui::linear_gradient(155., gpui::linear_color_stop(rgb(hue), 0.), gpui::linear_color_stop(rgb(dark(hue)), 1.)))
                     .flex()
                     .items_end()
                     .p(px(10.))
@@ -442,7 +434,7 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
             .collect();
         col = col.child(shelf("shelf-playlists", "Your Playlists", None, cards));
     }
-    div().id("listen-now").size_full().overflow_y_scroll().child(col).into_any_element()
+    div().id("listen-now").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col).into_any_element()
 }
 
 // ---- Albums, Artists ---------------------------------------------------------------------
@@ -454,11 +446,7 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
         this.more_albums(cx);
     }
     let sorts = [("name", "Name"), ("artist", "Artist"), ("added", "Recently Added"), ("year", "Year")];
-    let bar = sort_bar("albums", &sorts, this.lib.albums.sort, cx, |this, s| {
-        this.lib.albums = Paged { sort: s, ..Default::default() };
-    })
-    .child(div().flex_1())
-    .child(dim(this.lib.albums.total.map(|t| format!("{t} albums")).unwrap_or_default(), 12.));
+    let bar = sort_bar("albums", "Albums", &sorts, this.lib.albums.sort, this.lib.albums.total.map(|t| format!("{t} albums")).unwrap_or_default());
     if this.lib.albums.items.is_empty() {
         let p = &this.lib.albums;
         return div().size_full().flex().flex_col().child(bar).child(placeholder(p.error.clone().unwrap_or_else(|| "Loading albums…".into()))).into_any_element();
@@ -475,7 +463,7 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
             }
             let mut out = vec![];
             for r in range {
-                let mut row = div().flex().gap(px(12.)).px(px(20.)).pb(px(8.));
+                let mut row = div().flex().gap(px(12.)).px(px(22.)).pb(px(14.));
                 for i in r * cols..((r + 1) * cols).min(this.lib.albums.items.len()) {
                     let a = this.lib.albums.items[i].clone();
                     let art = this.id_cover(a.cover_track_id, TILE - 12., 8.);
@@ -500,11 +488,7 @@ pub fn artists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>)
         this.more_artists(cx);
     }
     let sorts = [("name", "Name"), ("tracks", "Most Songs"), ("added", "Recently Added")];
-    let bar = sort_bar("artists", &sorts, this.lib.artists.sort, cx, |this, s| {
-        this.lib.artists = Paged { sort: s, ..Default::default() };
-    })
-    .child(div().flex_1())
-    .child(dim(this.lib.artists.total.map(|t| format!("{t} artists")).unwrap_or_default(), 12.));
+    let bar = sort_bar("artists", "Artists", &sorts, this.lib.artists.sort, this.lib.artists.total.map(|t| format!("{t} artists")).unwrap_or_default());
     if this.lib.artists.items.is_empty() {
         let p = &this.lib.artists;
         return div().size_full().flex().flex_col().child(bar).child(placeholder(p.error.clone().unwrap_or_else(|| "Loading artists…".into()))).into_any_element();
@@ -523,16 +507,17 @@ pub fn artists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>)
             let mut out = vec![];
             for i in range {
                 let Some(a) = this.lib.artists.items.get(i).cloned() else { continue };
-                let art = this.id_cover(a.cover_track_id, 20., 10.);
+                let art = this.id_cover(a.cover_track_id, 32., 16.);
                 let page = Page::Artist { name: a.name.clone() };
                 let sub = format!("{} songs{}", a.tracks, if a.albums > 0 { format!(" · {} albums", a.albums) } else { String::new() });
                 out.push(
-                    list::glide_row(&g, i, false, active, i % 2 == 1)
+                    list::glide_row(&g, i, false, active, false)
+                        .h(px(44.))
                         .px(px(10.))
-                        .gap(px(10.))
+                        .gap(px(12.))
                         .cursor_pointer()
                         .child(art)
-                        .child(div().flex_1().min_w_0().truncate().child(a.name.clone()))
+                        .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).child(a.name.clone()))
                         .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(sub))
                         .on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)))
                         .into_any_element(),
@@ -542,25 +527,50 @@ pub fn artists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>)
         }),
     )
     .flex_1()
-    .px(px(10.));
+    .px(px(18.));
     div().size_full().flex().flex_col().child(bar).child(rows).into_any_element()
 }
 
-fn sort_bar(id: &str, sorts: &[(&'static str, &'static str)], now: &'static str, cx: &mut Context<WetOwl>, set: impl Fn(&mut WetOwl, &'static str) + Clone + 'static) -> Div {
-    div().flex_none().flex().items_center().gap(px(6.)).px(px(20.)).py(px(10.)).children(sorts.iter().map(|&(key, label)| {
-        let set = set.clone();
-        let on = key == now;
-        crate::library::pill(SharedString::from(format!("{id}-sort-{key}")))
-            .px(px(12.))
-            .when(on, |d| d.bg(rgb(pal().accent)))
-            .child(div().text_size(px(12.)).text_color(rgb(if on { 0xffffff } else { pal().text })).child(label))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !on {
-                    set(this, key);
-                    cx.notify();
-                }
-            }))
-    }))
+/// A grid's or a list's head: its big title, how many, and a "Sort by" pop-up.
+fn sort_bar(id: &'static str, title: &str, sorts: &[(&'static str, &'static str)], now: &'static str, count: String) -> Div {
+    let label = sorts.iter().find(|s| s.0 == now).map_or("Name", |s| s.1);
+    let items: Vec<(&'static str, &'static str)> = sorts.to_vec();
+    let what = id;
+    div()
+        .flex_none()
+        .flex()
+        .items_end()
+        .gap(px(10.))
+        .px(px(28.))
+        .pt(px(10.))
+        .pb(px(14.))
+        .child(h1(title.to_owned()).text_size(px(28.)))
+        .child(dim(count, 13.).pb(px(5.)))
+        .child(div().flex_1())
+        .child(dim("Sort by", 12.).pb(px(5.)))
+        .child(lumen_ui::controls::popup_button(SharedString::from(format!("{id}-sort")), label.to_owned()).on_click(move |e, window, cx| {
+            let list = items.iter().map(|&(key, label)| lumen_ui::menu::Item::new(label, SortPick { what, key }).checked(key == now)).collect();
+            lumen_ui::menu::open(window, e.position(), list, cx);
+        }))
+}
+
+/// A sort picked for the albums or the artists.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wetowl, no_json)]
+pub struct SortPick {
+    pub what: &'static str,
+    pub key: &'static str,
+}
+
+impl WetOwl {
+    pub fn on_sort_pick(&mut self, a: &SortPick, _: &mut Window, cx: &mut Context<Self>) {
+        match a.what {
+            "albums" if self.lib.albums.sort != a.key => self.lib.albums = Paged { sort: a.key, ..Default::default() },
+            "artists" if self.lib.artists.sort != a.key => self.lib.artists = Paged { sort: a.key, ..Default::default() },
+            _ => return,
+        }
+        cx.notify();
+    }
 }
 
 // ---- an album's, an artist's page; Recently Played ---------------------------------------
@@ -597,9 +607,10 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
     let first_cover = recs.iter().find(|r| r.cover).cloned();
     let round = matches!(page, Page::Artist { .. });
     let art = match &first_cover {
-        Some(r) => this.rec_cover(r, 200., if round { 100. } else { 12. }),
-        None => cover(None, &cover_record(0), 200., if round { 100. } else { 12. }),
+        Some(r) => this.rec_cover(r, 220., if round { 110. } else { 12. }),
+        None => cover(None, &cover_record(0), 220., if round { 110. } else { 12. }),
     };
+    let art = div().flex_none().rounded(px(if round { 110. } else { 12. })).shadow_lg().child(art);
     let (n1, r1, n2, r2) = (title.clone(), recs.clone(), title.clone(), recs.clone());
     let station = match &page {
         Page::Album { name, artist } => Some(("album", None, Some(name.clone()), Some(artist.clone()))),
@@ -609,8 +620,10 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
     let head = div()
         .flex()
         .items_end()
-        .gap(px(24.))
-        .p(px(26.))
+        .gap(px(26.))
+        .px(px(28.))
+        .pt(px(10.))
+        .pb(px(22.))
         .child(art)
         .child(
             div()
@@ -641,7 +654,7 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
                 ),
         );
     let rows = track_rows(this, snap, "detail", &title, &recs, !matches!(page, Page::Album { .. }), window, cx);
-    div().id("detail").size_full().overflow_y_scroll().child(head).child(div().px(px(16.)).pb(px(20.)).child(rows)).into_any_element()
+    div().id("detail").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(head).child(div().px(px(16.)).pb(px(20.)).child(rows)).into_any_element()
 }
 
 /// A list of records (an album's, an artist's, the played): number or the speaker, title
@@ -723,4 +736,10 @@ impl WetOwl {
 /// same without an icon theme, as on Windows).
 pub fn heart(on: bool, size: f32) -> Div {
     div().text_size(px(size)).line_height(px(size + 2.)).text_color(rgb(if on { 0xE5484D } else { pal().text_dim })).child(if on { "♥" } else { "♡" })
+}
+
+/// A colour a good deal darker (the foot of a playlist's gradient).
+fn dark(c: u32) -> u32 {
+    let ch = |s: u32| (((c >> s) & 0xff) * 55 / 100) << s;
+    ch(16) | ch(8) | ch(0)
 }

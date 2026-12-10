@@ -374,7 +374,7 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
             }
         }
     }
-    div().id("search-page").size_full().overflow_y_scroll().child(col).into_any_element()
+    div().id("search-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col).into_any_element()
 }
 
 /// A record or a list found elsewhere: its songs (each plays as a found song) and a way to
@@ -427,7 +427,7 @@ pub fn found_page(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
         Load::Err(e) => dim(format!("Its songs could not be had: {e}"), 13.).into_any_element(),
         _ => dim("Loading its songs…", 13.).into_any_element(),
     };
-    div().id("found-page").size_full().overflow_y_scroll().child(div().flex().flex_col().gap(px(24.)).p(px(26.)).child(head).child(body)).on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, _, cx| {
+    div().id("found-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(div().flex().flex_col().gap(px(24.)).p(px(26.)).child(head).child(body)).on_mouse_down(MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, _, cx| {
         let q = this.found.q.clone();
         this.set_page(Page::Search(q), cx);
     })).into_any_element()

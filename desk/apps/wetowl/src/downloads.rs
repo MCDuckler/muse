@@ -149,6 +149,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
         .id("dl-page")
         .size_full()
         .overflow_y_scroll()
+        .pt(px(crate::TOP))
         .child(
             div()
                 .flex()
