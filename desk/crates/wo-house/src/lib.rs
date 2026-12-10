@@ -712,6 +712,13 @@ impl House {
         Ok(r.body_mut().with_config().limit(16 << 20).read_to_vec()?)
     }
 
+    /// A picture by its address, as the file is: the house's own ("/…", signed in) or one
+    /// elsewhere (a found song's cover).
+    pub fn picture(&self, url: &str) -> Result<Vec<u8>> {
+        let mut r = if url.starts_with('/') { self.get(url).call()? } else { self.agent.get(url).call()? };
+        Ok(r.body_mut().with_config().limit(8 << 20).read_to_vec()?)
+    }
+
     /// A record's small cover (the house's `sm`: rows and sleeves), as the file is.
     pub fn cover_small(&self, id: i64) -> Result<Vec<u8>> {
         let mut r = self.get(&format!("/tracks/{id}/cover?size=sm")).call()?;

@@ -28,6 +28,7 @@ mod frames;
 mod mpris;
 mod music;
 mod library;
+mod search;
 mod nowplaying;
 mod playlists;
 mod paint;
@@ -61,6 +62,10 @@ pub enum Page {
     Playlist { id: i64, name: String },
     /// Music: what the toolbar's search found.
     Search(String),
+    /// Music: every song the search found in the library (the table).
+    SearchSongs(String),
+    /// Music: a record or a list found elsewhere (its key, its title).
+    Found { key: String, title: String },
     /// Music: every album, as covers.
     Albums,
     /// Music: every artist.
@@ -97,6 +102,8 @@ impl Page {
             Page::Songs => "Songs".into(),
             Page::Playlist { name, .. } => name.clone(),
             Page::Search(q) => format!("“{q}”"),
+            Page::SearchSongs(q) => format!("Songs: “{q}”"),
+            Page::Found { title, .. } => title.clone(),
             Page::Albums => "Albums".into(),
             Page::Artists => "Artists".into(),
             Page::Album { name, .. } => name.clone(),
@@ -113,7 +120,7 @@ impl Page {
 
     /// A page with the songs table.
     pub fn is_list(&self) -> bool {
-        matches!(self, Page::Songs | Page::Playlist { .. } | Page::Search(_))
+        matches!(self, Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_))
     }
 }
 
@@ -136,6 +143,7 @@ pub struct WetOwl {
     pub covers: covers::Covers,
     /// The music player's library (what the house said).
     pub lib: library::Lib,
+    pub found: search::SearchState,
     pub now: nowplaying::NowState,
     /// The page Now Playing was opened from (its way back).
     pub back_page: Option<Page>,
@@ -194,6 +202,7 @@ impl WetOwl {
             covers: covers::Covers::default(),
             menu_target: None,
             lib: library::Lib::default(),
+            found: search::SearchState::default(),
             now: nowplaying::NowState::default(),
             back_page: None,
             pl_prompt: None,
@@ -249,7 +258,7 @@ impl WetOwl {
         let shelf = match &self.page {
             Page::Songs => Some(Shelf::All),
             Page::Playlist { id, name } => Some(Shelf::Playlist { id: *id, name: name.clone() }),
-            Page::Search(q) => Some(Shelf::Search(q.clone())),
+            Page::Search(q) | Page::SearchSongs(q) => Some(Shelf::Search(q.clone())),
             _ => None,
         };
         if let Some(shelf) = shelf {
@@ -265,7 +274,7 @@ impl WetOwl {
         let shelf = match &page {
             Page::Songs => Some(Shelf::All),
             Page::Playlist { id, name } => Some(Shelf::Playlist { id: *id, name: name.clone() }),
-            Page::Search(q) => Some(Shelf::Search(q.clone())),
+            Page::Search(q) | Page::SearchSongs(q) => Some(Shelf::Search(q.clone())),
             _ => None,
         };
         if let Some(shelf) = shelf {
@@ -295,7 +304,12 @@ impl WetOwl {
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
-            Page::Songs | Page::Playlist { .. } | Page::Search(_) => music::songs(self, &snap, cx).into_any_element(),
+            Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) => music::songs(self, &snap, cx).into_any_element(),
+            Page::Search(q) => {
+                let q = q.clone();
+                search::view(self, &q, snap, window, cx)
+            }
+            Page::Found { .. } => search::found_page(self, cx),
             Page::Booth => {
                 if let Some(z) = booth::ZOOM.take() {
                     self.booth.zoom = z;

@@ -92,6 +92,21 @@ impl WetOwl {
         true
     }
 
+    /// As [`ask_house`], with the window's context for the answer (to ask again, to wait).
+    pub fn ask_house_cx<T: Send + 'static>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(House) -> Result<T, wo_house::Error> + Send + 'static, put: impl FnOnce(&mut WetOwl, Result<T, String>, &mut Context<WetOwl>) + 'static) -> bool {
+        let Some(house) = lock(&self.desk).house_client() else { return false };
+        let task = cx.background_executor().spawn(async move { f(house).map_err(|e| e.to_string()) });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |this, cx| {
+                put(this, r, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
     /// The hearts, asked once (and after each change).
     pub fn want_favs(&mut self, cx: &mut Context<Self>) {
         if self.lib.favs_asked {
@@ -190,7 +205,7 @@ impl WetOwl {
     }
 
     /// The records of an album or an artist page, asked once.
-    fn want_detail(&mut self, page: &Page, cx: &mut Context<Self>) -> Load<Vec<Record>> {
+    pub(crate) fn want_detail(&mut self, page: &Page, cx: &mut Context<Self>) -> Load<Vec<Record>> {
         let key = page.title();
         if let Some(l) = self.lib.detail.get(&key) {
             return l.clone();
@@ -245,20 +260,20 @@ impl WetOwl {
 
 // ---- pieces ------------------------------------------------------------------------------
 
-fn h1(t: impl Into<SharedString>) -> Div {
+pub(crate) fn h1(t: impl Into<SharedString>) -> Div {
     div().text_size(px(26.)).font_weight(FontWeight::BOLD).child(t.into())
 }
 
-fn h2(t: impl Into<SharedString>) -> Div {
+pub(crate) fn h2(t: impl Into<SharedString>) -> Div {
     div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(t.into())
 }
 
-fn dim(t: impl Into<SharedString>, size: f32) -> Div {
+pub(crate) fn dim(t: impl Into<SharedString>, size: f32) -> Div {
     div().text_size(px(size)).text_color(rgb(pal().text_dim)).child(t.into())
 }
 
 /// A card: its cover, two lines under it; it lifts under the pointer.
-fn card(id: impl Into<gpui::ElementId>, art: AnyElement, title: String, sub: String, w: f32) -> Stateful<Div> {
+pub(crate) fn card(id: impl Into<gpui::ElementId>, art: AnyElement, title: String, sub: String, w: f32) -> Stateful<Div> {
     div()
         .id(id)
         .w(px(w))
@@ -276,7 +291,7 @@ fn card(id: impl Into<gpui::ElementId>, art: AnyElement, title: String, sub: Str
 }
 
 /// A row of cards that scrolls sideways, under its title.
-fn shelf(id: &str, title: &str, hint: Option<String>, cards: Vec<AnyElement>) -> Div {
+pub(crate) fn shelf(id: &str, title: &str, hint: Option<String>, cards: Vec<AnyElement>) -> Div {
     div()
         .flex()
         .flex_col()
@@ -285,7 +300,7 @@ fn shelf(id: &str, title: &str, hint: Option<String>, cards: Vec<AnyElement>) ->
         .child(div().id(SharedString::from(id.to_owned())).overflow_x_scroll().child(div().flex().gap(px(6.)).children(cards)))
 }
 
-fn big_button(id: &'static str, sym: &str, label: &str, primary: bool) -> Stateful<Div> {
+pub(crate) fn big_button(id: &'static str, sym: &str, label: &str, primary: bool) -> Stateful<Div> {
     let ink = if primary { 0xffffff } else { pal().accent };
     capsule(id)
         .px(px(16.))
@@ -296,12 +311,12 @@ fn big_button(id: &'static str, sym: &str, label: &str, primary: bool) -> Statef
 }
 
 impl WetOwl {
-    fn rec_cover(&mut self, rec: &Record, side: f32, radius: f32) -> AnyElement {
+    pub(crate) fn rec_cover(&mut self, rec: &Record, side: f32, radius: f32) -> AnyElement {
         let path = self.covers.get(&mut lock(&self.desk), rec);
         cover(path, rec, side, radius)
     }
 
-    fn id_cover(&mut self, id: Option<i64>, side: f32, radius: f32) -> AnyElement {
+    pub(crate) fn id_cover(&mut self, id: Option<i64>, side: f32, radius: f32) -> AnyElement {
         match id {
             Some(id) => {
                 let r = cover_record(id);
