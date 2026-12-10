@@ -56,6 +56,8 @@ pub enum Do {
     RemoveFromPlaylist(i64),
     AddToJam,
     JamNext,
+    Download,
+    RemoveDownload,
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -74,6 +76,14 @@ impl WetOwl {
             Do::PlayNow => {
                 drop(d);
                 play_from(self, i);
+            }
+            Do::Download => {
+                drop(d);
+                self.download(std::slice::from_ref(&rec));
+            }
+            Do::RemoveDownload => {
+                drop(d);
+                self.remove_download(rec.id);
             }
             Do::AddToJam | Do::JamNext => {
                 drop(d);
@@ -146,6 +156,7 @@ impl WetOwl {
         let fav = self.lib.favs.contains(&rec.id);
         let house = rec.id > 0;
         let (album, artist) = (!rec.tags.album.is_empty(), !rec.artist.is_empty());
+        let rec_id = rec.id;
         self.menu_target = Some((row.unwrap_or(usize::MAX), rec));
         let mut items = vec![
             Item::new("Play", TrackDo(Do::PlayNow)).key("Enter"),
@@ -162,6 +173,7 @@ impl WetOwl {
             Item::new("Start Station", TrackDo(Do::Station)).enabled(house),
             Item::new("Go to Album", TrackDo(Do::GoAlbum)).enabled(album),
             Item::new("Go to Artist", TrackDo(Do::GoArtist)).enabled(artist),
+            if self.dl.kept(rec_id) { Item::new("Remove Download", TrackDo(Do::RemoveDownload)) } else { Item::new("Download", TrackDo(Do::Download)).enabled(house) },
             Item::Separator,
             Item::new("Load to Deck A", TrackDo(Do::Load(0))),
             Item::new("Load to Deck B", TrackDo(Do::Load(1))),
@@ -369,6 +381,11 @@ fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
                         .child(crate::library::big_button("lh-shuffle", "media-playlist-shuffle", "Shuffle", false).on_click(cx.listener(move |this, _, _, cx| {
                             let rows = lock(&this.desk).library().rows.clone();
                             this.play_records(shuffle_name.clone(), rows, 0, true, cx);
+                        })))
+                        .child(crate::library::big_button("lh-download", "folder-download", "Download", false).on_click(cx.listener(|this, _, _, cx| {
+                            let rows = lock(&this.desk).library().rows.clone();
+                            this.download(&rows);
+                            cx.notify();
                         })))
                         .when_some(playlist, |d, (id, name)| {
                             d.child(

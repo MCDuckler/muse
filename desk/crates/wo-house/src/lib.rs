@@ -54,7 +54,7 @@ impl From<std::io::Error> for Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// A record as the house lists it.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Track {
     pub id: i64,
     pub title: String,
@@ -105,7 +105,7 @@ pub struct Traits {
 }
 
 /// A fetch under way, as the house tells it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Progress {
     #[serde(default)]
     pub stage: Option<String>,
@@ -1315,6 +1315,9 @@ impl House {
     /// The record's audio, from the WetOwl app's own fetched copy on this computer, else
     /// the Desk's cache, else downloaded into the cache now.
     pub fn audio(&self, id: i64) -> Result<PathBuf> {
+        if let Some(kept) = offline::file(id).filter(|p| p.exists()) {
+            return Ok(kept);
+        }
         if let Some(local) = app_folder().map(|a| a.join("fetched").join(format!("{id}.m4a"))).filter(|p| p.exists()) {
             return Ok(local);
         }
@@ -1852,5 +1855,83 @@ impl House {
     /// Anybody in the jam reaching for the transport (the host's player does it).
     pub fn jam_control(&self, id: i64, action: &str, position_ms: i64) -> Result<()> {
         self.send("POST", &format!("/jams/{id}/control"), Some(&serde_json::json!({ "action": action, "position_ms": position_ms }))).map(|_| ())
+    }
+}
+
+/// Songs kept on this computer to play without the house (the music player's Downloads):
+/// their audio in the data folder (a cache cleared does not take them), and the records
+/// themselves in an index beside them, so the list shows with no connection.
+pub mod offline {
+    use super::{House, Result, Track, cache_file, download, folders};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    static INDEX: Mutex<()> = Mutex::new(());
+
+    pub fn dir() -> Option<PathBuf> {
+        folders::data().map(|d| d.join("wetowl-desk").join("offline"))
+    }
+
+    pub fn file(id: i64) -> Option<PathBuf> {
+        dir().map(|d| d.join(format!("{id}.m4a")))
+    }
+
+    /// The songs kept, newest first.
+    pub fn index() -> Vec<Track> {
+        let _g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        read()
+    }
+
+    fn read() -> Vec<Track> {
+        dir().and_then(|d| std::fs::read(d.join("index.json")).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn write(list: &[Track]) -> Result<()> {
+        let d = dir().ok_or_else(|| super::Error::Net("no data folder".into()))?;
+        std::fs::create_dir_all(&d)?;
+        let part = d.join("index.json.part");
+        std::fs::write(&part, serde_json::to_vec(list).map_err(|e| super::Error::Net(e.to_string()))?)?;
+        std::fs::rename(part, d.join("index.json"))?;
+        Ok(())
+    }
+
+    /// Bytes the kept songs take.
+    pub fn size() -> u64 {
+        dir().and_then(|d| std::fs::read_dir(d).ok()).map(|r| r.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
+    }
+
+    /// A song taken out (its audio and its line).
+    pub fn remove(id: i64) {
+        let _g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(f) = file(id) {
+            let _ = std::fs::remove_file(f);
+        }
+        let mut list = read();
+        list.retain(|t| t.id != id);
+        let _ = write(&list);
+    }
+
+    impl House {
+        /// Record `t` kept to play without the house: from the cache when it played
+        /// lately, else downloaded.
+        pub fn keep_offline(&self, t: &Track) -> Result<()> {
+            let to = file(t.id).ok_or_else(|| super::Error::Net("no data folder".into()))?;
+            if !to.exists() {
+                std::fs::create_dir_all(to.parent().unwrap())?;
+                match cache_file(t.id).filter(|c| c.exists()) {
+                    Some(c) => {
+                        let part = to.with_extension("part");
+                        std::fs::copy(c, &part)?;
+                        std::fs::rename(part, &to)?;
+                    }
+                    None => download(self.get(&format!("/tracks/{}/stream", t.id)).call()?, &to)?,
+                }
+            }
+            let _g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+            let mut list = read();
+            list.retain(|x| x.id != t.id);
+            list.insert(0, t.clone());
+            write(&list)
+        }
     }
 }

@@ -28,6 +28,7 @@ mod frames;
 mod mpris;
 mod music;
 mod library;
+mod downloads;
 mod connect;
 mod equalizer;
 mod search;
@@ -84,6 +85,8 @@ pub enum Page {
     Equalizer,
     /// Music: listening together.
     Jam,
+    /// Music: the songs kept on this computer.
+    Downloads,
     /// Perform: the decks.
     Booth,
 }
@@ -99,6 +102,7 @@ impl Page {
             "now" | "playing" => Some(Page::NowPlaying),
             "eq" | "equalizer" => Some(Page::Equalizer),
             "jam" => Some(Page::Jam),
+            "downloads" => Some(Page::Downloads),
             "booth" | "perform" => Some(Page::Booth),
             _ => None,
         }
@@ -120,6 +124,7 @@ impl Page {
             Page::NowPlaying => "Now Playing".into(),
             Page::Equalizer => "Equalizer".into(),
             Page::Jam => "Jam".into(),
+            Page::Downloads => "Downloads".into(),
             Page::Booth => "Booth".into(),
         }
     }
@@ -156,6 +161,7 @@ pub struct WetOwl {
     pub found: search::SearchState,
     pub now: nowplaying::NowState,
     pub link: connect::Link,
+    pub dl: downloads::Downloads,
     /// The page Now Playing was opened from (its way back).
     pub back_page: Option<Page>,
     /// The playlist prompt open (new, rename, delete).
@@ -216,6 +222,7 @@ impl WetOwl {
             found: search::SearchState::default(),
             now: nowplaying::NowState::default(),
             link: connect::Link::default(),
+            dl: downloads::Downloads::new(),
             back_page: None,
             pl_prompt: None,
             lib_sel: None,
@@ -315,6 +322,7 @@ impl WetOwl {
             Page::NowPlaying => nowplaying::view(self, snap, cx),
             Page::Equalizer => equalizer::view(self, window, cx),
             Page::Jam => connect::jam_page(self, snap, window, cx),
+            Page::Downloads => downloads::view(self, snap, window, cx),
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
@@ -345,6 +353,7 @@ impl WetOwl {
             .child(item("nav-albums".into(), "media-optical", "Albums".into(), Page::Albums, &self.page))
             .child(item("nav-artists".into(), "microphone", "Artists".into(), Page::Artists, &self.page))
             .child(item("nav-recent".into(), "document-open-recent", "Recently Played".into(), Page::Recent, &self.page))
+            .child(item("nav-downloads".into(), "folder-download", "Downloads".into(), Page::Downloads, &self.page))
             .child(item("nav-jam".into(), "system-users", if self.link.jam.is_some() { "Jam · live".into() } else { "Jam".into() }, Page::Jam, &self.page))
             .child(chrome::sidebar_section("Perform", false))
             .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page));

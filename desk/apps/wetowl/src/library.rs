@@ -624,6 +624,13 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
                         .child(big_button("d-shuffle", "media-playlist-shuffle", "Shuffle", false).on_click(cx.listener(move |this, _, _, cx| this.play_records(n2.clone(), r2.clone(), 0, true, cx))))
                         .when_some(station, |d, (kind, track, album, artist)| {
                             d.child(big_button("d-station", "radio", "Station", false).on_click(cx.listener(move |this, _, _, cx| this.start_station(kind, track, album.clone(), artist.clone(), cx))))
+                        })
+                        .child({
+                            let r3 = recs.clone();
+                            big_button("d-download", "folder-download", "Download", false).on_click(cx.listener(move |this, _, _, cx| {
+                                this.download(&r3);
+                                cx.notify();
+                            }))
                         }),
                 ),
         );
