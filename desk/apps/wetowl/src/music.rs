@@ -54,6 +54,8 @@ pub enum Do {
     GoAlbum,
     GoArtist,
     RemoveFromPlaylist(i64),
+    AddToJam,
+    JamNext,
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -72,6 +74,10 @@ impl WetOwl {
             Do::PlayNow => {
                 drop(d);
                 play_from(self, i);
+            }
+            Do::AddToJam | Do::JamNext => {
+                drop(d);
+                self.add_to_jam(&rec, a.0 == Do::JamNext, cx);
             }
             Do::Fav => {
                 drop(d);
@@ -145,6 +151,12 @@ impl WetOwl {
             Item::new("Play", TrackDo(Do::PlayNow)).key("Enter"),
             Item::new("Play Next", TrackDo(Do::PlayNext)),
             Item::new("Add to Queue", TrackDo(Do::AddToQueue)),
+        ];
+        if self.link.jam.is_some() && house {
+            items.push(Item::new("Add to Jam", TrackDo(Do::AddToJam)));
+            items.push(Item::new("Play Next in Jam", TrackDo(Do::JamNext)));
+        }
+        items.extend([
             Item::Separator,
             Item::new(if fav { "Remove from Favourites" } else { "Add to Favourites" }, TrackDo(Do::Fav)).enabled(house),
             Item::new("Start Station", TrackDo(Do::Station)).enabled(house),
@@ -154,7 +166,7 @@ impl WetOwl {
             Item::new("Load to Deck A", TrackDo(Do::Load(0))),
             Item::new("Load to Deck B", TrackDo(Do::Load(1))),
             Item::new("Hand to the Auto DJ", TrackDo(Do::AutoDj)),
-        ];
+        ]);
         if house && !playlists.is_empty() {
             items.push(Item::Separator);
             for p in playlists.iter().filter(|p| p.kind.as_deref() != Some("station") && Some(p.id) != playlist).take(10) {
@@ -179,7 +191,7 @@ const COL_ARTIST: f32 = 220.;
 const COL_BPM: f32 = 60.;
 const COL_KEY: f32 = 50.;
 const COL_TIME: f32 = 60.;
-const BAR_H: f32 = 76.;
+pub const BAR_H: f32 = 76.;
 
 /// A cover `side` px square: the image when the house has sent it, else its colour.
 pub fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> AnyElement {
@@ -573,18 +585,9 @@ pub fn player_bar(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                         lock(&this.desk).list_set_shuffle(!p.shuffle);
                         cx.notify();
                     })))
-                    .child(transport("back", "media-skip-backward", 18., false).on_click(cx.listener(|this, _, _, cx| {
-                        lock(&this.desk).list_back();
-                        cx.notify();
-                    })))
-                    .child(transport("play", if p.playing { "media-playback-pause" } else { "media-playback-start" }, 24., false).on_click(cx.listener(|this, _, _, cx| {
-                        lock(&this.desk).list_toggle_play();
-                        cx.notify();
-                    })))
-                    .child(transport("next", "media-skip-forward", 18., false).on_click(cx.listener(|this, _, _, cx| {
-                        lock(&this.desk).list_next();
-                        cx.notify();
-                    })))
+                    .child(transport("back", "media-skip-backward", 18., false).on_click(cx.listener(|this, _, _, cx| this.t_back(cx))))
+                    .child(transport("play", if p.playing { "media-playback-pause" } else { "media-playback-start" }, 24., false).on_click(cx.listener(|this, _, _, cx| this.t_toggle(cx))))
+                    .child(transport("next", "media-skip-forward", 18., false).on_click(cx.listener(|this, _, _, cx| this.t_next(cx))))
                     .child(transport("repeat", repeat_sym, 15., p.repeat != Repeat::Off).on_click(cx.listener(move |this, _, _, cx| {
                         let next = match p.repeat {
                             Repeat::Off => Repeat::All,
@@ -640,6 +643,7 @@ pub fn player_bar(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                 let to = if this.page == crate::Page::Equalizer { this.back_page.clone().unwrap_or(crate::Page::ListenNow) } else { crate::Page::Equalizer };
                 this.set_page(to, cx);
             })))
+            .child(transport("bar-devices", "airplay", 15., this.link.devices_open || this.link.jam.is_some()).tooltip(lumen_ui::controls::tip("Devices")).on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx))))
             .child(volume(this.desk.clone(), snap.master_level)),
     )
     .into_any_element()

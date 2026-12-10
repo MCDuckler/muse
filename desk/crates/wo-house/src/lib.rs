@@ -1155,6 +1155,7 @@ impl House {
         let mut r = match (method, body) {
             ("DELETE", _) => self.agent.delete(url).header("Authorization", &auth).call()?,
             ("PATCH", Some(b)) => self.agent.patch(url).header("Authorization", &auth).send_json(b)?,
+            ("PUT", Some(b)) => self.agent.put(url).header("Authorization", &auth).send_json(b)?,
             (_, Some(b)) => self.agent.post(url).header("Authorization", &auth).send_json(b)?,
             (_, None) => self.agent.post(url).header("Authorization", &auth).send_empty()?,
         };
@@ -1565,5 +1566,291 @@ mod tests {
         assert_eq!(t.cover_rgb(), None);
         let t: Track = serde_json::from_str(r##"{"id": 8, "title": "x", "cover_color": "#3060C0"}"##).unwrap();
         assert_eq!(t.cover_rgb(), Some(0x3060c0));
+    }
+}
+
+// ---- devices, the live events, queues, jams ------------------------------------------------
+
+/// One of this account's devices, as it last said (GET /devices).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Device {
+    pub id: i64,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// The one asking.
+    #[serde(default, rename = "this")]
+    pub is_this: bool,
+    /// It said something lately (a minute).
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default)]
+    pub playing: bool,
+    #[serde(default)]
+    pub position_ms: Option<i64>,
+    /// How old that position is, ms (the house's clock).
+    #[serde(default)]
+    pub age_ms: i64,
+    #[serde(default)]
+    pub queue: Option<String>,
+    #[serde(default)]
+    pub queue_id: Option<i64>,
+    #[serde(default)]
+    pub track: Option<Track>,
+}
+
+impl Device {
+    pub fn label(&self) -> String {
+        self.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| self.platform.clone().unwrap_or_else(|| format!("Device {}", self.id)))
+    }
+}
+
+/// What the house said on its live stream (GET /events): the event's name and its data.
+#[derive(Clone, Debug)]
+pub struct Event {
+    pub name: String,
+    pub data: serde_json::Value,
+}
+
+/// A jam: a queue several people listen to, the host's player keeping the time.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Jam {
+    pub id: i64,
+    pub code: String,
+    pub queue_id: i64,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub is_host: bool,
+    #[serde(default)]
+    pub members: Vec<JamMember>,
+    #[serde(default)]
+    pub listening: i64,
+    #[serde(default)]
+    pub ended: bool,
+    #[serde(default)]
+    pub now_playing: Option<Track>,
+    #[serde(default)]
+    pub playback: Option<JamPlayback>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct JamMember {
+    #[serde(default)]
+    pub id: Option<i64>,
+    #[serde(default)]
+    pub user_id: Option<i64>,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub host: bool,
+    #[serde(default)]
+    pub online: bool,
+}
+
+/// Where the host's music is: as of `age_ms` ago where the house says so.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct JamPlayback {
+    #[serde(default)]
+    pub track_id: Option<i64>,
+    #[serde(default)]
+    pub position_ms: i64,
+    #[serde(default)]
+    pub playing: bool,
+    #[serde(default)]
+    pub age_ms: Option<i64>,
+    #[serde(default)]
+    pub seq: Option<i64>,
+}
+
+/// A jam with its lights on, someone else's (GET /jams).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct RunningJam {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub code: String,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub listening: Option<i64>,
+    #[serde(default)]
+    pub queue: Option<String>,
+    #[serde(default)]
+    pub playing: Option<String>,
+}
+
+/// A queue on the house (what a phone plays from): its songs, the one playing.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Queue {
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub cursor_index: i64,
+    #[serde(default)]
+    pub position_ms: Option<i64>,
+    #[serde(default)]
+    pub rev: i64,
+    /// How many songs, and where the slice in `items` starts (a long queue comes in part).
+    #[serde(default)]
+    pub total: Option<i64>,
+    #[serde(default)]
+    pub window_from: Option<i64>,
+    #[serde(default)]
+    pub items: Vec<QueueItem>,
+}
+
+/// A queue's song: the record itself, its place, who put it there.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct QueueItem {
+    #[serde(default)]
+    pub pos: i64,
+    #[serde(flatten)]
+    pub track: Track,
+    #[serde(default)]
+    pub added_by: Option<String>,
+}
+
+impl House {
+    /// This account's devices, and which is this one (GET /devices).
+    pub fn devices(&self) -> Result<(i64, Vec<Device>)> {
+        #[derive(Deserialize)]
+        struct All {
+            #[serde(rename = "this")]
+            me: i64,
+            #[serde(default)]
+            devices: Vec<Device>,
+        }
+        let a: All = self.json("/devices")?;
+        Ok((a.me, a.devices))
+    }
+
+    /// This device saying what it is doing (POST /devices/state).
+    pub fn report_state(&self, playing: bool, track_id: Option<i64>, queue_id: Option<i64>, position_ms: i64) -> Result<()> {
+        self.send("POST", "/devices/state", Some(&serde_json::json!({ "playing": playing, "track_id": track_id, "queue_id": queue_id, "position_ms": position_ms, "kind": "desktop" }))).map(|_| ())
+    }
+
+    /// One of this account's devices asked to do something: play, pause, next, previous,
+    /// seek, take (play this, from there), stop.
+    pub fn device_command(&self, device: i64, action: &str, queue_id: Option<i64>, track_id: Option<i64>, position_ms: i64) -> Result<()> {
+        self.send("POST", &format!("/devices/{device}/command"), Some(&serde_json::json!({ "action": action, "queue_id": queue_id, "track_id": track_id, "position_ms": position_ms }))).map(|_| ())
+    }
+
+    /// The house's live stream (GET /events), read until `on` says stop or the line drops:
+    /// each event handed to `on` as it comes. Blocks; a thread of its own.
+    pub fn events(&self, mut on: impl FnMut(Event) -> bool) -> Result<()> {
+        use std::io::BufRead;
+        let r = self
+            .agent
+            .get(format!("{}/events", self.session.server))
+            .config()
+            // a quiet stream says ": keepalive" every 20 s: a minute of nothing is a dead line
+            .timeout_global(None)
+            .timeout_recv_body(Some(Duration::from_secs(60)))
+            .build()
+            .header("Authorization", &format!("Bearer {}", self.session.token))
+            .header("Accept", "text/event-stream")
+            .call()?;
+        let reader = std::io::BufReader::new(r.into_body().into_reader());
+        let (mut name, mut data) = (String::new(), String::new());
+        for line in reader.lines() {
+            let line = line.map_err(|e| Error::Net(e.to_string()))?;
+            if line.is_empty() {
+                if !name.is_empty() || !data.is_empty() {
+                    let ev = Event { name: std::mem::take(&mut name), data: serde_json::from_str(&data).unwrap_or(serde_json::Value::Null) };
+                    data.clear();
+                    if !on(ev) {
+                        return Ok(());
+                    }
+                }
+            } else if let Some(v) = line.strip_prefix("event:") {
+                name = v.trim().to_owned();
+            } else if let Some(v) = line.strip_prefix("data:") {
+                if !data.is_empty() {
+                    data.push('\n');
+                }
+                data.push_str(v.trim_start());
+            }
+        }
+        Err(Error::Net("the live stream ended".into()))
+    }
+
+    /// This account's queues (and the one of a jam it is in).
+    pub fn queues(&self) -> Result<Vec<Queue>> {
+        self.json("/queues")
+    }
+
+    pub fn queue(&self, id: i64) -> Result<Queue> {
+        self.json(&format!("/queues/{id}"))
+    }
+
+    /// A queue of this person's by its name: the one there is, or a new one.
+    pub fn queue_named(&self, name: &str) -> Result<Queue> {
+        if let Some(q) = self.queues()?.into_iter().find(|q| q.name == name) {
+            return Ok(q);
+        }
+        Ok(serde_json::from_value(self.send("POST", "/queues", Some(&serde_json::json!({ "name": name })))?).map_err(|e| Error::Net(e.to_string()))?)
+    }
+
+    /// A queue's songs replaced, `cursor` the one playing.
+    pub fn queue_replace(&self, id: i64, tracks: &[i64], cursor: usize) -> Result<Queue> {
+        Ok(serde_json::from_value(self.send("PUT", &format!("/queues/{id}"), Some(&serde_json::json!({ "items": tracks, "cursor_index": cursor })))?).map_err(|e| Error::Net(e.to_string()))?)
+    }
+
+    /// Where a queue is: the song playing (and how far in).
+    pub fn queue_cursor(&self, id: i64, cursor: usize, position_ms: i64) -> Result<()> {
+        self.send("PATCH", &format!("/queues/{id}/cursor"), Some(&serde_json::json!({ "cursor_index": cursor, "position_ms": position_ms }))).map(|_| ())
+    }
+
+    /// Songs put on a queue: at its end, or `next`.
+    pub fn queue_add(&self, id: i64, tracks: &[i64], next: bool) -> Result<()> {
+        self.send("POST", &format!("/queues/{id}/items"), Some(&serde_json::json!({ "track_ids": tracks, "mode": if next { "next" } else { "end" } }))).map(|_| ())
+    }
+
+    /// The jam this person is in (a heartbeat too), with where its music is.
+    pub fn jam_current(&self) -> Result<Option<Jam>> {
+        #[derive(Deserialize)]
+        struct Cur {
+            #[serde(default)]
+            jam: Option<Jam>,
+        }
+        Ok(self.json::<Cur>("/jams/current")?.jam)
+    }
+
+    pub fn jams_running(&self) -> Result<Vec<RunningJam>> {
+        #[derive(Deserialize)]
+        struct All {
+            #[serde(default)]
+            items: Vec<RunningJam>,
+        }
+        Ok(self.json::<All>("/jams")?.items)
+    }
+
+    /// A jam opened on queue `queue_id` (the same one again if it runs already).
+    pub fn jam_start(&self, queue_id: i64) -> Result<Jam> {
+        serde_json::from_value(self.post_said("/jams", &serde_json::json!({ "queue_id": queue_id }))?).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    pub fn jam_join(&self, code: &str) -> Result<Jam> {
+        serde_json::from_value(self.post_said("/jams/join", &serde_json::json!({ "code": code.trim().to_uppercase() }))?).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// Out of the jam (the host's leaving ends it).
+    pub fn jam_leave(&self, id: i64) -> Result<()> {
+        self.send("POST", &format!("/jams/{id}/leave"), None).map(|_| ())
+    }
+
+    /// The host's player saying where the music is; `seq` counts what it said.
+    pub fn jam_playback(&self, id: i64, track_id: Option<i64>, position_ms: i64, playing: bool, seq: i64) -> Result<()> {
+        self.send("POST", &format!("/jams/{id}/playback"), Some(&serde_json::json!({ "track_id": track_id, "position_ms": position_ms, "playing": playing, "seq": seq }))).map(|_| ())
+    }
+
+    /// Anybody in the jam reaching for the transport (the host's player does it).
+    pub fn jam_control(&self, id: i64, action: &str, position_ms: i64) -> Result<()> {
+        self.send("POST", &format!("/jams/{id}/control"), Some(&serde_json::json!({ "action": action, "position_ms": position_ms }))).map(|_| ())
     }
 }

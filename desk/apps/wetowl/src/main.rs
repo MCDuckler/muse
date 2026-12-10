@@ -28,6 +28,7 @@ mod frames;
 mod mpris;
 mod music;
 mod library;
+mod connect;
 mod equalizer;
 mod search;
 mod nowplaying;
@@ -81,6 +82,8 @@ pub enum Page {
     NowPlaying,
     /// Music: the equalizer.
     Equalizer,
+    /// Music: listening together.
+    Jam,
     /// Perform: the decks.
     Booth,
 }
@@ -95,6 +98,7 @@ impl Page {
             "recent" => Some(Page::Recent),
             "now" | "playing" => Some(Page::NowPlaying),
             "eq" | "equalizer" => Some(Page::Equalizer),
+            "jam" => Some(Page::Jam),
             "booth" | "perform" => Some(Page::Booth),
             _ => None,
         }
@@ -115,6 +119,7 @@ impl Page {
             Page::Recent => "Recently Played".into(),
             Page::NowPlaying => "Now Playing".into(),
             Page::Equalizer => "Equalizer".into(),
+            Page::Jam => "Jam".into(),
             Page::Booth => "Booth".into(),
         }
     }
@@ -150,6 +155,7 @@ pub struct WetOwl {
     pub lib: library::Lib,
     pub found: search::SearchState,
     pub now: nowplaying::NowState,
+    pub link: connect::Link,
     /// The page Now Playing was opened from (its way back).
     pub back_page: Option<Page>,
     /// The playlist prompt open (new, rename, delete).
@@ -209,6 +215,7 @@ impl WetOwl {
             lib: library::Lib::default(),
             found: search::SearchState::default(),
             now: nowplaying::NowState::default(),
+            link: connect::Link::default(),
             back_page: None,
             pl_prompt: None,
             lib_sel: None,
@@ -307,6 +314,7 @@ impl WetOwl {
             Page::ListenNow => library::listen_now(self, snap, cx),
             Page::NowPlaying => nowplaying::view(self, snap, cx),
             Page::Equalizer => equalizer::view(self, window, cx),
+            Page::Jam => connect::jam_page(self, snap, window, cx),
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
@@ -335,8 +343,9 @@ impl WetOwl {
             .child(item("nav-listen".into(), "audio-x-generic", "Listen Now".into(), Page::ListenNow, &self.page))
             .child(item("nav-songs".into(), "library-music", "Songs".into(), Page::Songs, &self.page))
             .child(item("nav-albums".into(), "media-optical", "Albums".into(), Page::Albums, &self.page))
-            .child(item("nav-artists".into(), "system-users", "Artists".into(), Page::Artists, &self.page))
+            .child(item("nav-artists".into(), "microphone", "Artists".into(), Page::Artists, &self.page))
             .child(item("nav-recent".into(), "document-open-recent", "Recently Played".into(), Page::Recent, &self.page))
+            .child(item("nav-jam".into(), "system-users", if self.link.jam.is_some() { "Jam · live".into() } else { "Jam".into() }, Page::Jam, &self.page))
             .child(chrome::sidebar_section("Perform", false))
             .child(item("nav-booth".into(), "media-playlist-shuffle", "Booth".into(), Page::Booth, &self.page));
         nav = nav.child(pl_head);
@@ -429,6 +438,7 @@ impl Render for WetOwl {
             }
             (d.snapshot(), d.library().playlists.clone())
         };
+        self.link_tick(&snap, cx);
         // Decks or the player moving: draw every frame the display gives; else the slow
         // refresh of the watch loop.
         let moving = snap.decks.iter().any(|k| k.playing) || snap.player.as_ref().is_some_and(|p| p.playing);
@@ -489,17 +499,10 @@ impl Render for WetOwl {
                     lock(&this.desk).mix_now();
                     return cx.notify();
                 }
-                lock(&this.desk).list_toggle_play();
-                cx.notify();
+                this.t_toggle(cx);
             }))
-            .on_action(cx.listener(|this, _: &NextTrack, _, cx| {
-                lock(&this.desk).list_next();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &PrevTrack, _, cx| {
-                lock(&this.desk).list_back();
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &NextTrack, _, cx| this.t_next(cx)))
+            .on_action(cx.listener(|this, _: &PrevTrack, _, cx| this.t_back(cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let input = if this.page == Page::Booth { &this.crate_.input } else { &this.search };
                 let f = gpui::Focusable::focus_handle(input.read(cx), cx);
@@ -519,6 +522,7 @@ impl Render for WetOwl {
             .children(layers)
             .children(overlays::view(self, window, cx))
             .children(playlists::prompt_view(self, cx))
+            .children(connect::devices_view(self, &snap, cx))
             .child({
                 overlays::update_note(self);
                 toasts(&mut self.toasts)

@@ -540,6 +540,25 @@ impl Desk {
         self.requeue_next();
     }
 
+    /// The list replaced by `list` (a jam's queue as the house has it now), `at` the one
+    /// playing: the record playing goes on undisturbed when it is the same one, else `at`
+    /// plays from its start.
+    pub fn list_replace(&mut self, name: String, list: Vec<Record>, at: usize) {
+        let same = self.player.as_ref().is_some_and(|p| list.get(at).is_some_and(|r| p.list.get(p.at).is_some_and(|q| q.id == r.id)));
+        if !same || at >= list.len() {
+            let at = at.min(list.len().saturating_sub(1));
+            return self.play_list(name, list, at);
+        }
+        if let Some(p) = self.player.as_mut() {
+            p.name = name;
+            p.list = list;
+            p.at = at;
+            p.shuffle = false;
+            p.orig.clear();
+        }
+        self.requeue_next();
+    }
+
     /// `rec` at the end of the list ("Add to Up Next").
     pub fn list_add(&mut self, rec: Record) {
         let Some(p) = self.player.as_mut() else {
@@ -585,6 +604,11 @@ impl Desk {
             }
         }
         self.changes += 1;
+    }
+
+    /// The whole list playing and the index of the one playing (a jam's queue is made of it).
+    pub fn list_records(&self) -> Option<(Vec<Record>, usize)> {
+        self.player.as_ref().map(|p| (p.list.clone(), p.at))
     }
 
     /// The list's records still to come, in order (Up next while one plays).
