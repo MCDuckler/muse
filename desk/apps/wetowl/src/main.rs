@@ -26,6 +26,8 @@ mod covers;
 mod frames;
 #[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(windows)]
+mod smtc;
 mod music;
 mod library;
 mod settings;
@@ -681,6 +683,8 @@ fn main() {
     // the system's Now Playing and media keys, and the door a second launch knocks on
     #[cfg(target_os = "linux")]
     mpris::start(desk.clone(), wake::Wake);
+    #[cfg(windows)]
+    smtc::start(desk.clone(), wake::Wake);
 
     // a newer build fetched last time goes in now (and is started instead of this one)
     wo_update::at_start();

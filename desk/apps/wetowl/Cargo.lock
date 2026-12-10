@@ -6240,6 +6240,7 @@ dependencies = [
  "libc",
  "lumen-ui",
  "serde_json",
+ "windows 0.61.3",
  "wo-control",
  "wo-deskcore",
  "wo-house",

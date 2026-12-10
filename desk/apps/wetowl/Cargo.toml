@@ -24,6 +24,10 @@ libc = "0.2"
 # the system's Now Playing / media keys (MPRIS) and the single-instance door
 zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }
 
+[target.'cfg(windows)'.dependencies]
+# the system's media flyout and media keys (SMTC)
+windows = { version = "0.61", features = ["Foundation", "Media", "Media_Playback", "Storage", "Storage_Streams", "Win32_System_WinRT"] }
+
 # Its own workspace (see desk/Cargo.toml's exclude).
 [workspace]
 
