@@ -231,6 +231,10 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
         cx.processor(move |this: &mut WetOwl, range: std::ops::Range<usize>, window, cx| {
             let active = window.is_window_active();
             let g = list::glide(window, "songs", this.selected);
+            let list_id = match &this.page {
+                crate::Page::Playlist { id, .. } => Some(*id),
+                _ => None,
+            };
             let recs: Vec<Record> = {
                 let mut d = lock(&this.desk);
                 // near the end: ask the house for more
@@ -267,6 +271,10 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
                             let rec = r.clone();
                             row.on_drag(Dragged(rec), |d: &Dragged, _, _, cx| cx.new(|_| d.clone()))
                         })
+                        // a playlist's songs: dragged to another row, moved there
+                        .when_some(list_id, |row, pid| {
+                            row.drag_over::<Dragged>(|st, _, _, _| st.border_t_2().border_color(rgb(pal().accent))).on_drop(cx.listener(move |this, dr: &Dragged, _, cx| this.move_row(pid, dr.0.id, i, cx)))
+                        })
                         .on_mouse_down(MouseButton::Right, {
                             let r = r.clone();
                             cx.listener(move |this, e: &MouseDownEvent, window, cx| this.track_menu(i, r.clone(), e.position, window, cx))
@@ -286,7 +294,83 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> An
     .track_scroll(&this.songs_scroll)
     .flex_1()
     .px(px(10.));
-    div().size_full().flex().flex_col().child(header).child(rows).into_any_element()
+    let head = list_head(this, cx);
+    div().size_full().flex().flex_col().child(head).child(header).child(rows).into_any_element()
+}
+
+/// A list page's head: four covers, its name, how many songs, Play and Shuffle; a playlist's
+/// ⋯ (rename, delete).
+fn list_head(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
+    let (recs, total): (Vec<Record>, i64) = {
+        let d = lock(&this.desk);
+        let l = d.library();
+        (l.rows.iter().filter(|r| r.cover).take(4).cloned().collect(), l.total)
+    };
+    let mut tiles = vec![];
+    for r in &recs {
+        let p = this.covers.get(&mut lock(&this.desk), r);
+        tiles.push(cover(p, r, 60., 0.));
+    }
+    let art = if tiles.len() == 4 {
+        div().size(px(120.)).rounded(px(10.)).overflow_hidden().flex().flex_wrap().children(tiles).into_any_element()
+    } else if let Some(r) = recs.first() {
+        let p = this.covers.get(&mut lock(&this.desk), r);
+        cover(p, r, 120., 10.)
+    } else {
+        cover(None, &crate::library::cover_record(0), 120., 10.)
+    };
+    let (kind, playlist) = match &this.page {
+        crate::Page::Playlist { id, name } => ("PLAYLIST", Some((*id, name.clone()))),
+        crate::Page::SearchSongs(_) => ("SEARCH", None),
+        _ => ("LIBRARY", None),
+    };
+    let title = this.page.title();
+    let shuffle_name = title.clone();
+    div()
+        .flex()
+        .items_end()
+        .gap(px(20.))
+        .px(px(24.))
+        .pt(px(20.))
+        .pb(px(14.))
+        .child(art)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().text_size(px(11.)).font_weight(gpui::FontWeight::BOLD).text_color(rgb(pal().text_dim)).child(kind))
+                .child(div().truncate().text_size(px(26.)).font_weight(gpui::FontWeight::BOLD).child(title))
+                .child(div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(format!("{total} songs")))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .pt(px(8.))
+                        .child(crate::library::big_button("lh-play", "media-playback-start", "Play", true).on_click(cx.listener(|this, _, _, cx| {
+                            play_from(this, 0);
+                            cx.notify();
+                        })))
+                        .child(crate::library::big_button("lh-shuffle", "media-playlist-shuffle", "Shuffle", false).on_click(cx.listener(move |this, _, _, cx| {
+                            let rows = lock(&this.desk).library().rows.clone();
+                            this.play_records(shuffle_name.clone(), rows, 0, true, cx);
+                        })))
+                        .when_some(playlist, |d, (id, name)| {
+                            d.child(
+                                lumen_ui::controls::capsule("lh-more")
+                                    .w(px(32.))
+                                    .justify_center()
+                                    .tooltip(lumen_ui::controls::tip("More"))
+                                    .child(symbol("view-more-horizontal", 14., pal().text))
+                                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| crate::playlists::menu(id, &name, e.position, window, cx)),
+                            )
+                        }),
+                ),
+        )
+        .into_any_element()
 }
 
 /// The open shelf played in order from row `i`.
@@ -566,5 +650,25 @@ impl WetOwl {
         }
         self.now.side = side;
         self.set_page(crate::Page::NowPlaying, cx);
+    }
+}
+
+impl WetOwl {
+    /// Record `rid` of playlist `pid` moved to row `to` (dropped there): the house moves it,
+    /// the list asked again.
+    fn move_row(&mut self, pid: i64, rid: i64, to: usize, cx: &mut Context<Self>) {
+        let Some(from) = lock(&self.desk).library().rows.iter().position(|r| r.id == rid) else { return };
+        if from == to {
+            return;
+        }
+        self.selected = Some(to);
+        self.ask_house(cx, move |h| h.move_in_playlist(pid, from, to), move |this, r| match r {
+            Ok(()) => {
+                if matches!(this.page, crate::Page::Playlist { id, .. } if id == pid) {
+                    this.reopen_list();
+                }
+            }
+            Err(e) => this.toast(format!("Not moved: {e}")),
+        });
     }
 }

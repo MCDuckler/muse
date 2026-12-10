@@ -337,7 +337,19 @@ impl WetOwl {
         for p in playlists {
             let page = Page::Playlist { id: p.id, name: p.name.clone() };
             let (id, name) = (p.id, p.name.clone());
-            nav = nav.child(item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page).on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| playlists::menu(id, &name, e.position, window, cx)));
+            nav = nav.child(
+                item(format!("nav-pl-{}", p.id).into(), "view-queue", p.name.clone().into(), page, &self.page)
+                    .on_mouse_down(gpui::MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| playlists::menu(id, &name, e.position, window, cx))
+                    // a song dropped on a playlist: added to it
+                    .drag_over::<music::Dragged>(|st, _, _, _| st.bg(gpui::rgba(lumen_ui::theme::pal().accent << 8 | 0x40)))
+                    .on_drop(cx.listener(move |this, dr: &music::Dragged, _, cx| {
+                        if dr.0.id > 0 {
+                            lock(&this.desk).add_to_playlist(id, &dr.0);
+                            this.toast(format!("“{}” added", dr.0.title));
+                            cx.notify();
+                        }
+                    })),
+            );
         }
         let sidebar = chrome::sidebar_pane(window).child(nav);
         let music = self.page.is_music();
