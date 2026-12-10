@@ -232,6 +232,73 @@ pub struct Pick {
     pub track: Option<Track>,
 }
 
+/// A section of the house's picks for this person (GET /recommend/home).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PickSection {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub blurb: String,
+    #[serde(default)]
+    pub items: Vec<Pick>,
+}
+
+/// An album on the house (GET /library/albums).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct AlbumSummary {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub tracks: i64,
+    #[serde(default)]
+    pub year: Option<i64>,
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
+    #[serde(default)]
+    pub cover_track_id: Option<i64>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+}
+
+/// An artist on the house (GET /library/artists).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ArtistSummary {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub tracks: i64,
+    #[serde(default)]
+    pub albums: i64,
+    #[serde(default)]
+    pub cover_track_id: Option<i64>,
+    #[serde(default)]
+    pub cover_url: Option<String>,
+}
+
+/// A record's words (GET /tracks/{id}/lyrics): timed ("[mm:ss.xx] line"), plain, or none.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Lyrics {
+    #[serde(default)]
+    pub synced: Option<String>,
+    #[serde(default)]
+    pub plain: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+}
+
+/// A list page from the house: its items and how many in all.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Listing<T> {
+    #[serde(default = "Vec::new")]
+    pub items: Vec<T>,
+    #[serde(default)]
+    pub total: Option<i64>,
+}
+
 /// A record to check by ear, and what was said of it.
 #[derive(Clone, Debug, Deserialize)]
 pub struct CueCheck {
@@ -1073,6 +1140,123 @@ impl House {
     }
 
     /// Records added to one of this person's playlists (POST /playlists/{id}/items).
+    // ---- the music player's (the Android app's endpoints) ----
+
+    fn send(&self, method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<serde_json::Value> {
+        let url = format!("{}{path}", self.session.server);
+        let auth = format!("Bearer {}", self.session.token);
+        let mut r = match (method, body) {
+            ("DELETE", _) => self.agent.delete(url).header("Authorization", &auth).call()?,
+            ("PATCH", Some(b)) => self.agent.patch(url).header("Authorization", &auth).send_json(b)?,
+            (_, Some(b)) => self.agent.post(url).header("Authorization", &auth).send_json(b)?,
+            (_, None) => self.agent.post(url).header("Authorization", &auth).send_empty()?,
+        };
+        Ok(r.body_mut().read_json().unwrap_or(serde_json::Value::Null))
+    }
+
+    /// This person's favourites: the playlist that holds them and the records' ids.
+    pub fn favourites(&self) -> Result<(i64, Vec<i64>)> {
+        #[derive(Deserialize)]
+        struct F {
+            #[serde(default)]
+            playlist_id: i64,
+            #[serde(default)]
+            track_ids: Vec<i64>,
+        }
+        let f: F = self.json("/favourites")?;
+        Ok((f.playlist_id, f.track_ids))
+    }
+
+    /// A heart on a record or off it (None toggles); whether it is a favourite now.
+    pub fn set_favourite(&self, id: i64, on: Option<bool>) -> Result<bool> {
+        let body = match on {
+            Some(b) => serde_json::json!({ "favourite": b }),
+            None => serde_json::json!({}),
+        };
+        let v = self.send("POST", &format!("/favourites/{id}"), Some(&body))?;
+        Ok(v.get("favourite").and_then(|f| f.as_bool()).unwrap_or(false))
+    }
+
+    /// The house's picks for this person, in sections.
+    pub fn home(&self) -> Result<Vec<PickSection>> {
+        #[derive(Deserialize)]
+        struct H {
+            #[serde(default)]
+            sections: Vec<PickSection>,
+        }
+        Ok(self.json::<H>("/recommend/home")?.sections)
+    }
+
+    /// The albums, `sort` name/artist/added/year; `q` narrows them.
+    pub fn albums(&self, q: &str, sort: &str, offset: i64, limit: i64) -> Result<Listing<AlbumSummary>> {
+        let q = if q.trim().is_empty() { String::new() } else { format!("&q={}", enc(q.trim())) };
+        self.json(&format!("/library/albums?limit={limit}&offset={offset}&sort={sort}{q}"))
+    }
+
+    /// An album's records, in order.
+    pub fn album_tracks(&self, album: &str, artist: Option<&str>) -> Result<Vec<Track>> {
+        let a = artist.map(|a| format!("&artist={}", enc(a))).unwrap_or_default();
+        Ok(self.json::<Listing<Track>>(&format!("/library/albums/tracks?album={}{a}", enc(album)))?.items)
+    }
+
+    /// The artists, `sort` name/tracks/added; `q` narrows them.
+    pub fn artists(&self, q: &str, sort: &str, offset: i64, limit: i64) -> Result<Listing<ArtistSummary>> {
+        let q = if q.trim().is_empty() { String::new() } else { format!("&q={}", enc(q.trim())) };
+        self.json(&format!("/library/artists?limit={limit}&offset={offset}&sort={sort}{q}"))
+    }
+
+    /// An artist's records.
+    pub fn artist_tracks(&self, artist: &str) -> Result<Vec<Track>> {
+        Ok(self.json::<Listing<Track>>(&format!("/library/artists/tracks?artist={}", enc(artist)))?.items)
+    }
+
+    /// What this person played lately, newest first.
+    pub fn history(&self) -> Result<Vec<Track>> {
+        self.json("/history")
+    }
+
+    /// A record's words.
+    pub fn lyrics(&self, id: i64) -> Result<Lyrics> {
+        self.json(&format!("/tracks/{id}/lyrics"))
+    }
+
+    pub fn create_playlist(&self, name: &str) -> Result<Playlist> {
+        Ok(serde_json::from_value(self.send("POST", "/playlists", Some(&serde_json::json!({ "name": name })))?).map_err(|e| Error::Net(e.to_string()))?)
+    }
+
+    pub fn rename_playlist(&self, id: i64, name: &str) -> Result<()> {
+        self.send("PATCH", &format!("/playlists/{id}"), Some(&serde_json::json!({ "name": name }))).map(|_| ())
+    }
+
+    pub fn delete_playlist(&self, id: i64) -> Result<()> {
+        self.send("DELETE", &format!("/playlists/{id}"), None).map(|_| ())
+    }
+
+    pub fn remove_from_playlist(&self, id: i64, tracks: &[i64]) -> Result<()> {
+        self.send("POST", &format!("/playlists/{id}/items/remove"), Some(&serde_json::json!({ "track_ids": tracks }))).map(|_| ())
+    }
+
+    /// A playlist's record at `from` moved to `to`.
+    pub fn move_in_playlist(&self, id: i64, from: usize, to: usize) -> Result<()> {
+        self.send("POST", &format!("/playlists/{id}/move"), Some(&serde_json::json!({ "from": from, "to": to }))).map(|_| ())
+    }
+
+    /// A station (an endless playlist the house keeps filling) from a record, an album or an
+    /// artist: `kind` track/album/artist.
+    pub fn station(&self, kind: &str, track: Option<i64>, album: Option<&str>, artist: Option<&str>) -> Result<Playlist> {
+        let mut b = serde_json::json!({ "kind": kind });
+        if let Some(t) = track {
+            b["track_id"] = t.into();
+        }
+        if let Some(a) = album {
+            b["album"] = a.into();
+        }
+        if let Some(a) = artist {
+            b["artist"] = a.into();
+        }
+        Ok(serde_json::from_value(self.send("POST", "/stations", Some(&b))?).map_err(|e| Error::Net(e.to_string()))?)
+    }
+
     pub fn add_to_playlist(&self, id: i64, tracks: &[i64]) -> Result<()> {
         self.post_json(&format!("/playlists/{id}/items"), &serde_json::json!({ "track_ids": tracks })).map(|_| ())
     }

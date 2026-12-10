@@ -48,6 +48,12 @@ pub enum Do {
     /// Into the Auto DJ's hand queue.
     AutoDj,
     AddToPlaylist(i64),
+    /// The heart on or off.
+    Fav,
+    Station,
+    GoAlbum,
+    GoArtist,
+    RemoveFromPlaylist(i64),
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -59,9 +65,45 @@ impl WetOwl {
         let Some((i, rec)) = self.menu_target.clone() else { return };
         let mut d = lock(&self.desk);
         match a.0 {
+            Do::PlayNow if i == usize::MAX => {
+                drop(d);
+                self.play_records(rec.title.clone(), vec![rec], 0, false, cx);
+            }
             Do::PlayNow => {
                 drop(d);
                 play_from(self, i);
+            }
+            Do::Fav => {
+                drop(d);
+                self.toggle_fav(rec.id, cx);
+            }
+            Do::Station => {
+                drop(d);
+                self.start_station("track", Some(rec.id), None, None, cx);
+            }
+            Do::GoAlbum => {
+                drop(d);
+                let page = crate::Page::Album { name: rec.tags.album.clone(), artist: rec.artist.split(", ").next().unwrap_or_default().to_owned() };
+                self.set_page(page, cx);
+            }
+            Do::GoArtist => {
+                drop(d);
+                let page = crate::Page::Artist { name: rec.artist.split(", ").next().unwrap_or_default().to_owned() };
+                self.set_page(page, cx);
+            }
+            Do::RemoveFromPlaylist(id) => {
+                drop(d);
+                let rid = rec.id;
+                self.ask_house(cx, move |h| h.remove_from_playlist(id, &[rid]), move |this, r| match r {
+                    Ok(()) => {
+                        // the list again, without it
+                        let page = this.page.clone();
+                        if matches!(page, crate::Page::Playlist { id: pid, .. } if pid == id) {
+                            this.reopen_list();
+                        }
+                    }
+                    Err(e) => this.toast(format!("Not removed: {e}")),
+                });
             }
             Do::PlayNext | Do::AddToQueue if d.player().is_none() => {
                 // nothing in order yet: this one starts it
@@ -76,26 +118,52 @@ impl WetOwl {
         cx.notify();
     }
 
-    /// The track menu on row `i` (right-click), at `at`.
+    /// The track menu on row `i` of the open shelf (right-click), at `at`.
     fn track_menu(&mut self, i: usize, rec: Record, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        use lumen_ui::menu::Item;
-        let playlists = lock(&self.desk).library().playlists.clone();
-        self.menu_target = Some((i, rec));
         self.selected = Some(i);
+        let playlist = match &self.page {
+            crate::Page::Playlist { id, .. } => Some(*id),
+            _ => None,
+        };
+        self.open_record_menu(Some(i), rec, playlist, at, window, cx);
+    }
+
+    /// A record's menu, from anywhere (a card, a library list): it plays alone.
+    pub fn record_menu(&mut self, rec: Record, playlist: Option<i64>, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_record_menu(None, rec, playlist, at, window, cx);
+    }
+
+    fn open_record_menu(&mut self, row: Option<usize>, rec: Record, playlist: Option<i64>, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        use lumen_ui::menu::Item;
+        self.want_favs(cx);
+        let playlists = lock(&self.desk).library().playlists.clone();
+        let fav = self.lib.favs.contains(&rec.id);
+        let house = rec.id > 0;
+        let (album, artist) = (!rec.tags.album.is_empty(), !rec.artist.is_empty());
+        self.menu_target = Some((row.unwrap_or(usize::MAX), rec));
         let mut items = vec![
             Item::new("Play", TrackDo(Do::PlayNow)).key("Enter"),
             Item::new("Play Next", TrackDo(Do::PlayNext)),
             Item::new("Add to Queue", TrackDo(Do::AddToQueue)),
             Item::Separator,
+            Item::new(if fav { "Remove from Favourites" } else { "Add to Favourites" }, TrackDo(Do::Fav)).enabled(house),
+            Item::new("Start Station", TrackDo(Do::Station)).enabled(house),
+            Item::new("Go to Album", TrackDo(Do::GoAlbum)).enabled(album),
+            Item::new("Go to Artist", TrackDo(Do::GoArtist)).enabled(artist),
+            Item::Separator,
             Item::new("Load to Deck A", TrackDo(Do::Load(0))),
             Item::new("Load to Deck B", TrackDo(Do::Load(1))),
             Item::new("Hand to the Auto DJ", TrackDo(Do::AutoDj)),
         ];
-        if !playlists.is_empty() {
+        if house && !playlists.is_empty() {
             items.push(Item::Separator);
-            for p in playlists.iter().filter(|p| p.kind.as_deref() != Some("station")).take(8) {
+            for p in playlists.iter().filter(|p| p.kind.as_deref() != Some("station") && Some(p.id) != playlist).take(10) {
                 items.push(Item::new(format!("Add to “{}”", p.name), TrackDo(Do::AddToPlaylist(p.id))));
             }
+        }
+        if let Some(id) = playlist.filter(|_| house) {
+            items.push(Item::Separator);
+            items.push(Item::new("Remove from this Playlist", TrackDo(Do::RemoveFromPlaylist(id))));
         }
         lumen_ui::menu::open(window, at, items, cx);
         cx.notify();
@@ -114,7 +182,7 @@ const COL_TIME: f32 = 60.;
 const BAR_H: f32 = 76.;
 
 /// A cover `side` px square: the image when the house has sent it, else its colour.
-fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> AnyElement {
+pub fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> AnyElement {
     match path {
         Some(p) => img(p).flex_none().size(px(side)).rounded(px(radius)).object_fit(ObjectFit::Cover).into_any_element(),
         None => {
@@ -246,7 +314,7 @@ fn play_from(this: &mut WetOwl, i: usize) {
 }
 
 /// Listen Now: the record playing, big, its place and up next; nothing playing, a way in.
-pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
+pub fn now_playing(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
     let Some(p) = snap.player.clone() else {
         return div()
             .size_full()

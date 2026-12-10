@@ -1,0 +1,692 @@
+//! The music player's library, as the Android app has it: Listen Now (the house's picks for
+//! this person, what was played lately, the playlists), the albums and the artists, an album's
+//! and an artist's page, Recently Played. What the house says is fetched off the window's
+//! thread and kept here; a page asks for what it lacks.
+use std::collections::{HashMap, HashSet};
+
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba, uniform_list};
+use lumen_ui::controls::{capsule, placeholder, symbol};
+use lumen_ui::{list, theme::*};
+use wo_deskcore::{Audio, Loudness, Record, Snapshot, Tags};
+use wo_house::{AlbumSummary, ArtistSummary, House, Lyrics, PickSection};
+
+use crate::music::{cover, mmss};
+use crate::{Page, WetOwl, lock};
+
+/// Something asked of the house.
+#[derive(Clone, Debug, Default)]
+pub enum Load<T> {
+    #[default]
+    Idle,
+    Busy,
+    Ok(T),
+    Err(String),
+}
+
+impl<T> Load<T> {
+    pub fn idle(&self) -> bool {
+        matches!(self, Load::Idle)
+    }
+    pub fn ok(&self) -> Option<&T> {
+        match self {
+            Load::Ok(t) => Some(t),
+            _ => None,
+        }
+    }
+}
+
+/// A list the house pages (the albums, the artists).
+pub struct Paged<T> {
+    pub items: Vec<T>,
+    pub total: Option<i64>,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub sort: &'static str,
+}
+
+impl<T> Default for Paged<T> {
+    fn default() -> Self {
+        Paged { items: vec![], total: None, busy: false, error: None, sort: "name" }
+    }
+}
+
+impl<T> Paged<T> {
+    fn more(&self) -> bool {
+        !self.busy && self.error.is_none() && self.total.is_none_or(|t| (self.items.len() as i64) < t)
+    }
+}
+
+#[derive(Default)]
+pub struct Lib {
+    pub home: Load<Vec<PickSection>>,
+    pub recent: Load<Vec<Record>>,
+    /// The hearts: the records' ids, and the playlist that keeps them.
+    pub favs: HashSet<i64>,
+    pub fav_list: Option<i64>,
+    favs_asked: bool,
+    pub albums: Paged<AlbumSummary>,
+    pub artists: Paged<ArtistSummary>,
+    /// The album's or the artist's records open (by the page's title), as asked.
+    pub detail: HashMap<String, Load<Vec<Record>>>,
+    pub lyrics: HashMap<i64, Load<Lyrics>>,
+}
+
+/// A record standing for a cover the house keeps (by the record whose cover it is).
+pub fn cover_record(id: i64) -> Record {
+    Record { id, title: String::new(), artist: String::new(), bpm: 0.0, key: String::new(), seconds: 0, audio: Audio::House { id }, cover: true, cover_rgb: None, loudness: Loudness::default(), tags: Tags::default() }
+}
+
+impl WetOwl {
+    /// `f` asked of the house on a thread of its own; `put` takes its answer on the window's.
+    pub fn ask_house<T: Send + 'static>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(House) -> Result<T, wo_house::Error> + Send + 'static, put: impl FnOnce(&mut WetOwl, Result<T, String>) + 'static) -> bool {
+        let Some(house) = lock(&self.desk).house_client() else { return false };
+        let task = cx.background_executor().spawn(async move { f(house).map_err(|e| e.to_string()) });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |this, cx| {
+                put(this, r);
+                cx.notify();
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// The hearts, asked once (and after each change).
+    pub fn want_favs(&mut self, cx: &mut Context<Self>) {
+        if self.lib.favs_asked {
+            return;
+        }
+        self.lib.favs_asked = self.ask_house(cx, |h| h.favourites(), |this, r| {
+            if let Ok((list, ids)) = r {
+                this.lib.fav_list = Some(list);
+                this.lib.favs = ids.into_iter().collect();
+            }
+        });
+    }
+
+    /// A heart on `id` or off it (at once here; the house told on a thread).
+    pub fn toggle_fav(&mut self, id: i64, cx: &mut Context<Self>) {
+        let on = !self.lib.favs.contains(&id);
+        if on {
+            self.lib.favs.insert(id);
+        } else {
+            self.lib.favs.remove(&id);
+        }
+        self.ask_house(cx, move |h| h.set_favourite(id, Some(on)), move |this, r| match r {
+            Ok(now) if now != on => {
+                if now {
+                    this.lib.favs.insert(id);
+                } else {
+                    this.lib.favs.remove(&id);
+                }
+            }
+            Err(e) => {
+                this.toast(format!("The heart was not kept: {e}"));
+                if on {
+                    this.lib.favs.remove(&id);
+                } else {
+                    this.lib.favs.insert(id);
+                }
+            }
+            _ => {}
+        });
+        cx.notify();
+    }
+
+    fn want_home(&mut self, cx: &mut Context<Self>) {
+        if self.lib.home.idle() && self.ask_house(cx, |h| h.home(), |this, r| this.lib.home = r.map_or_else(Load::Err, Load::Ok)) {
+            self.lib.home = Load::Busy;
+        }
+        if self.lib.recent.idle() && self.ask_house(cx, |h| h.history(), |this, r| this.lib.recent = r.map(|t| t.iter().map(Record::from_house).collect()).map_or_else(Load::Err, Load::Ok)) {
+            self.lib.recent = Load::Busy;
+        }
+    }
+
+    fn more_albums(&mut self, cx: &mut Context<Self>) {
+        if !self.lib.albums.more() {
+            return;
+        }
+        let (off, sort) = (self.lib.albums.items.len() as i64, self.lib.albums.sort);
+        if self.ask_house(cx, move |h| h.albums("", sort, off, 240), |this, r| {
+            let p = &mut this.lib.albums;
+            p.busy = false;
+            match r {
+                Ok(l) => {
+                    p.total = Some(l.total.unwrap_or((p.items.len() + l.items.len()) as i64));
+                    if l.items.is_empty() {
+                        p.total = Some(p.items.len() as i64);
+                    }
+                    p.items.extend(l.items);
+                }
+                Err(e) => p.error = Some(e),
+            }
+        }) {
+            self.lib.albums.busy = true;
+        }
+    }
+
+    fn more_artists(&mut self, cx: &mut Context<Self>) {
+        if !self.lib.artists.more() {
+            return;
+        }
+        let (off, sort) = (self.lib.artists.items.len() as i64, self.lib.artists.sort);
+        if self.ask_house(cx, move |h| h.artists("", sort, off, 300), |this, r| {
+            let p = &mut this.lib.artists;
+            p.busy = false;
+            match r {
+                Ok(l) => {
+                    p.total = Some(l.total.unwrap_or((p.items.len() + l.items.len()) as i64));
+                    if l.items.is_empty() {
+                        p.total = Some(p.items.len() as i64);
+                    }
+                    p.items.extend(l.items);
+                }
+                Err(e) => p.error = Some(e),
+            }
+        }) {
+            self.lib.artists.busy = true;
+        }
+    }
+
+    /// The records of an album or an artist page, asked once.
+    fn want_detail(&mut self, page: &Page, cx: &mut Context<Self>) -> Load<Vec<Record>> {
+        let key = page.title();
+        if let Some(l) = self.lib.detail.get(&key) {
+            return l.clone();
+        }
+        let k2 = key.clone();
+        let put = move |this: &mut WetOwl, r: Result<Vec<wo_house::Track>, String>| {
+            this.lib.detail.insert(k2, r.map(|t| t.iter().map(Record::from_house).collect()).map_or_else(Load::Err, Load::Ok));
+        };
+        let asked = match page.clone() {
+            Page::Album { name, artist } => self.ask_house(cx, move |h| h.album_tracks(&name, (!artist.is_empty()).then_some(artist.as_str())), put),
+            Page::Artist { name } => self.ask_house(cx, move |h| h.artist_tracks(&name), put),
+            _ => false,
+        };
+        let l = if asked { Load::Busy } else { Load::Err("Not signed in to the house".into()) };
+        self.lib.detail.insert(key, l.clone());
+        l
+    }
+
+    /// The lyrics of record `id`, asked once.
+    pub fn want_lyrics(&mut self, id: i64, cx: &mut Context<Self>) -> Load<Lyrics> {
+        if let Some(l) = self.lib.lyrics.get(&id) {
+            return l.clone();
+        }
+        let asked = self.ask_house(cx, move |h| h.lyrics(id), move |this, r| {
+            this.lib.lyrics.insert(id, r.map_or_else(Load::Err, Load::Ok));
+        });
+        let l = if asked { Load::Busy } else { Load::Idle };
+        self.lib.lyrics.insert(id, l.clone());
+        l
+    }
+
+    /// Plays `recs` in order from `i`, named `name` (Up Next says it).
+    pub fn play_records(&mut self, name: String, recs: Vec<Record>, i: usize, shuffle: bool, cx: &mut Context<Self>) {
+        self.play_now(name, recs, i, shuffle);
+        cx.notify();
+    }
+
+    /// As [`play_records`], for an answer from the house (its caller redraws).
+    pub fn play_now(&mut self, name: String, recs: Vec<Record>, i: usize, shuffle: bool) {
+        // (a record that cannot play is skipped: `i` counts the playable)
+        let i = recs.iter().take(i).filter(|r| r.playable()).count();
+        let recs: Vec<Record> = recs.into_iter().filter(Record::playable).collect();
+        if recs.is_empty() {
+            return;
+        }
+        let mut d = lock(&self.desk);
+        d.list_set_shuffle(shuffle);
+        let start = if shuffle { (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_nanos()) as usize) % recs.len() } else { i.min(recs.len() - 1) };
+        d.play_list(name, recs, start);
+    }
+}
+
+// ---- pieces ------------------------------------------------------------------------------
+
+fn h1(t: impl Into<SharedString>) -> Div {
+    div().text_size(px(26.)).font_weight(FontWeight::BOLD).child(t.into())
+}
+
+fn h2(t: impl Into<SharedString>) -> Div {
+    div().text_size(px(19.)).font_weight(FontWeight::BOLD).child(t.into())
+}
+
+fn dim(t: impl Into<SharedString>, size: f32) -> Div {
+    div().text_size(px(size)).text_color(rgb(pal().text_dim)).child(t.into())
+}
+
+/// A card: its cover, two lines under it; it lifts under the pointer.
+fn card(id: impl Into<gpui::ElementId>, art: AnyElement, title: String, sub: String, w: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(w))
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p(px(6.))
+        .rounded(px(12.))
+        .cursor_pointer()
+        .hover(|d| d.bg(rgba(pal().hover)))
+        .child(art)
+        .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(title))
+        .child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(sub))
+}
+
+/// A row of cards that scrolls sideways, under its title.
+fn shelf(id: &str, title: &str, hint: Option<String>, cards: Vec<AnyElement>) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .child(div().flex().items_baseline().gap(px(10.)).px(px(6.)).child(h2(title.to_owned())).children(hint.map(|h| dim(h, 12.))))
+        .child(div().id(SharedString::from(id.to_owned())).overflow_x_scroll().child(div().flex().gap(px(6.)).children(cards)))
+}
+
+fn big_button(id: &'static str, sym: &str, label: &str, primary: bool) -> Stateful<Div> {
+    let ink = if primary { 0xffffff } else { pal().accent };
+    capsule(id)
+        .px(px(16.))
+        .gap(px(6.))
+        .when(primary, |d| d.bg(rgb(pal().accent)))
+        .child(symbol(sym, 13., ink))
+        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink)).child(label.to_owned()))
+}
+
+impl WetOwl {
+    fn rec_cover(&mut self, rec: &Record, side: f32, radius: f32) -> AnyElement {
+        let path = self.covers.get(&mut lock(&self.desk), rec);
+        cover(path, rec, side, radius)
+    }
+
+    fn id_cover(&mut self, id: Option<i64>, side: f32, radius: f32) -> AnyElement {
+        match id {
+            Some(id) => {
+                let r = cover_record(id);
+                self.rec_cover(&r, side, radius)
+            }
+            None => cover(None, &cover_record(0), side, radius),
+        }
+    }
+}
+
+// ---- Listen Now --------------------------------------------------------------------------
+
+pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
+    this.want_home(cx);
+    this.want_favs(cx);
+    let mut col = div().flex().flex_col().gap(px(26.)).p(px(26.)).child(h1("Listen Now"));
+    // what plays: the way back to it
+    if let Some(p) = snap.player.clone() {
+        let art = this.rec_cover(&p.record, 120., 10.);
+        let bg = p.record.cover_rgb.unwrap_or(pal().accent);
+        col = col.child(
+            div()
+                .id("now-hero")
+                .flex()
+                .items_center()
+                .gap(px(20.))
+                .p(px(16.))
+                .rounded(px(16.))
+                .bg(rgba((bg << 8) | 0x2e))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgba((bg << 8) | 0x44)))
+                .child(art)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(dim(if p.playing { "NOW PLAYING" } else { "PAUSED" }, 11.).font_weight(FontWeight::BOLD))
+                        .child(div().truncate().text_size(px(20.)).font_weight(FontWeight::BOLD).child(p.record.title.clone()))
+                        .child(div().truncate().text_size(px(14.)).text_color(rgb(pal().text_dim)).child(p.record.artist.clone()))
+                        .child(dim(format!("{} · {} of {}", p.name, p.at + 1, p.len), 12.)),
+                )
+                .child(symbol("go-next", 18., pal().text_dim))
+                .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::NowPlaying, cx))),
+        );
+    }
+    // the house's picks
+    match this.lib.home.clone() {
+        Load::Ok(sections) => {
+            for (si, s) in sections.iter().enumerate() {
+                let recs: Vec<Record> = s.items.iter().filter_map(|p| p.track.as_ref()).map(Record::from_house).collect();
+                if recs.is_empty() {
+                    continue;
+                }
+                let whys: Vec<String> = s.items.iter().filter(|p| p.track.is_some()).map(|p| p.why.clone()).collect();
+                let mut cards = vec![];
+                for (i, r) in recs.iter().enumerate() {
+                    let art = this.rec_cover(r, 156., 8.);
+                    let (name, all) = (s.name.clone(), recs.clone());
+                    let why = whys.get(i).cloned().unwrap_or_default();
+                    let r2 = r.clone();
+                    cards.push(
+                        card(SharedString::from(format!("pick-{si}-{i}")), art, r.title.clone(), r.artist.clone(), 168.)
+                            .when(!why.is_empty(), |d| d.tooltip(lumen_ui::controls::tip(why)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.play_records(name.clone(), all.clone(), i, false, cx)))
+                            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.record_menu(r2.clone(), None, e.position, window, cx)))
+                            .into_any_element(),
+                    );
+                }
+                col = col.child(shelf(&format!("shelf-{si}"), &s.name, (!s.blurb.is_empty()).then(|| s.blurb.clone()), cards));
+            }
+        }
+        Load::Busy | Load::Idle => col = col.child(dim("The house is picking…", 13.)),
+        Load::Err(e) => col = col.child(dim(format!("No picks: {e}"), 13.)),
+    }
+    // played lately
+    if let Some(recent) = this.lib.recent.ok().cloned()
+        && !recent.is_empty()
+    {
+        let mut cards = vec![];
+        for (i, r) in recent.iter().take(24).enumerate() {
+            let art = this.rec_cover(r, 156., 8.);
+            let (all, r2) = (recent.clone(), r.clone());
+            cards.push(
+                card(("recent", i), art, r.title.clone(), r.artist.clone(), 168.)
+                    .on_click(cx.listener(move |this, _, _, cx| this.play_records("Recently Played".into(), all.clone(), i, false, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.record_menu(r2.clone(), None, e.position, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        col = col.child(shelf("shelf-recent", "Recently Played", None, cards).child(
+            div().px(px(6.)).child(capsule("all-recent").px(px(12.)).child(div().text_size(px(12.)).child("See all")).on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Recent, cx)))),
+        ));
+    }
+    // the playlists
+    let playlists = lock(&this.desk).library().playlists.clone();
+    if !playlists.is_empty() {
+        let cards = playlists
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let hue = [0xE5484D, 0x3E63DD, 0x30A46C, 0xF76B15, 0x8E4EC6, 0x12A594][p.id.unsigned_abs() as usize % 6];
+                let art = div()
+                    .size(px(156.))
+                    .rounded(px(8.))
+                    .bg(rgb(hue))
+                    .flex()
+                    .items_end()
+                    .p(px(10.))
+                    .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(rgb(0xffffff)).line_clamp(3).child(p.name.clone()))
+                    .into_any_element();
+                let page = Page::Playlist { id: p.id, name: p.name.clone() };
+                card(("pl-card", i), art, p.name.clone(), format!("{} songs", p.items), 168.).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element()
+            })
+            .collect();
+        col = col.child(shelf("shelf-playlists", "Your Playlists", None, cards));
+    }
+    div().id("listen-now").size_full().overflow_y_scroll().child(col).into_any_element()
+}
+
+// ---- Albums, Artists ---------------------------------------------------------------------
+
+const TILE: f32 = 172.;
+
+pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    if this.lib.albums.items.is_empty() {
+        this.more_albums(cx);
+    }
+    let sorts = [("name", "Name"), ("artist", "Artist"), ("added", "Recently Added"), ("year", "Year")];
+    let bar = sort_bar("albums", &sorts, this.lib.albums.sort, cx, |this, s| {
+        this.lib.albums = Paged { sort: s, ..Default::default() };
+    })
+    .child(div().flex_1())
+    .child(dim(this.lib.albums.total.map(|t| format!("{t} albums")).unwrap_or_default(), 12.));
+    if this.lib.albums.items.is_empty() {
+        let p = &this.lib.albums;
+        return div().size_full().flex().flex_col().child(bar).child(placeholder(p.error.clone().unwrap_or_else(|| "Loading albums…".into()))).into_any_element();
+    }
+    let w = window.viewport_size().width.as_f32() - 260.;
+    let cols = ((w / (TILE + 12.)) as usize).max(1);
+    let rows = this.lib.albums.items.len().div_ceil(cols);
+    let grid = uniform_list(
+        "albums-grid",
+        rows,
+        cx.processor(move |this: &mut WetOwl, range: std::ops::Range<usize>, _, cx| {
+            if range.end + 4 >= this.lib.albums.items.len().div_ceil(cols) {
+                this.more_albums(cx);
+            }
+            let mut out = vec![];
+            for r in range {
+                let mut row = div().flex().gap(px(12.)).px(px(20.)).pb(px(8.));
+                for i in r * cols..((r + 1) * cols).min(this.lib.albums.items.len()) {
+                    let a = this.lib.albums.items[i].clone();
+                    let art = this.id_cover(a.cover_track_id, TILE - 12., 8.);
+                    let sub = match a.year {
+                        Some(y) => format!("{} · {y}", a.artist),
+                        None => a.artist.clone(),
+                    };
+                    let page = Page::Album { name: a.name.clone(), artist: a.artist.clone() };
+                    row = row.child(card(("album", i), art, a.name.clone(), sub, TILE).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))));
+                }
+                out.push(row.into_any_element());
+            }
+            out
+        }),
+    )
+    .flex_1();
+    div().size_full().flex().flex_col().child(bar).child(grid).into_any_element()
+}
+
+pub fn artists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    if this.lib.artists.items.is_empty() {
+        this.more_artists(cx);
+    }
+    let sorts = [("name", "Name"), ("tracks", "Most Songs"), ("added", "Recently Added")];
+    let bar = sort_bar("artists", &sorts, this.lib.artists.sort, cx, |this, s| {
+        this.lib.artists = Paged { sort: s, ..Default::default() };
+    })
+    .child(div().flex_1())
+    .child(dim(this.lib.artists.total.map(|t| format!("{t} artists")).unwrap_or_default(), 12.));
+    if this.lib.artists.items.is_empty() {
+        let p = &this.lib.artists;
+        return div().size_full().flex().flex_col().child(bar).child(placeholder(p.error.clone().unwrap_or_else(|| "Loading artists…".into()))).into_any_element();
+    }
+    let n = this.lib.artists.items.len();
+    let _ = window;
+    let rows = uniform_list(
+        "artists-list",
+        n,
+        cx.processor(move |this: &mut WetOwl, range: std::ops::Range<usize>, window, cx| {
+            if range.end + 40 >= this.lib.artists.items.len() {
+                this.more_artists(cx);
+            }
+            let g = list::glide(window, "artists", None);
+            let active = window.is_window_active();
+            let mut out = vec![];
+            for i in range {
+                let Some(a) = this.lib.artists.items.get(i).cloned() else { continue };
+                let art = this.id_cover(a.cover_track_id, 20., 10.);
+                let page = Page::Artist { name: a.name.clone() };
+                let sub = format!("{} songs{}", a.tracks, if a.albums > 0 { format!(" · {} albums", a.albums) } else { String::new() });
+                out.push(
+                    list::glide_row(&g, i, false, active, i % 2 == 1)
+                        .px(px(10.))
+                        .gap(px(10.))
+                        .cursor_pointer()
+                        .child(art)
+                        .child(div().flex_1().min_w_0().truncate().child(a.name.clone()))
+                        .child(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(sub))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)))
+                        .into_any_element(),
+                );
+            }
+            out
+        }),
+    )
+    .flex_1()
+    .px(px(10.));
+    div().size_full().flex().flex_col().child(bar).child(rows).into_any_element()
+}
+
+fn sort_bar(id: &str, sorts: &[(&'static str, &'static str)], now: &'static str, cx: &mut Context<WetOwl>, set: impl Fn(&mut WetOwl, &'static str) + Clone + 'static) -> Div {
+    div().flex_none().flex().items_center().gap(px(6.)).px(px(20.)).py(px(10.)).children(sorts.iter().map(|&(key, label)| {
+        let set = set.clone();
+        let on = key == now;
+        capsule(SharedString::from(format!("{id}-sort-{key}")))
+            .px(px(12.))
+            .when(on, |d| d.bg(rgb(pal().accent)))
+            .child(div().text_size(px(12.)).text_color(rgb(if on { 0xffffff } else { pal().text })).child(label))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !on {
+                    set(this, key);
+                    cx.notify();
+                }
+            }))
+    }))
+}
+
+// ---- an album's, an artist's page; Recently Played ---------------------------------------
+
+pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    this.want_favs(cx);
+    let page = this.page.clone();
+    let load = match &page {
+        Page::Recent => {
+            this.want_home(cx);
+            this.lib.recent.clone()
+        }
+        _ => this.want_detail(&page, cx),
+    };
+    let recs = match load {
+        Load::Ok(r) => r,
+        Load::Err(e) => return placeholder(e),
+        _ => return placeholder("Loading…"),
+    };
+    let title = page.title();
+    let (kind, sub) = match &page {
+        Page::Album { artist, .. } => {
+            let secs: u32 = recs.iter().map(|r| r.seconds).sum();
+            ("ALBUM", format!("{artist} · {} songs · {} min", recs.len(), secs / 60))
+        }
+        Page::Artist { .. } => {
+            let mut albums: Vec<&str> = recs.iter().map(|r| r.tags.album.as_str()).filter(|a| !a.is_empty()).collect();
+            albums.sort_unstable();
+            albums.dedup();
+            ("ARTIST", format!("{} songs · {} albums", recs.len(), albums.len()))
+        }
+        _ => ("", format!("{} songs", recs.len())),
+    };
+    let first_cover = recs.iter().find(|r| r.cover).cloned();
+    let round = matches!(page, Page::Artist { .. });
+    let art = match &first_cover {
+        Some(r) => this.rec_cover(r, 200., if round { 100. } else { 12. }),
+        None => cover(None, &cover_record(0), 200., if round { 100. } else { 12. }),
+    };
+    let (n1, r1, n2, r2) = (title.clone(), recs.clone(), title.clone(), recs.clone());
+    let station = match &page {
+        Page::Album { name, artist } => Some(("album", None, Some(name.clone()), Some(artist.clone()))),
+        Page::Artist { name } => Some(("artist", None, None, Some(name.clone()))),
+        _ => None,
+    };
+    let head = div()
+        .flex()
+        .items_end()
+        .gap(px(24.))
+        .p(px(26.))
+        .child(art)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .min_w_0()
+                .child(dim(kind, 11.).font_weight(FontWeight::BOLD))
+                .child(h1(title.clone()).line_clamp(2))
+                .child(dim(sub, 13.))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .pt(px(10.))
+                        .child(big_button("d-play", "media-playback-start", "Play", true).on_click(cx.listener(move |this, _, _, cx| this.play_records(n1.clone(), r1.clone(), 0, false, cx))))
+                        .child(big_button("d-shuffle", "media-playlist-shuffle", "Shuffle", false).on_click(cx.listener(move |this, _, _, cx| this.play_records(n2.clone(), r2.clone(), 0, true, cx))))
+                        .when_some(station, |d, (kind, track, album, artist)| {
+                            d.child(big_button("d-station", "network-wireless", "Station", false).on_click(cx.listener(move |this, _, _, cx| this.start_station(kind, track, album.clone(), artist.clone(), cx))))
+                        }),
+                ),
+        );
+    let rows = track_rows(this, snap, "detail", &title, &recs, !matches!(page, Page::Album { .. }), window, cx);
+    div().id("detail").size_full().overflow_y_scroll().child(head).child(div().px(px(16.)).pb(px(20.)).child(rows)).into_any_element()
+}
+
+/// A list of records (an album's, an artist's, the played): number or the speaker, title
+/// (and artist), album, heart, time; a click selects, a double click plays from there, a
+/// right click its menu.
+pub fn track_rows(this: &mut WetOwl, snap: &Snapshot, key: &'static str, name: &str, recs: &[Record], artists: bool, window: &mut Window, cx: &mut Context<WetOwl>) -> Div {
+    let playing = snap.player.as_ref().map(|p| p.record.id);
+    let active = window.is_window_active();
+    let sel = this.lib_sel.filter(|(k, _)| *k == key).map(|(_, i)| i);
+    // (drawn in one go: the glide steps here)
+    let g = list::glide(window, key, sel);
+    let mut col = div().flex().flex_col();
+    for (i, r) in recs.iter().enumerate() {
+        let selected = sel == Some(i);
+        let now = playing == Some(r.id);
+        let fav = this.lib.favs.contains(&r.id);
+        let (all, nm, id, r2) = (recs.to_vec(), name.to_owned(), r.id, r.clone());
+        col = col.child(
+            list::glide_row(&g, i, selected, active, i % 2 == 1)
+                .px(px(10.))
+                .gap(px(6.))
+                .when(!r.playable(), |d| d.opacity(0.5))
+                .child(div().w(px(30.)).flex().justify_center().text_size(px(11.)).text_color(rgb(if selected { pal().text } else { pal().text_dim })).child(if now { symbol("audio-volume-high", 13., if selected { pal().text } else { pal().accent }) } else { div().child(format!("{}", i + 1)).into_any_element() }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .gap(px(8.))
+                        .child(div().min_w_0().truncate().when(now && !selected, |d| d.text_color(rgb(pal().accent))).child(r.title.clone()))
+                        .when(artists, |d| d.child(div().flex_none().max_w(px(260.)).truncate().text_color(rgb(if selected { pal().text } else { pal().text_dim })).child(r.artist.clone()))),
+                )
+                .child(list::cell(220., selected).child(r.tags.album.clone()))
+                .child(
+                    div()
+                        .id(("heart", i))
+                        .w(px(26.))
+                        .flex()
+                        .justify_center()
+                        .child(symbol(if fav { "emblem-favorite" } else { "emblem-favorite-symbolic" }, 13., if fav { 0xE5484D } else { pal().text_dim }))
+                        .when(!fav, |d| d.opacity(0.35).hover(|d| d.opacity(1.)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_fav(id, cx);
+                        })),
+                )
+                .child(list::cell(56., selected).flex().justify_end().child(if r.seconds > 0 { mmss(r.seconds as f64) } else { String::new() }))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    this.lib_sel = Some((key, i));
+                    this.record_menu(r2.clone(), None, e.position, window, cx)
+                }))
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    this.lib_sel = Some((key, i));
+                    if e.click_count() >= 2 {
+                        this.play_records(nm.clone(), all.clone(), i, false, cx);
+                    }
+                    cx.notify();
+                })),
+        );
+    }
+    col
+}
+
+impl WetOwl {
+    /// A station from a record, an album or an artist: the house makes it, it plays.
+    pub fn start_station(&mut self, kind: &'static str, track: Option<i64>, album: Option<String>, artist: Option<String>, cx: &mut Context<Self>) {
+        self.toast("Starting a station…");
+        self.ask_house(cx, move |h| h.station(kind, track, album.as_deref(), artist.as_deref()), |this, r| match r {
+            Ok(p) => {
+                let recs: Vec<Record> = p.items.iter().map(Record::from_house).collect();
+                this.play_now(p.name.clone(), recs, 0, false);
+            }
+            Err(e) => this.toast(format!("No station: {e}")),
+        });
+    }
+}

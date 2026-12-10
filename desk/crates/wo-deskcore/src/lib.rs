@@ -1999,6 +1999,11 @@ impl Desk {
     }
 
     /// Who is signed in, and where: (server, user).
+    /// The house's client, for the music player's own calls (made off the window's thread).
+    pub fn house_client(&self) -> Option<wo_house::House> {
+        self.house.clone()
+    }
+
     pub fn house(&self) -> Option<(&str, Option<&str>)> {
         self.house.as_ref().map(|h| (h.session.server.as_str(), h.session.user.as_deref()))
     }
