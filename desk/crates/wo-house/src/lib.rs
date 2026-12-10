@@ -1626,13 +1626,13 @@ pub struct Jam {
     pub queue_id: i64,
     #[serde(default)]
     pub host: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub is_host: bool,
     #[serde(default)]
     pub members: Vec<JamMember>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub listening: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub ended: bool,
     #[serde(default)]
     pub now_playing: Option<Track>,
@@ -1646,11 +1646,11 @@ pub struct JamMember {
     pub id: Option<i64>,
     #[serde(default)]
     pub user_id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub host: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub online: bool,
 }
 
@@ -1659,9 +1659,9 @@ pub struct JamMember {
 pub struct JamPlayback {
     #[serde(default)]
     pub track_id: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub position_ms: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub playing: bool,
     #[serde(default)]
     pub age_ms: Option<i64>,
@@ -1692,11 +1692,11 @@ pub struct Queue {
     pub id: i64,
     #[serde(default)]
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub cursor_index: i64,
     #[serde(default)]
     pub position_ms: Option<i64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub rev: i64,
     /// How many songs, and where the slice in `items` starts (a long queue comes in part).
     #[serde(default)]
@@ -1705,6 +1705,24 @@ pub struct Queue {
     pub window_from: Option<i64>,
     #[serde(default)]
     pub items: Vec<QueueItem>,
+}
+
+/// A queue in the list (GET /queues): its songs counted, not given.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct QueueRow {
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub items: i64,
+    /// Someone else's (the jam a guest is in): whose.
+    #[serde(default)]
+    pub shared_from: Option<String>,
+}
+
+/// A field the house may send as null, read as its default.
+fn null_default<'de, D: serde::Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> std::result::Result<T, D::Error> {
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 /// A queue's song: the record itself, its place, who put it there.
@@ -1788,7 +1806,8 @@ impl House {
     }
 
     /// This account's queues (and the one of a jam it is in).
-    pub fn queues(&self) -> Result<Vec<Queue>> {
+    /// This person's queues as the list gives them (no songs: `items` there is a count).
+    pub fn queues(&self) -> Result<Vec<QueueRow>> {
         self.json("/queues")
     }
 
@@ -1798,8 +1817,9 @@ impl House {
 
     /// A queue of this person's by its name: the one there is, or a new one.
     pub fn queue_named(&self, name: &str) -> Result<Queue> {
-        if let Some(q) = self.queues()?.into_iter().find(|q| q.name == name) {
-            return Ok(q);
+        // a guest's list carries the host's jam queue too (shared_from): never that one
+        if let Some(q) = self.queues()?.into_iter().find(|q| q.name == name && q.shared_from.is_none()) {
+            return self.queue(q.id);
         }
         Ok(serde_json::from_value(self.send("POST", "/queues", Some(&serde_json::json!({ "name": name })))?).map_err(|e| Error::Net(e.to_string()))?)
     }
