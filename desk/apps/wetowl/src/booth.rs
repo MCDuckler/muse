@@ -130,8 +130,12 @@ fn release_all(desk: SharedDesk, window: &mut Window) {
 
 // ---- the parts ----
 
-/// A small flat button the rekordbox way: dark, its word light; lit, filled in `lit`.
+/// A small flat button the rekordbox way: dark, its word light; lit, filled in `lit`. In
+/// Lumen's look: a soft rounded key with no outline, its word in title case (rekordbox's
+/// blue lit is the accent).
 pub fn button(id: impl Into<gpui::ElementId>, word: impl Into<SharedString>, on: bool, lit: u32, l: Look) -> Stateful<Div> {
+    let word: SharedString = word.into();
+    let lit = if l.lumen && lit == LIT { pal().accent } else { lit };
     div()
         .id(id)
         .flex()
@@ -139,25 +143,96 @@ pub fn button(id: impl Into<gpui::ElementId>, word: impl Into<SharedString>, on:
         .justify_center()
         .px(px(4.))
         .h(px(18.))
-        .rounded(px(if l.lumen { 5. } else { 2. }))
-        .border_1()
-        .border_color(c(if on { lit } else if l.lumen { l.raised } else { l.line }))
+        .rounded(px(if l.lumen { 6. } else { 2. }))
+        .when(!l.lumen, |d| d.border_1().border_color(c(if on { lit } else { l.line })))
         .bg(c(if on { lit } else { l.raised }))
-        .text_size(px(9.5))
-        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(if l.lumen { 10.5 } else { 9.5 }))
+        .font_weight(if l.lumen { FontWeight::MEDIUM } else { FontWeight::SEMIBOLD })
         .text_color(c(if on { 0xffffff } else { l.text }))
         .when(!on, |d| d.hover(|s| s.bg(c(mix(l.raised, l.text, 0.08)))))
         .whitespace_nowrap()
         .overflow_hidden()
-        .child(word.into())
+        .child(if l.lumen { SharedString::from(say(&word)) } else { word })
 }
 
 pub fn panel(l: Look) -> Div {
-    div().bg(c(l.panel)).border_1().border_color(c(if l.lumen { mix(l.panel, l.line, 0.5) } else { l.line })).rounded(px(if l.lumen { 8. } else { 2. }))
+    if l.lumen {
+        return div().bg(c(l.panel)).rounded(px(12.));
+    }
+    div().bg(c(l.panel)).border_1().border_color(c(l.line)).rounded(px(2.))
 }
 
+/// Words on the booth (a rekordbox label in capitals reads in title case in Lumen's look).
 pub fn words(s: impl Into<SharedString>, size: f32, color: u32) -> Div {
-    div().text_size(px(size)).text_color(c(color)).whitespace_nowrap().child(s.into())
+    let s: SharedString = s.into();
+    let s = if theme::mode() == Mode::Rekordbox { s } else { SharedString::from(say(&s)) };
+    div().text_size(px(size)).text_color(c(color)).whitespace_nowrap().child(s)
+}
+
+/// A heading as each look writes it: rekordbox's in capitals, Lumen's as given.
+pub fn heading(s: &str) -> String {
+    if theme::mode() == Mode::Rekordbox { s.to_uppercase() } else { say(s) }
+}
+
+/// rekordbox's capitals in title case ("KEY SYNC" → "Key Sync", "OPEN THE STAGE" → "Open the
+/// Stage"); a lone label that is a name on the gear ("CUE", "FX1", "BPM") and words not in
+/// capitals stay as they are.
+pub fn say(s: &str) -> String {
+    // a lone label kept as the gear names it; acronyms kept wherever they are
+    const KEEP: [&str; 6] = ["CUE", "AU", "MA", "MT", "REC", "TP"];
+    const ACRONYMS: [&str; 16] = ["DJ", "FX", "FX1", "FX2", "BPM", "AG", "USB", "EQ", "MIDI", "CPU", "LFO", "HDMI", "OK", "ID", "DDJ", "LCD"];
+    const SMALL: [&str; 11] = ["the", "a", "an", "of", "to", "in", "on", "by", "and", "or", "for"];
+    let t = s.trim();
+    if KEEP.contains(&t) {
+        return s.to_owned();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut first = true;
+    for (i, tok) in s.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let letters = tok.chars().filter(|c| c.is_alphabetic()).count();
+        let caps = letters >= 2 && tok.chars().filter(|c| c.is_alphabetic()).all(|c| c.is_uppercase());
+        if !caps {
+            out.push_str(tok);
+            if letters > 0 {
+                first = false;
+            }
+            continue;
+        }
+        let bare: String = tok.chars().filter(|c| c.is_alphanumeric()).collect();
+        if ACRONYMS.contains(&bare.as_str()) {
+            out.push_str(tok);
+            first = false;
+            continue;
+        }
+        if bare == "MILKDROP" {
+            out.push_str(&tok.replace("MILKDROP", "MilkDrop"));
+            first = false;
+            continue;
+        }
+        let lower = tok.to_lowercase();
+        if !first && SMALL.contains(&lower.as_str()) {
+            out.push_str(&lower);
+            continue;
+        }
+        // a capital after anything not a letter ("V.BRAKE" → "V.Brake")
+        let mut up = true;
+        for ch in lower.chars() {
+            if up && ch.is_alphabetic() {
+                out.extend(ch.to_uppercase());
+                up = false;
+            } else {
+                out.push(ch);
+                if !ch.is_alphabetic() {
+                    up = true;
+                }
+            }
+        }
+        first = false;
+    }
+    out
 }
 
 fn well(l: Look) -> Div {
@@ -437,7 +512,16 @@ impl WetOwl {
         use crate::overlays::Overlay;
         use wo_deskcore::ShowHand;
         match a.0 {
-            "ctrl-," => return self.toggle_overlay(Overlay::Settings, cx),
+            // Settings: the booth's sheet while performing, the app's page while listening
+            "ctrl-," if self.posture == crate::Posture::Perform => return self.toggle_overlay(Overlay::Settings, cx),
+            "ctrl-," => {
+                if self.page == crate::Page::Settings {
+                    return self.leave_settings(cx);
+                }
+                return self.set_page(crate::Page::Settings, cx);
+            }
+            "ctrl-1" => return self.set_posture(crate::Posture::Listen, cx),
+            "ctrl-2" => return self.set_posture(crate::Posture::Perform, cx),
             "?" | "shift-/" | "shift-?" => return self.toggle_overlay(Overlay::Keys, cx),
             "escape" => {
                 self.overlay = None;
@@ -558,7 +642,10 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Optio
         return div().size_full().relative().flex().flex_col().gap(px(G)).p(px(4.)).bg(c(l.ground)).child(room).children(prompt).into_any_element();
     }
     let fx_on = this.prefs.club_fx;
-    let rest = div().flex_1().min_h_0().flex().gap(px(G)).child(panel(l).flex_1().min_w_0().overflow_hidden().child(browser)).children(side.map(|s| div().w(px(380.)).flex_none().child(s)));
+    // the side panels narrower where the browser would be squeezed
+    let content_w = this.win_w - if this.sidebar_shown() { lumen_ui::theme::SIDEBAR_W } else { 0.0 };
+    let side_w = if content_w < 1350.0 { 300.0 } else { 380.0 };
+    let rest = div().flex_1().min_h_0().flex().gap(px(G)).child(panel(l).flex_1().min_w_0().overflow_hidden().child(browser)).children(side.map(|s| div().w(px(side_w)).flex_none().child(s)));
     div()
         .size_full()
         .flex()
@@ -567,7 +654,7 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Optio
         .p(px(4.))
         .bg(c(l.ground))
         .when(fx_on, |d| d.child(fx_panel(this, l, cx)))
-        .child(if this.booth.plan_open { crate::plan::view(this, l, 190., cx).into_any_element() } else { lanes(this, snap, l).into_any_element() })
+        .child(if this.booth.plan_open { crate::plan::view(this, l, lanes_h(this.win_h), cx).into_any_element() } else { lanes(this, snap, l).into_any_element() })
         .child(div().flex_none().h(px(258.)).flex().gap(px(G)).child(deck(this, snap, 0, l, cx)).child(mixer(desk.clone(), snap, l, cx)).child(deck(this, snap, 1, l, cx)))
         .child(strip(this, snap, l, cx))
         .child(rest)
@@ -575,116 +662,171 @@ pub fn page(this: &mut WetOwl, snap: &Snapshot, browser: AnyElement, side: Optio
         .into_any_element()
 }
 
-/// The booth in the window's toolbar (Lumen glass, as the music's): the rooms, the side
-/// panels and the effects; the booth's LCD (the master, its tempo, the set's time, the load);
-/// what is connected, the settings, the Auto DJ.
+/// The booth in the window's toolbar, laid out as the music's so a hand finds it: at the
+/// left the transport (the Auto DJ, Mix now, Not that); in the middle the LCD (the record
+/// the room hears: its cover, title and deck, tempo and key, what drives it, the set's time);
+/// at the right the level, the side panels (Up Next, the stage, the effects), what is
+/// connected, the booth's settings.
 pub fn toolbar(this: &mut WetOwl, s: &Snapshot, window: &mut Window, cx: &mut gpui::Context<WetOwl>) -> Div {
-    use lumen_ui::controls::{button, button_prominent, capsule, round_button, segmented_text};
+    use lumen_ui::controls::{capsule, capsule_button, round_button, slider};
     let l = look();
+    let p = pal();
     let m = s.decks.iter().position(|d| d.master).unwrap_or(0);
+    let heard = &s.decks[m];
     let set = s.set_seconds as u64;
     let (stage_on, auto_on, fx_on) = (this.prefs.stage_panel, this.prefs.club_auto_dj, this.prefs.club_fx);
     let fx_lit = lock(&this.desk).fx_units().iter().any(|u| u.on);
     let cpu = (s.load.average * 100.0).clamp(0.0, 100.0) as f32;
-    let lc = if cpu > 85.0 { HOT } else if cpu > 60.0 { CUE } else { PLAY };
-    let room_i = match this.booth.room {
-        Room::Performance => 0,
-        Room::Board => 1,
-        Room::Show => 2,
-    };
-    let me = cx.entity();
-    let rooms = segmented_text("bt-rooms", &["Decks", "Board", "Show"], 62., room_i, move |i, _, cx| {
-        me.update(cx, |this, cx| {
-            this.booth.room = [Room::Performance, Room::Board, Room::Show][i.min(2)];
-            cx.notify();
-        });
-    }, window);
-    let toggle = |id: &'static str, label: &'static str, on: bool, lit: bool| {
-        div()
-            .id(id)
-            .h(px(26.))
-            .px(px(10.))
-            .flex()
-            .items_center()
-            .rounded_full()
-            .cursor_pointer()
-            .when(on, |d| d.bg(gpui::rgba(lumen_ui::theme::pal().pressed)))
-            .child(div().text_size(px(12.)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).text_color(c(if lit { CUE } else if on { lumen_ui::theme::pal().text } else { lumen_ui::theme::pal().text_dim })).child(label))
-    };
-    let panels = capsule("bt-panels")
-        .child(toggle("bt-stage", "Stage", stage_on, false).tooltip(tip("The show's picture beside the browser  (C: every side panel)")).on_click(cx.listener(|this, _, _, cx| {
-            this.prefs.stage_panel = !this.prefs.stage_panel;
-            this.prefs.save();
+    let planned = s.mix.as_ref().is_some_and(|x| !x.mixing);
+    // the transport: the Auto DJ on and off, Mix now (Space), Not that
+    let transport = capsule("bt-transport")
+        .child(capsule_button("bt-auto", "media-playlist-shuffle", true, s.auto).tooltip(tip(if s.auto { "The Auto DJ is mixing: off, and the decks are yours  (A)" } else { "The Auto DJ mixes the next record in  (A)" })).on_click(cx.listener(|this, _, _, cx| {
+            let mut d = lock(&this.desk);
+            let on = d.snapshot().auto;
+            d.set_auto(!on);
             cx.notify();
         })))
-        .child(toggle("bt-auto", "Auto DJ", auto_on, false).tooltip(tip("The Auto DJ's panel beside the browser")).on_click(cx.listener(|this, _, _, cx| {
-            this.prefs.club_auto_dj = !this.prefs.club_auto_dj;
-            this.prefs.save();
+        .child(capsule_button("bt-mixnow", "media-skip-forward", planned, false).tooltip(tip("Mix now: the next record comes in on the next bar  (Space)")).on_click(cx.listener(|this, _, _, cx| {
+            lock(&this.desk).mix_now();
             cx.notify();
         })))
-        .child(toggle("bt-fx", "FX", fx_on, fx_lit).tooltip(tip("rekordbox's effects over the waveforms  (E)")).on_click(cx.listener(|this, _, _, cx| {
-            this.prefs.club_fx = !this.prefs.club_fx;
-            this.prefs.save();
+        .child(capsule_button("bt-notthat", "edit-delete", planned, false).tooltip(tip("Not that: another record for the next mix  (N)")).on_click(cx.listener(|this, _, _, cx| {
+            lock(&this.desk).not_that();
             cx.notify();
         })));
-    // the booth's LCD: the master and its tempo, the set's time, the sound's load
+    // what drives the music: a list in order, the Auto DJ, or the hands
+    let (source, mixable) = match (&s.player, s.auto) {
+        (Some(pv), _) => (format!("In order · {}", pv.name), true),
+        (None, true) => ("Auto DJ".to_owned(), false),
+        (None, false) => ("Your hands".to_owned(), false),
+    };
     let lcd = {
         let base = div()
             .id("bt-lcd")
             .relative()
-            .flex_1()
-            .min_w(px(240.))
-            .max_w(px(460.))
+            .flex_shrink(1.)
+            .w(px(crate::toolbar::LCD_W))
+            .min_w(px(280.))
             .h(px(40.))
             .rounded(px(10.))
+            .overflow_hidden()
             .flex()
             .items_center()
-            .justify_center()
-            .gap(px(14.))
-            .px(px(14.))
-            .when(!lumen_ui::glass::available(), |d| d.bg(gpui::rgba(lumen_ui::theme::pal().capsule)))
+            .gap(px(10.))
+            .px(px(6.))
+            .when(!lumen_ui::glass::available(), |d| d.bg(gpui::rgba(p.capsule)).border_1().border_color(gpui::rgba(p.hairline)))
             .child(lumen_ui::glass::region_live(10.0, lumen_ui::glass::Material::Control, "bt-lcd".into()));
-        lumen_ui::interact::attach(base, "bt-lcd".into())
-            .child(div().flex().flex_col().items_center().child(words("MASTER", 9., l.muted).font_weight(FontWeight::SEMIBOLD)).child(words(format!("{}", m + 1), 15., MASTER).font_weight(FontWeight::BOLD)))
-            .child(div().flex().flex_col().items_center().child(words("BPM", 9., l.muted).font_weight(FontWeight::SEMIBOLD)).child(words(format!("{:.2}", s.master_bpm), 15., lumen_ui::theme::pal().text).font_family(mono()).font_weight(FontWeight::SEMIBOLD)))
-            .child(div().flex().flex_col().items_center().child(words("SET", 9., l.muted).font_weight(FontWeight::SEMIBOLD)).child(words(format!("{}:{:02}:{:02}", set / 3600, set / 60 % 60, set % 60), 13., lumen_ui::theme::pal().text).font_family(mono())))
+        let base = lumen_ui::interact::attach(base, "bt-lcd".into());
+        let path = (heard.record.id != 0).then(|| this.covers.get(&mut lock(&this.desk), &heard.record)).flatten();
+        let title = if heard.record.title.is_empty() { "Nothing on the decks".to_owned() } else { heard.record.title.clone() };
+        let frac = if heard.length > 0.0 { (heard.heard / heard.length) as f32 } else { 0.0 };
+        let sub = format!("Deck {} · {:.1} BPM{}", m + 1, s.master_bpm, if heard.record.key.is_empty() { String::new() } else { format!(" · {}", heard.record.key) });
+        let chip = div()
+            .id("bt-source")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h(px(20.))
+            .px(px(8.))
+            .rounded_full()
+            .bg(gpui::rgba(p.hover))
+            .text_size(px(11.))
+            .text_color(c(if s.auto { p.accent } else { p.text_dim }))
+            .child(div().max_w(px(150.)).truncate().child(source))
+            .when(mixable, |d| {
+                d.cursor_pointer()
+                    .hover(|st| st.bg(gpui::rgba(p.pressed)))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(c(p.accent)).child("· Mix it"))
+                    .tooltip(tip("The Auto DJ mixes the rest of this list from now (beatmatched) instead of fading one into the next"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        lock(&this.desk).mix_list();
+                        this.toast("The Auto DJ mixes the list from now");
+                        cx.notify();
+                    }))
+            });
+        base.child(div().flex_none().child(crate::music::cover(path, &heard.record, 30., 5.)))
             .child(
                 div()
-                    .id("bt-cpu")
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .items_center()
-                    .gap(px(3.))
-                    .tooltip(tip(format!("The sound's load: {cpu:.0} % of the time it has (late: {})", s.load.late)))
-                    .child(words("CPU", 9., l.muted).font_weight(FontWeight::SEMIBOLD))
-                    .child(div().w(px(34.)).h(px(5.)).rounded_full().bg(gpui::rgba(lumen_ui::theme::pal().pressed)).child(div().h_full().w(px(34. * cpu / 100.)).rounded_full().bg(c(lc)))),
+                    .justify_center()
+                    .child(div().truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(c(p.text)).child(title))
+                    .child(div().truncate().text_size(px(11.)).text_color(c(p.text_dim)).child(sub)),
+            )
+            .child(chip)
+            .child(div().flex_none().w(px(58.)).flex().flex_col().items_end().child(words("Set", 9., p.text_dim)).child(words(format!("{}:{:02}:{:02}", set / 3600, set / 60 % 60, set % 60), 12., p.text).font_family(mono())))
+            // where the heard record is: a hairline along the foot
+            .child(
+                div().absolute().left(px(46.)).right(px(8.)).bottom(px(2.)).h(px(2.)).rounded_full().bg(gpui::rgba(p.pressed)).child(div().h_full().w(gpui::relative(frac.clamp(0.0, 1.0))).rounded_full().bg(c(if heard.playing { p.text_dim } else { p.text_dim }))),
             )
     };
-    let auto = if s.auto { button_prominent("bt-autodj", Some("media-playlist-shuffle"), "Auto DJ") } else { button("bt-autodj", Some("media-playlist-shuffle"), "Auto DJ") };
+    let desk = this.desk.clone();
+    let level = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .child(symbol(if s.master_level <= 0.001 { "audio-volume-muted" } else { "audio-volume-low" }, 13., p.text_dim))
+        .child(slider("bt-level", s.master_level, 86., window, move |v, window, _| {
+            lock(&desk).set_master_level(v);
+            window.refresh();
+        }))
+        .child(symbol("audio-volume-high", 13., p.text_dim));
+    let fx_btn = div()
+        .id("bt-fx")
+        .flex_none()
+        .h(px(26.))
+        .min_w(px(30.))
+        .px(px(6.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .when(fx_on, |d| d.bg(gpui::rgba(p.pressed)))
+        .hover(|d| d.bg(gpui::rgba(p.hover)))
+        .child(div().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(c(if fx_lit { CUE } else if fx_on { p.text } else { p.text_dim })).child("FX"))
+        .tooltip(tip("The effects over the waveforms  (E)"))
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.prefs.club_fx = !this.prefs.club_fx;
+            this.prefs.save();
+            cx.notify();
+        }));
+    let panels = capsule("bt-panels")
+        .child(capsule_button("bt-upnext", "view-queue", true, auto_on).tooltip(tip("Up Next: the Auto DJ's next mix and what comes after, beside the browser")).on_click(cx.listener(|this, _, _, cx| {
+            this.prefs.club_auto_dj = !this.prefs.club_auto_dj;
+            this.prefs.save();
+            cx.notify();
+        })))
+        .child(capsule_button("bt-stage", "weather-clear", true, stage_on).tooltip(tip("The show's picture beside the browser  (C: every side panel)")).on_click(cx.listener(|this, _, _, cx| {
+            this.prefs.stage_panel = !this.prefs.stage_panel;
+            this.prefs.save();
+            cx.notify();
+        })))
+        .child(fx_btn);
+    let _ = (l, cpu);
     div()
         .flex_1()
         .min_w_0()
         .flex()
         .items_center()
         .gap(px(10.))
-        .child(rooms)
-        .child(panels)
+        .child(transport)
         .child(div().flex_1().min_w(px(8.)))
         .child(lcd)
         .child(div().flex_1().min_w(px(8.)))
-        .child(status_icons(this, l, cx))
-        .child(round_button("bt-settings", "emblem-system", 32., 15.).tooltip(tip("Booth settings  (Ctrl ,)")).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Settings, cx))))
-        .child(auto.tooltip(tip("The Auto DJ mixes the next record in  (A)")).on_click(cx.listener(|this, _, _, cx| {
-            let mut d = lock(&this.desk);
-            let on = d.snapshot().auto;
-            d.set_auto(!on);
-            cx.notify();
-        })))
+        .child(level)
+        .child(panels)
+        .child(status_icons(this, s, l, cx))
+        .child(round_button("bt-settings", "emblem-system", 32., 15.).tooltip(tip("Booth settings: sound, the stage, the gear  (Ctrl ,)")).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Settings, cx))))
 }
 
 /// What is connected: the stage, the controllers, the house, rekordbox; each lit, busy or in
 /// trouble, its tip says how.
-fn status_icons(this: &mut WetOwl, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
+fn status_icons(this: &mut WetOwl, s: &Snapshot, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
     let d = lock(&this.desk);
     let stage = d.stage();
     let controllers = d.controllers();
@@ -711,7 +853,7 @@ fn status_icons(this: &mut WetOwl, l: Look, cx: &mut gpui::Context<WetOwl>) -> D
     } else {
         (0, "The stage is closed".to_owned())
     };
-    let stage_i = icon("st-stage", "video-display", st, t);
+    let stage_i = icon("st-stage", "weather-clear", st, t);
     let (st, t) = if controllers.is_empty() {
         (0, "No controller found".to_owned())
     } else {
@@ -731,7 +873,10 @@ fn status_icons(this: &mut WetOwl, l: Look, cx: &mut gpui::Context<WetOwl>) -> D
         let (st, t) = rb_words.unwrap_or((1, "Following rekordbox".to_owned()));
         icon("st-rb", "media-playlist-repeat", st, t).on_click(cx.listener(|this, _, _, cx| this.toggle_overlay(crate::overlays::Overlay::Rekordbox, cx)))
     });
-    div().flex().items_center().gap(px(2.)).ml(px(8.)).child(stage_i).child(ctl_i).child(house_i).children(rb)
+    // the sound's load: only said when it runs short of time
+    let cpu = (s.load.average * 100.0).clamp(0.0, 100.0) as f32;
+    let load = (cpu > 60.0).then(|| icon("st-load", "dialog-warning", if cpu > 85.0 { 3 } else { 2 }, format!("The sound's load: {cpu:.0} % of the time it has (late: {})", s.load.late)));
+    div().flex().items_center().gap(px(2.)).child(stage_i).child(ctl_i).child(house_i).children(rb).children(load)
 }
 
 // ---- the effects ----
@@ -895,6 +1040,17 @@ fn fx_panel(this: &mut WetOwl, l: Look, cx: &mut gpui::Context<WetOwl>) -> Div {
 
 // ---- the waveforms ----
 
+/// The two lanes' height: smaller on a short window, so the browser keeps its rows.
+fn lanes_h(win_h: f32) -> f32 {
+    if win_h < 860.0 {
+        128.0
+    } else if win_h < 1000.0 {
+        160.0
+    } else {
+        190.0
+    }
+}
+
 /// The two enlarged waveforms, the deck's number at the left of each (lit: the master; a bar
 /// while it decodes); the wheel zooms, a hand moves the record.
 fn lanes(this: &mut WetOwl, s: &Snapshot, l: Look) -> Stateful<Div> {
@@ -972,14 +1128,16 @@ fn lanes(this: &mut WetOwl, s: &Snapshot, l: Look) -> Stateful<Div> {
                         }
                         for (px_, i, pad) in &lw.lines.pads {
                             let look = v.looks[*i].as_ref();
-                            let name = look.map(|l| l.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| pad_name(pad.auto).to_uppercase());
+                            let name = look.map(|l| l.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| pad_label(pad.auto));
                             let tag = ((b'A' + *i as u8) as char).to_string();
                             wave::hot_cue(window, cx, r, x(*px_), &tag, Some(&name), wave::hot_cue_colour(*i, look), false);
                         }
                     }
                     vline(window, play, y0, y0 + h, 2.0, c(0xffffff));
                     if let Some((bar, beat)) = bar.filter(|_| lw.is_some()) {
-                        wave::beat_count(window, cx, play + 44.0, y0 + 3.0, bar, beat);
+                        // under a hot cue's name by the playhead it would be drawn over: at the foot
+                        let clash = lw.as_ref().is_some_and(|lw| lw.lines.pads.iter().any(|(px_, _, _)| (x0 + px_ - play) > -12.0 && (x0 + px_ - play) < 140.0));
+                        wave::beat_count(window, cx, play + 44.0, if clash { y0 + h - 18.0 } else { y0 + 3.0 }, bar, beat);
                     }
                 });
                 // the hand: dragged, the record goes with it; clicked while parked, it goes there
@@ -1018,7 +1176,7 @@ fn lanes(this: &mut WetOwl, s: &Snapshot, l: Look) -> Stateful<Div> {
         div().flex_1().flex().gap(px(1.)).child(num).child(wave)
     };
     let zoom_w = this.booth.zoom;
-    let lanes_h = 190.0;
+    let lanes_h = lanes_h(this.win_h);
     div()
         .id("lanes")
         .flex_none()
@@ -1044,6 +1202,16 @@ thread_local! {
 }
 
 /// A pad placed by the booth: its word ("drop", "break" …); by hand: "".
+/// A pad's name as each look writes it: "DROP" (rekordbox's) or "Drop".
+fn pad_label(k: Option<wo_deskcore::PadKind>) -> String {
+    let n = pad_name(k);
+    if theme::mode() == Mode::Rekordbox {
+        return n.to_uppercase();
+    }
+    let mut ch = n.chars();
+    ch.next().map(|f| f.to_uppercase().chain(ch).collect()).unwrap_or_default()
+}
+
 fn pad_name(k: Option<wo_deskcore::PadKind>) -> String {
     use wo_deskcore::PadKind;
     match k {
@@ -1176,10 +1344,18 @@ fn deck(this: &mut WetOwl, s: &Snapshot, d: usize, l: Look, cx: &mut gpui::Conte
         .child(body)
         .drag_over::<crate::music::Dragged>(|st, _, _, _| st.border_color(c(LIT)).border_2())
         .on_drop(cx.listener(move |this, dr: &crate::music::Dragged, _, cx| {
-            if dr.0.playable() {
-                lock(&this.desk).load_by_hand(d, dr.0.clone());
-                cx.notify();
+            if !dr.0.playable() {
+                return;
             }
+            let mut desk = lock(&this.desk);
+            // the deck the room hears never takes a record by a drop: the other one does
+            if desk.snapshot().decks[d].playing {
+                drop(desk);
+                this.toast(format!("Deck {} is playing · drop it on deck {}", d + 1, 2 - d));
+            } else {
+                desk.load_by_hand(d, dr.0.clone());
+            }
+            cx.notify();
         }))
 }
 
@@ -1302,7 +1478,7 @@ fn pads_grid(this: &mut WetOwl, v: &DeckView, d: usize, l: Look, cx: &mut gpui::
                 let col = wave::hot_cue_colour(i, v.looks[i].as_ref());
                 let set = v.pads[i];
                 let name = set.map(|p| v.looks[i].as_ref().map(|l| l.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| match p.auto {
-                    Some(k) => pad_name(Some(k)).to_uppercase(),
+                    Some(k) => pad_label(Some(k)),
                     None => mmss(p.at),
                 }));
                 let sq = div().size(px(14.)).flex_none().rounded(px(2.)).flex().items_center().justify_center().text_size(px(9.5)).font_weight(FontWeight::SEMIBOLD);

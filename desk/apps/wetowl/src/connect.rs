@@ -817,6 +817,11 @@ impl WetOwl {
 
     /// Play/pause, next, back: here, or (a jam's guest) asked of the host.
     pub fn t_toggle(&mut self, cx: &mut Context<Self>) {
+        if self.link.jam.as_ref().filter(|j| !j.is_host).is_none() && lock(&self.desk).booth_mixing() {
+            self.toast("The booth is mixing · stop it on the decks");
+            cx.notify();
+            return;
+        }
         let playing = lock(&self.desk).player().is_some_and(|p| p.playing);
         if !self.jam_transport(if playing { "pause" } else { "play" }, 0, cx) {
             lock(&self.desk).list_toggle_play();
@@ -825,7 +830,13 @@ impl WetOwl {
     }
     pub fn t_next(&mut self, cx: &mut Context<Self>) {
         if !self.jam_transport("next", 0, cx) {
-            lock(&self.desk).list_next();
+            let mut d = lock(&self.desk);
+            if d.player().is_some() {
+                d.list_next();
+            } else {
+                // the booth mixing: the next record in now
+                d.mix_now();
+            }
         }
         cx.notify();
     }

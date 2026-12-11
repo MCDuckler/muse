@@ -55,6 +55,14 @@ impl StickView {
     }
 }
 
+/// The two shelves the Desk keeps: the booth's crate and the music player's list.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShelfView {
+    #[default]
+    Crate,
+    Music,
+}
+
 /// The library this frame.
 #[derive(Clone, Debug)]
 pub struct Library {

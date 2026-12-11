@@ -55,7 +55,7 @@ pub use backdrop::Backdrop;
 pub use covers::Cover;
 pub use prefs::{DeskLayout, Prefs, WaveStyle, XfSide};
 pub use player::{PlayerView, Repeat, Timeline};
-pub use library::{GRID_VERDICTS, Library, Shelf, StickView, verdict_word};
+pub use library::{GRID_VERDICTS, Library, Shelf, ShelfView, StickView, verdict_word};
 pub use records::{Audio, Loudness, Record, Tags};
 pub use show::{MilkFilter, FaveEdit, FaveRow, FavesView, SetEdit, SetRow, SetsView, FinishView, LooksGrid, MilkHand, MilkRow, MilkView, MoveRow, MovesView, OwnRows, RotationRow, RotationView, ScenePage, ShowBoard, ShowEdit, ShowHands, Square, SquareDo, StyleRow, TuneRow, Variants, shot_name, value_name};
 pub use wo_show::plan::{LEVEL_MOST, LEVEL_STEPS, level_word};
@@ -424,6 +424,10 @@ pub struct Desk {
     done_rx: mpsc::Receiver<library::Done>,
     library: Library,
     shelf_gen: u64,
+    /// Whose shelf `library` is: the booth's crate (the Auto DJ takes from it) or the music
+    /// player's list; the other one waits in `parked` (library.rs ShelfView).
+    view: ShelfView,
+    parked: Library,
     /// Each deck's load, counted: an answer for a record since replaced is dropped.
     load_gen: [u64; 2],
     /// DJ controllers: found and read on their own threads, bound the v1 booth's way.
@@ -631,6 +635,8 @@ impl Desk {
             done_rx,
             library: Library::default(),
             shelf_gen: 0,
+            view: ShelfView::Crate,
+            parked: Library::default(),
             load_gen: [0; 2],
             // WO_CONTROLLERS=off: none (tests)
             controls: (!follow && std::env::var("WO_CONTROLLERS").as_deref() != Ok("off")).then(|| {
@@ -737,7 +743,7 @@ impl Desk {
         let playing: Vec<i64> = self.slots.iter().map(|s| s.record.id).collect();
         let m = &self.slots[self.master].record;
         let best = self
-            .library
+            .crate_library()
             .rows
             .iter()
             .filter(|r| r.playable() && !playing.contains(&r.id))
@@ -1295,7 +1301,8 @@ impl Desk {
         let master_bpm = self.steady_bpm(self.master);
         let key = decks[self.master].record.key.clone();
         // the house's shelf when signed in (the Auto DJ takes from it), else the local queue
-        let pool = if self.library.rows.iter().any(Record::playable) { &self.library.rows } else { &self.queue };
+        let crate_rows = &self.crate_library().rows;
+        let pool = if crate_rows.iter().any(Record::playable) { crate_rows } else { &self.queue };
         let mut up: Vec<&Record> =
             pool.iter().filter(|r| r.playable() && r.id != decks[0].record.id && r.id != decks[1].record.id).collect();
         up.sort_by_key(|r| std::cmp::Reverse(records::fits(r, master_bpm, &key)));
@@ -1993,9 +2000,43 @@ impl Desk {
 
     // ---- the house
 
-    /// The library as the crate shows it.
+    /// The library as the shelf in view shows it (the crate's, or the music player's).
     pub fn library(&self) -> &Library {
         &self.library
+    }
+
+    /// The booth's crate, whichever shelf is in view: the Auto DJ chooses from it.
+    pub fn crate_library(&self) -> &Library {
+        if self.view == ShelfView::Crate { &self.library } else { &self.parked }
+    }
+
+    /// Whose shelf is in view.
+    pub fn shelf_view(&self) -> ShelfView {
+        self.view
+    }
+
+    /// The crate's shelf or the music player's in view, each kept as it was left: a list
+    /// opened in the music player no longer changes the booth's crate (nor what the Auto DJ
+    /// takes from), and the crate's search no longer changes the music's pages. A shelf
+    /// still on its way (or never opened) is asked again.
+    pub fn set_shelf_view(&mut self, v: ShelfView) {
+        if v == self.view {
+            return;
+        }
+        self.view = v;
+        std::mem::swap(&mut self.library, &mut self.parked);
+        // what both share: the playlists, the sticks, signing in
+        self.library.playlists = self.parked.playlists.clone();
+        self.library.sticks = self.parked.sticks.clone();
+        self.library.signing_in = self.parked.signing_in;
+        // answers on their way were for the other shelf
+        self.shelf_gen += 1;
+        self.more_asked = None;
+        if self.library.loading || self.library.found_loading || (self.library.rows.is_empty() && self.house.is_some()) {
+            let shelf = self.library.shelf.clone();
+            self.open_shelf(shelf);
+        }
+        self.changes += 1;
     }
 
     /// Who is signed in, and where: (server, user).
@@ -2045,6 +2086,7 @@ impl Desk {
         self.house = None;
         self.stage.set_house(None);
         self.library = Library::default();
+        self.parked = Library::default();
         self.covers.forget();
     }
 

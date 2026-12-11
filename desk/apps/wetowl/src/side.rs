@@ -56,6 +56,11 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
     .absolute()
     .inset_0();
     let col = div().size_full().relative().flex().flex_col().gap(px(3.)).child(measure);
+    // no show running: the stage folds to a line (a way to open it) and Up Next fills the side
+    let v = lock(&this.desk).stage();
+    if stage_on && v.stages == 0 && !v.starting && v.trouble.is_none() {
+        return Some(col.child(stage_closed(l, cx)).child(auto_dj(this, snap, l, cx).flex_1()).into_any_element());
+    }
     Some(
         match (stage_on, auto_on) {
             (true, false) => col.child(stage(this, l, window, cx).flex_1()),
@@ -144,7 +149,7 @@ fn stage(this: &mut WetOwl, l: Look, window: &mut Window, cx: &mut Context<WetOw
                 (None, true) => ("The stage window is opening".to_owned(), l.muted),
                 (None, false) => ("The show, in a window of its own".to_owned(), l.muted),
             };
-            d.child(div().flex().flex_col().items_center().gap(px(6.)).px(px(16.)).child(symbol("video-display", 22., l.muted)).child(div().text_size(px(12.)).text_color(c(col)).text_center().child(say)))
+            d.child(div().flex().flex_col().items_center().gap(px(6.)).px(px(16.)).child(symbol("weather-clear", 22., l.muted)).child(div().text_size(px(12.)).text_color(c(col)).text_center().child(say)))
         })
         .child(
             div()
@@ -185,11 +190,27 @@ fn stage(this: &mut WetOwl, l: Look, window: &mut Window, cx: &mut Context<WetOw
         .relative()
         .overflow_hidden()
         .bg(c(0x000000))
-        .border_1()
-        .border_color(c(l.line))
-        .rounded(px(2.))
+        .when(!l.lumen, |d| d.border_1().border_color(c(l.line)))
+        .rounded(px(if l.lumen { 12. } else { 2. }))
         .when_some(pic, |d, p| d.child(gpui::img(p).size_full().object_fit(gpui::ObjectFit::Cover)))
         .child(over)
+}
+
+/// The stage, closed: a line with the way to open it.
+fn stage_closed(l: Look, cx: &mut Context<WetOwl>) -> Div {
+    panel(l)
+        .flex_none()
+        .h(px(44.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(12.))
+        .child(symbol("weather-clear", 15., l.muted))
+        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(l.muted)).child(if l.lumen { "The stage is closed" } else { "STAGE · CLOSED" }))
+        .child(button("stage-open-line", "OPEN THE STAGE", false, LIT, l).px(px(10.)).h(px(24.)).tooltip(tip("The show in its own window")).on_click(cx.listener(|this, _, _, cx| {
+            lock(&this.desk).open_stage();
+            cx.notify();
+        })))
 }
 
 /// A deck's small number, in its tint.

@@ -158,7 +158,7 @@ impl WetOwl {
         }
     }
 
-    fn more_albums(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn more_albums(&mut self, cx: &mut Context<Self>) {
         if !self.lib.albums.more() {
             return;
         }
@@ -363,6 +363,41 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                 .child(symbol("go-next", 18., pal().text_dim))
                 .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::NowPlaying, cx))),
         );
+    } else if crate::toolbar::booth_mixing(snap) {
+        // the booth mixing: what the room hears, and the way to the decks
+        let m = snap.decks.iter().position(|d| d.master).unwrap_or(0);
+        let r = snap.decks[m].record.clone();
+        let art = this.rec_cover(&r, 120., 10.);
+        let bg = r.cover_rgb.unwrap_or(pal().accent);
+        let what = if snap.auto { "The Auto DJ is mixing in the booth" } else { "Mixing by hand in the booth" };
+        col = col.child(
+            div()
+                .id("now-hero")
+                .flex()
+                .items_center()
+                .gap(px(20.))
+                .p(px(16.))
+                .rounded(px(16.))
+                .bg(rgba((bg << 8) | 0x2e))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgba((bg << 8) | 0x44)))
+                .child(art)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(dim("NOW MIXING", 11.).font_weight(FontWeight::BOLD))
+                        .child(div().truncate().text_size(px(20.)).font_weight(FontWeight::BOLD).child(r.title.clone()))
+                        .child(div().truncate().text_size(px(14.)).text_color(rgb(pal().text_dim)).child(r.artist.clone()))
+                        .child(dim(format!("{what} · deck {}", m + 1), 12.)),
+                )
+                .child(dim("Open the Booth", 13.))
+                .child(symbol("go-next", 18., pal().text_dim))
+                .on_click(cx.listener(|this, _, _, cx| this.set_posture(crate::Posture::Perform, cx))),
+        );
     }
     // the house's picks
     match this.lib.home.clone() {
@@ -455,10 +490,24 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
         this.more_albums(cx);
     }
     let sorts = [("name", "Name"), ("artist", "Artist"), ("added", "Recently Added"), ("year", "Year")];
-    let bar = sort_bar("albums", "Albums", &sorts, this.lib.albums.sort, this.lib.albums.total.map(|t| format!("{t} albums")).unwrap_or_default());
+    let flow_view = this.album_flow.on;
+    let me = cx.entity();
+    let bar = sort_bar("albums", "Albums", &sorts, this.lib.albums.sort, this.lib.albums.total.map(|t| format!("{t} albums")).unwrap_or_default())
+        .child(div().w(px(14.)))
+        .child(lumen_ui::controls::segmented_text("albums-view", &["Grid", "Cover Flow"], 86., usize::from(flow_view), move |i, _, cx| {
+            me.update(cx, |this, cx| {
+                this.album_flow.on = i == 1;
+                crate::prefs::set_word("albums_view", if i == 1 { "flow" } else { "grid" });
+                cx.notify();
+            });
+        }, window));
     if this.lib.albums.items.is_empty() {
         let p = &this.lib.albums;
         return div().size_full().flex().flex_col().child(bar).child(placeholder(p.error.clone().unwrap_or_else(|| "Loading albums…".into()))).into_any_element();
+    }
+    if flow_view {
+        let flow = crate::album_flow::view(this, window, cx);
+        return div().size_full().flex().flex_col().child(bar).child(flow).into_any_element();
     }
     // the tiles stretch to fill the row (the sidebar, the window's insets and the row's
     // padding taken off)

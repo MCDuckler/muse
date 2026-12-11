@@ -40,10 +40,9 @@ pub enum Do {
     PlayNow,
     PlayNext,
     AddToQueue,
-    /// Onto deck A (0) or B (1) in the booth.
+    /// Onto deck 1 (0) or 2 (1) in the booth: only a deck standing still (the one heard is
+    /// never replaced from here).
     Load(usize),
-    /// Into the Auto DJ's hand queue.
-    AutoDj,
     AddToPlaylist(i64),
     /// The heart on or off.
     Fav,
@@ -118,14 +117,30 @@ impl WetOwl {
                     Err(e) => this.toast(format!("Not removed: {e}")),
                 });
             }
+            // one Up Next: the list's while one plays in order, the Auto DJ's queue while the
+            // booth mixes; with nothing playing this one starts a list
+            Do::PlayNext | Do::AddToQueue if d.player().is_none() && d.snapshot().decks.iter().any(|k| k.playing) => {
+                let title = rec.title.clone();
+                if a.0 == Do::PlayNext { d.queue_next(rec) } else { d.queue_add(rec) }
+                drop(d);
+                self.toast(format!("“{title}” is up next in the booth"));
+            }
             Do::PlayNext | Do::AddToQueue if d.player().is_none() => {
-                // nothing in order yet: this one starts it
                 d.play_list(self.page.title(), vec![rec], 0);
             }
             Do::PlayNext => d.list_play_next(rec),
             Do::AddToQueue => d.list_add(rec),
-            Do::Load(slot) => d.load(slot, rec),
-            Do::AutoDj => d.queue_add(rec),
+            Do::Load(slot) => {
+                if d.snapshot().decks[slot].playing {
+                    drop(d);
+                    self.toast(format!("Deck {} is playing: it keeps its record", slot + 1));
+                } else {
+                    let title = rec.title.clone();
+                    d.load_by_hand(slot, rec);
+                    drop(d);
+                    self.toast(format!("“{title}” is on deck {} · Perform to mix it in", slot + 1));
+                }
+            }
             Do::AddToPlaylist(id) => d.add_to_playlist(id, &rec),
         }
         cx.notify();
@@ -158,7 +173,7 @@ impl WetOwl {
         let mut items = vec![
             Item::new("Play", TrackDo(Do::PlayNow)).key("Enter"),
             Item::new("Play Next", TrackDo(Do::PlayNext)),
-            Item::new("Add to Queue", TrackDo(Do::AddToQueue)),
+            Item::new("Add to Up Next", TrackDo(Do::AddToQueue)),
         ];
         if self.link.jam.is_some() && house {
             items.push(Item::new("Add to Jam", TrackDo(Do::AddToJam)));
@@ -172,10 +187,13 @@ impl WetOwl {
             Item::new("Go to Artist", TrackDo(Do::GoArtist)).enabled(artist),
             if self.dl.kept(rec_id) { Item::new("Remove Download", TrackDo(Do::RemoveDownload)) } else { Item::new("Download", TrackDo(Do::Download)).enabled(house) },
             Item::Separator,
-            Item::new("Load to Deck A", TrackDo(Do::Load(0))),
-            Item::new("Load to Deck B", TrackDo(Do::Load(1))),
-            Item::new("Hand to the Auto DJ", TrackDo(Do::AutoDj)),
         ]);
+        // the booth: a deck standing still takes it (the one heard never does)
+        let playing: Vec<bool> = lock(&self.desk).snapshot().decks.iter().map(|k| k.playing).collect();
+        for k in 0..2 {
+            let busy = playing.get(k).copied().unwrap_or(false);
+            items.push(Item::new(if busy { format!("Cue on Deck {} (playing)", k + 1) } else { format!("Cue on Deck {}", k + 1) }, TrackDo(Do::Load(k))).enabled(!busy));
+        }
         if house && !playlists.is_empty() {
             items.push(Item::Separator);
             for p in playlists.iter().filter(|p| p.kind.as_deref() != Some("station") && Some(p.id) != playlist).take(10) {
@@ -467,14 +485,21 @@ impl WetOwl {
 }
 
 impl WetOwl {
-    /// Now Playing with its words or up next (again: back where it was).
+    /// Now Playing with its words or up next in the panel beside the stage (again: the
+    /// panel closed).
     pub fn show_now(&mut self, side: crate::nowplaying::Side, cx: &mut Context<Self>) {
-        if self.page == crate::Page::NowPlaying && self.now.side == side {
-            let to = self.back_page.clone().unwrap_or(crate::Page::ListenNow);
-            return self.set_page(to, cx);
+        if self.page == crate::Page::NowPlaying && self.now.side == side && self.now_panel() {
+            self.now.stage.set_panel(false);
+            return cx.notify();
         }
         self.now.side = side;
+        self.now.stage.set_panel(true);
         self.set_page(crate::Page::NowPlaying, cx);
+    }
+
+    /// Whether the words' panel is open (or opening).
+    pub fn now_panel(&self) -> bool {
+        self.now.stage.panel.target > 0.5
     }
 }
 

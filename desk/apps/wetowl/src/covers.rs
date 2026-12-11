@@ -14,7 +14,20 @@ pub struct Covers {
     /// Pictures by address (found elsewhere), fetched: the file, or None while fetching or
     /// when it could not be had.
     urls: std::sync::Arc<std::sync::Mutex<HashMap<String, Option<PathBuf>>>>,
+    /// Full-size covers for the stage, by record: None while fetching or when there is none.
+    big: std::sync::Arc<std::sync::Mutex<HashMap<i64, Option<std::sync::Arc<Big>>>>>,
 }
+
+/// A cover at the stage's size: a square PNG (for `img`) and its pixels (for the record's
+/// label, the shelf's reflection, the room's wash).
+pub struct Big {
+    pub path: PathBuf,
+    pub side: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The stage's covers' side, px.
+const BIG: u32 = 720;
 
 fn dir() -> Option<PathBuf> {
     let d = wo_house::folders::cache()?.join("wetowl").join("covers");
@@ -89,5 +102,63 @@ impl Covers {
             }
         });
         None
+    }
+}
+
+impl Covers {
+    /// A house record's cover at full size (the house's large one, made square, at most
+    /// [BIG] px): fetched and kept once on a thread of its own; meanwhile None.
+    pub fn big(&mut self, desk: &Desk, rec: &Record) -> Option<std::sync::Arc<Big>> {
+        let mut all = self.big.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(b) = all.get(&rec.id) {
+            return b.clone();
+        }
+        all.insert(rec.id, None);
+        let wo_deskcore::Audio::House { id } = rec.audio else { return None };
+        if !rec.cover {
+            return None;
+        }
+        let path = dir()?.join(format!("lg{id}.png"));
+        let house = desk.house_client();
+        let (all, key) = (self.big.clone(), rec.id);
+        std::thread::spawn(move || {
+            let made = (|| -> Option<Big> {
+                if let Ok(img) = image::open(&path) {
+                    let img = img.to_rgba8();
+                    return Some(Big { side: img.width(), rgba: img.into_raw(), path });
+                }
+                let bytes = house?.cover(id).ok()?;
+                let img = image::load_from_memory(&bytes).ok()?;
+                let (w, h) = (img.width(), img.height());
+                let s = w.min(h);
+                let mut sq = img.crop_imm((w - s) / 2, (h - s) / 2, s, s);
+                if s > BIG {
+                    sq = sq.resize_exact(BIG, BIG, image::imageops::FilterType::CatmullRom);
+                }
+                let sq = sq.to_rgba8();
+                let part = path.with_extension("part");
+                sq.save_with_format(&part, image::ImageFormat::Png).ok()?;
+                std::fs::rename(&part, &path).ok()?;
+                Some(Big { side: sq.width(), rgba: sq.into_raw(), path })
+            })();
+            if let Some(b) = made {
+                all.lock().unwrap_or_else(|e| e.into_inner()).insert(key, Some(std::sync::Arc::new(b)));
+                crate::wake::Wake.repaint();
+            }
+        });
+        None
+    }
+
+    /// Whether `id`'s full-size cover is here.
+    pub fn has_big(&self, id: i64) -> bool {
+        self.big.lock().unwrap_or_else(|e| e.into_inner()).get(&id).is_some_and(|b| b.is_some())
+    }
+
+    /// Let the stage's big covers go but those of `keep` (they are a few MB each).
+    pub fn keep_big(&mut self, keep: &[i64]) {
+        let mut all = self.big.lock().unwrap_or_else(|e| e.into_inner());
+        if all.len() > 16 {
+            all.retain(|id, b| keep.contains(id) || b.is_none());
+        }
     }
 }

@@ -161,6 +161,24 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
         ],
     ));
 
+    // in the background
+    #[cfg(target_os = "linux")]
+    {
+        col = col.child(group(
+            "In the Background",
+            vec![row(
+                "computer",
+                INDIGO,
+                "Keep playing with the lid closed",
+                "While music plays the laptop stays awake when shut. Closing the window plays on; the menu bar's WetOwl icon brings it back",
+                switch("st-lid", crate::background::lid_awake(), window, |on, window, _| {
+                    crate::background::set_lid_awake(on);
+                    window.refresh();
+                }),
+            )],
+        ));
+    }
+
     // sound
     let outputs: Vec<String> = audio.outputs.iter().map(|o| o.name.clone()).collect();
     let chosen = prefs.route.master.clone();
@@ -188,12 +206,15 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
                     .items_center()
                     .gap(px(10.))
                     .child(button("st-eq-open", None, "Edit…").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Equalizer, cx))))
-                    .child(switch("st-eq", eq_on, window).on_click(cx.listener(|this, _, _, cx| {
-                        let mut d = lock(&this.desk);
-                        let p = d.audio_view().prefs;
-                        d.set_listen_eq(!p.eq_on, p.eq_gains, p.eq_preamp, &p.eq_preset);
-                        cx.notify();
-                    }))),
+                    .child({
+                        let desk = this.desk.clone();
+                        switch("st-eq", eq_on, window, move |on, window, _| {
+                            let mut d = lock(&desk);
+                            let p = d.audio_view().prefs;
+                            d.set_listen_eq(on, p.eq_gains, p.eq_preamp, &p.eq_preset);
+                            window.refresh();
+                        })
+                    }),
             ),
             row(
                 "preferences-system",

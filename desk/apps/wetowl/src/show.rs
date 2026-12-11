@@ -153,8 +153,8 @@ fn big_picture(this: &mut WetOwl, v: &StageView, board: Option<&ShowBoard>, l: L
         (true, _) if v.blackout => ("system-shutdown", HOT, "Blackout"),
         (true, _) if v.freeze => ("weather-snow", WARM, "Frozen"),
         (true, _) => ("", 0xE5202A, "Live"),
-        (false, true) => ("video-display", WARM, "Starting"),
-        _ => ("video-display", l.muted, "Closed"),
+        (false, true) => ("weather-clear", WARM, "Starting"),
+        _ => ("weather-clear", l.muted, "Closed"),
     };
     let look_words = match (on, v.untold) {
         (true, true) => "an older stage: it says nothing of its look".to_owned(),
@@ -179,11 +179,11 @@ fn big_picture(this: &mut WetOwl, v: &StageView, board: Option<&ShowBoard>, l: L
         .flex()
         .gap(px(8.))
         .children(full.map(|f| glass(l).child(words(f, 10.5, 0xb0b0b8))))
-        .child(glass(l).id("show-stage-open").cursor_pointer().child(symbol("video-display", 12., 0xffffff)).child(words(if open { "Close the stage" } else { "Open the stage" }, 11., 0xffffff)).on_click(cx.listener(move |this, _, _, cx| {
+        .when(open, |d| d.child(glass(l).id("show-stage-open").cursor_pointer().child(symbol("weather-clear", 12., 0xffffff)).child(words(if open { "Close the stage" } else { "Open the stage" }, 11., 0xffffff)).on_click(cx.listener(move |this, _, _, cx| {
             let mut d = lock(&this.desk);
             if open { d.close_stage() } else { d.open_stage() }
             cx.notify();
-        })));
+        }))));
     let foot = (on && board.is_some()).then(|| {
         let b = board.unwrap();
         let k = (b.bars_on.rem_euclid(16) as f32 + 1.0) / 16.0;
@@ -207,8 +207,9 @@ fn big_picture(this: &mut WetOwl, v: &StageView, board: Option<&ShowBoard>, l: L
         let (say, ink) = match (&v.trouble, v.starting) {
             (Some(why), _) => (why.clone(), WARM),
             (None, true) => ("The stage window is opening…".to_owned(), l.muted),
-            (None, false) => ("The show plays in a window of its own".to_owned(), 0xc0c0c8),
+            (None, false) => ("The stage is closed".to_owned(), 0xe0e0e6),
         };
+        let closed = !v.starting && !on;
         div()
             .absolute()
             .inset_0()
@@ -216,9 +217,11 @@ fn big_picture(this: &mut WetOwl, v: &StageView, board: Option<&ShowBoard>, l: L
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(16.))
-            .child(div().text_size(px(16.)).text_color(c(ink)).child(say))
-            .when(!v.starting && !on, |d| {
+            .gap(px(12.))
+            .when(closed, |d| d.child(symbol("weather-clear", 40., 0x707078)))
+            .child(div().text_size(px(17.)).font_weight(FontWeight::SEMIBOLD).text_color(c(ink)).child(say))
+            .when(closed && v.trouble.is_none(), |d| d.child(div().text_size(px(13.)).text_color(c(0x9a9aa2)).child("The show plays in a window of its own, here or on a second screen")))
+            .when(closed, |d| {
                 d.child(button("show-open-big", "OPEN THE STAGE", true, OK, l).w(px(190.)).h(px(40.)).on_click(cx.listener(|this, _, _, cx| {
                     lock(&this.desk).open_stage();
                     cx.notify();

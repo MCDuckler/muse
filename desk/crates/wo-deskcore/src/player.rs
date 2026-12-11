@@ -93,6 +93,8 @@ pub struct PlayerView {
     pub fade: f64,
     /// Up next: (index in the list, record), in the order they will play.
     pub upcoming: Vec<(usize, Record)>,
+    /// The ones before it in the list, nearest first (eight at most).
+    pub previous: Vec<(usize, Record)>,
 }
 
 impl Player {
@@ -188,6 +190,41 @@ impl Desk {
         self.set.playing = false;
         self.auto = true;
         self.play_at(first);
+    }
+
+    /// The list playing in order handed to the Auto DJ: what was still to come of it at the
+    /// head of the queue (before what was queued), mixed from now (beatmatched, its own
+    /// moves) instead of plainly faded. Nothing heard changes.
+    pub fn mix_list(&mut self) {
+        let Some(p) = self.player.take() else { return };
+        let on: Vec<i64> = self.slots.iter().map(|s| s.record.id).collect();
+        let mut q: Vec<Record> = vec![];
+        let mut i = p.at;
+        while let Some(j) = p.after(i) {
+            if j == p.at || q.len() >= p.list.len() {
+                break;
+            }
+            let r = &p.list[j];
+            if r.playable() && !on.contains(&r.id) && !q.iter().any(|x| x.id == r.id) {
+                q.push(r.clone());
+            }
+            i = j;
+        }
+        let n = q.len();
+        for r in std::mem::take(&mut self.hand_queue) {
+            if !q.iter().any(|x| x.id == r.id) {
+                q.push(r);
+            }
+        }
+        self.hand_queue = q;
+        // the plain fade planned for the list, not begun: planned again, mixed this time
+        let to = 1 - self.master;
+        if self.mix.as_ref().is_none_or(|m| !m.started) && !self.engine.deck(DeckId::new(to).unwrap()).read().playing {
+            self.mix = None;
+        }
+        self.note(LogKind::Hand, format!("Mixing {}: {n} records queued", p.name));
+        self.set_auto(true);
+        self.queue_shown();
     }
 
     /// Back to the Auto DJ choosing (and mixing) for itself.
@@ -381,6 +418,20 @@ impl Desk {
                 }
                 v
             },
+            previous: {
+                let mut v = Vec::new();
+                let mut i = at;
+                while v.len() < 8 {
+                    match p.before(i) {
+                        Some(j) => {
+                            v.push((j, p.list[j].clone()));
+                            i = j;
+                        }
+                        None => break,
+                    }
+                }
+                v
+            },
         })
     }
 
@@ -444,6 +495,12 @@ impl Desk {
         {
             self.finish_mix(from, to);
         }
+    }
+
+    /// The booth mixing by itself (no list playing, a deck on): the media keys must not stop
+    /// the room or start a list over the decks.
+    pub fn booth_mixing(&self) -> bool {
+        self.player.is_none() && (0..2).any(|i| self.engine.deck(DeckId::new(i).unwrap()).read().playing)
     }
 
     pub fn list_toggle_play(&mut self) {

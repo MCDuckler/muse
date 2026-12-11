@@ -27,3 +27,21 @@ pub fn set_look(rekordbox: bool) {
         let _ = std::fs::rename(tmp, f);
     }
 }
+
+/// A word kept in app.json under `key` (the albums' view...).
+pub fn word(key: &str) -> Option<String> {
+    read().get(key).and_then(|v| v.as_str()).map(str::to_owned)
+}
+
+pub fn set_word(key: &str, value: &str) {
+    let Some(f) = file() else { return };
+    let mut v = read();
+    v[key] = serde_json::json!(value);
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = f.with_extension("json.new");
+    if std::fs::write(&tmp, serde_json::to_vec_pretty(&v).unwrap_or_default()).is_ok() {
+        let _ = std::fs::rename(tmp, f);
+    }
+}

@@ -26,16 +26,26 @@ impl Desk {
         self.queue_shown();
     }
 
+    /// A record at the head of the queue: the Auto DJ's next pick (after the mix planned).
+    pub fn queue_next(&mut self, r: Record) {
+        self.hand_queue.retain(|x| x.id != r.id);
+        self.note(LogKind::Hand, format!("Next: {}", r.title));
+        self.hand_queue.insert(0, r);
+        self.queue_shown();
+    }
+
     pub fn queue_remove(&mut self, id: i64) {
         self.hand_queue.retain(|x| x.id != id);
         self.queue_shown();
     }
 
     /// The queue shelf, where it is open, shows the queue as it is now.
-    fn queue_shown(&mut self) {
-        if self.library.shelf == Shelf::Queue {
-            self.library.rows = self.hand_queue.clone();
-            self.library.total = self.hand_queue.len() as i64;
+    pub(crate) fn queue_shown(&mut self) {
+        for lib in [&mut self.library, &mut self.parked] {
+            if lib.shelf == Shelf::Queue {
+                lib.rows = self.hand_queue.clone();
+                lib.total = self.hand_queue.len() as i64;
+            }
         }
         self.changes += 1;
     }

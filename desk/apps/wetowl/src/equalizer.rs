@@ -214,12 +214,15 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         .child(h1("Equalizer").text_size(px(28.)))
         .child(div().flex_1())
         .child(preset_menu)
-        .child(lumen_ui::controls::switch("eq-on", on, window).on_click(cx.listener(move |this, _, _, cx| {
-            let mut d = lock(&this.desk);
-            let p = d.audio_view().prefs;
-            d.set_listen_eq(!p.eq_on, p.eq_gains, p.eq_preamp, &p.eq_preset);
-            cx.notify();
-        })));
+        .child({
+            let desk = this.desk.clone();
+            lumen_ui::controls::switch("eq-on", on, window, move |on, window, _| {
+                let mut d = lock(&desk);
+                let p = d.audio_view().prefs;
+                d.set_listen_eq(on, p.eq_gains, p.eq_preamp, &p.eq_preset);
+                window.refresh();
+            })
+        });
 
     let labels = div().flex().children(EQ_HZ.iter().zip(gains).map(|(hz, g)| {
         div().flex_1().flex().flex_col().items_center().child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(label(*hz))).child(dim(format!("{g:+.1}"), 11.))

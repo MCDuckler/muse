@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, Pixels, ScrollHandle, SharedString, Stateful, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
     uniform_list,
 };
 use lumen_ui::controls::{symbol, tip};
@@ -24,6 +24,7 @@ use crate::booth::{LIT, Look, button, look, words};
 use crate::paint::{self, MONO, c, c_a, fx, mix, poly, rect, vline};
 use crate::wave::{self, Anchor, Columns, R};
 use crate::{WetOwl, lock};
+use lumen_ui::chrome;
 
 /// A row's height.
 const ROW: f32 = 18.0;
@@ -147,7 +148,6 @@ pub struct Crate {
     pub cursor: usize,
     pub scroll: UniformListScrollHandle,
     found_scroll: UniformListScrollHandle,
-    tree_scroll: ScrollHandle,
     /// In the house, elsewhere, lists (a search's tabs).
     found_tab: usize,
     similar_fresh: u8,
@@ -197,7 +197,6 @@ impl Crate {
             cursor: 0,
             scroll: UniformListScrollHandle::new(),
             found_scroll: UniformListScrollHandle::new(),
-            tree_scroll: ScrollHandle::new(),
             found_tab: 0,
             similar_fresh: 50,
             usb_sign_in: false,
@@ -241,6 +240,18 @@ pub enum Op {
     Open,
     Take,
     CopyLink,
+    /// A shelf from the browser's title menu.
+    Shelf(ShelfPick),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum ShelfPick {
+    All,
+    Fits,
+    Queue,
+    Similar,
+    Check,
+    Playlist(i64),
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -249,6 +260,19 @@ pub struct CrateDo(pub Op);
 
 impl WetOwl {
     pub fn on_crate_do(&mut self, a: &CrateDo, _: &mut Window, cx: &mut Context<Self>) {
+        if let Op::Shelf(pick) = a.0 {
+            return match pick {
+                ShelfPick::All => self.open_shelf_clean(Shelf::All, cx),
+                ShelfPick::Fits => self.open_fits(cx),
+                ShelfPick::Queue => self.open_shelf_clean(Shelf::Queue, cx),
+                ShelfPick::Similar => self.open_similar(self.crate_.similar_fresh, cx),
+                ShelfPick::Check => self.open_shelf_clean(Shelf::Check, cx),
+                ShelfPick::Playlist(id) => {
+                    let name = lock(&self.desk).crate_library().playlists.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_default();
+                    self.open_shelf_clean(Shelf::Playlist { id, name }, cx)
+                }
+            };
+        }
         let mut d = lock(&self.desk);
         let said = match (a.0, self.crate_.menu_rec.clone(), self.crate_.menu_found.clone()) {
             (Op::Queue, Some(r), _) => {
@@ -334,7 +358,8 @@ impl WetOwl {
         self.open_shelf_clean(s, cx);
     }
 
-    fn open_shelf_clean(&mut self, s: Shelf, cx: &mut Context<Self>) {
+    pub(crate) fn open_shelf_clean(&mut self, s: Shelf, cx: &mut Context<Self>) {
+        self.booth.room = crate::booth::Room::Performance;
         self.crate_.input.update(cx, |i, cx| i.set_text("", cx));
         self.crate_.typed_at = None;
         self.crate_.searched.clear();
@@ -402,14 +427,16 @@ impl WetOwl {
         dy
     }
 
-    fn open_fits(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn open_fits(&mut self, cx: &mut Context<Self>) {
+        self.booth.room = crate::booth::Room::Performance;
         self.crate_.input.update(cx, |i, cx| i.set_text("", cx));
         self.crate_.searched.clear();
         lock(&self.desk).open_fits();
         cx.notify();
     }
 
-    fn open_similar(&mut self, fresh: u8, cx: &mut Context<Self>) {
+    pub(crate) fn open_similar(&mut self, fresh: u8, cx: &mut Context<Self>) {
+        self.booth.room = crate::booth::Room::Performance;
         self.crate_.input.update(cx, |i, cx| i.set_text("", cx));
         self.crate_.searched.clear();
         self.crate_.similar_fresh = fresh;
@@ -539,9 +566,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> Any
     controller(this, cx);
     this.crate_.cursor = this.crate_.cursor.min(this.crate_.rows.len().saturating_sub(1));
 
-    let tree = tree(this, k, cx);
-    let main = main(this, snap, &text, k, cx);
-    div().size_full().flex().child(tree).child(div().w(px(1.)).my(px(8.)).bg(c(k.l.line))).child(main).into_any_element()
+    main(this, snap, &text, k, cx).into_any_element()
 }
 
 /// A controller's browse moves the cursor (or the tree's mark), its LOAD loads the row under
@@ -584,42 +609,58 @@ fn controller(this: &mut WetOwl, cx: &mut Context<WetOwl>) {
 
 // ---- the tree ----
 
-fn section(w: &'static str, k: Ink) -> Div {
-    div().px(px(12.)).pt(px(10.)).pb(px(4.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(c(k.l.muted)).child(w.to_uppercase())
+/// A shelf of the crate in the window's sidebar (Perform): its symbol, name and count; the
+/// shelf open is marked in the accent (the room keeps the sidebar's one selection); a
+/// controller's browse marks its row with a ring.
+fn shelf_item(id: impl Into<gpui::ElementId>, sym: &'static str, name: String, n: String, on: bool, marked: bool, indent: f32) -> Stateful<Div> {
+    shelf_item_art(id, sym, None, name, n, on, marked, indent)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn shelf_row(id: impl Into<gpui::ElementId>, name: String, n: String, on: bool, marked: bool, indent: f32, sym: Option<&'static str>, k: Ink) -> Stateful<Div> {
-    let l = k.l;
+fn shelf_item_art(id: impl Into<gpui::ElementId>, sym: &'static str, art: Option<std::path::PathBuf>, name: String, n: String, on: bool, marked: bool, indent: f32) -> Stateful<Div> {
+    let p = pal();
+    let icon = match art {
+        Some(path) => gpui::img(path).size(px(18.)).rounded(px(4.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+        None => symbol(sym, if indent > 0. { 13. } else { 15. }, if on { p.accent } else { p.text_dim }),
+    };
     div()
         .id(id)
-        .h(px(24.))
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(6.))
-        .pl(px(12. + indent))
-        .pr(px(10.))
-        .when(on, |d| d.bg(c(k.selected)))
-        .when(!on, |d| d.hover(|s| s.bg(c(mix(l.panel, l.text, 0.05)))))
-        .when(marked, |d| d.border_1().border_color(c(LIT)))
-        .children(sym.map(|s| symbol(s, 11., if on { 0xffffff } else { l.muted })))
-        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(if on { 0xffffff } else { l.text })).child(name))
-        .child(words(n, 10.5, if on { 0xffffff } else { l.muted }).font_family(MONO))
+        .gap(px(8.))
+        .h(px(28.))
+        .mx(px(10.))
+        .pl(px(8. + indent))
+        .pr(px(8.))
+        .rounded(px(8.))
+        .text_size(px(13.))
+        .cursor_pointer()
+        .when(on, |d| d.bg(gpui::rgba(p.hover)))
+        .when(!on, |d| d.hover(|s| s.bg(gpui::rgba(p.hover))))
+        .when(marked, |d| d.border_1().border_color(gpui::rgb(p.accent)))
+        .child(div().flex_none().size(px(16.)).flex().items_center().justify_center().child(icon))
+        .child(div().flex_1().min_w_0().truncate().text_color(gpui::rgb(if on { p.accent } else { p.text })).when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).child(name))
+        .child(div().flex_none().text_size(px(11.)).text_color(gpui::rgb(p.text_dim)).child(n))
 }
 
-fn tree(this: &mut WetOwl, k: Ink, cx: &mut Context<WetOwl>) -> Div {
-    let l = k.l;
+/// The crate's shelves for the window's sidebar while performing: the collection (all, fits
+/// the master, up next, similar, check by ear), the sticks with their playlists, the house's
+/// playlists, the histories; signed out, the sticks or the sign-in. A click opens the shelf
+/// in the browser (and shows the decks).
+pub fn sidebar_shelves(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Vec<AnyElement> {
     let d = lock(&this.desk);
-    let house = d.house().map(|(s, u)| (s.to_owned(), u.map(str::to_owned)));
-    let lib = d.library();
-    let (shelf, total, lists, sticks, signing) = (lib.shelf.clone(), lib.total, lib.playlists.iter().filter(|p| p.items > 0).cloned().collect::<Vec<_>>(), lib.sticks.clone(), lib.signing_in);
+    let house = d.house().is_some();
+    let lib = d.crate_library();
+    let (shelf, total, lists, sticks, signing) = (lib.shelf.clone(), lib.total, lib.playlists.iter().filter(|p| p.items > 0 && p.kind.as_deref() != Some("station")).cloned().collect::<Vec<_>>(), lib.sticks.clone(), lib.signing_in);
     let error = lib.error.clone();
     let queued = d.queue().len();
     let days = d.history_days().to_vec();
     drop(d);
     let mark = this.crate_.tree_on.then(|| this.crate_.tree_rows.get(this.crate_.tree_at).map(|r| r.0)).flatten();
-    let col = div().w(px(200.)).flex_none().h_full().flex().flex_col().overflow_hidden();
+    let deck_room = this.booth.room == crate::booth::Room::Performance;
+    // only marked while the decks (and their browser) show
+    let on = |b: bool| b && deck_room;
     // the sticks' rows (each stick, then its playlists) and the histories
     let mut usb: Vec<(i64, Shelf, String, usize, bool)> = vec![];
     for (i, s) in sticks.iter().enumerate() {
@@ -629,96 +670,102 @@ fn tree(this: &mut WetOwl, k: Ink, cx: &mut Context<WetOwl>) -> Div {
             usb.push((base - 1 - j as i64, Shelf::Usb { root: s.root.clone(), stick: s.name.clone(), playlist: Some((*id, name.clone())) }, name.clone(), *n, true));
         }
     }
-    let hist: Vec<(i64, Shelf, String, usize, bool)> = days.iter().enumerate().map(|(i, (day, n))| (-5_000_000 - i as i64, Shelf::History { day: day.clone() }, format!("HISTORY {day}"), *n, true)).collect();
-    let stick_row = |e: &(i64, Shelf, String, usize, bool), cx: &mut Context<WetOwl>| {
+    let hist: Vec<(i64, Shelf, String, usize, bool)> = days.iter().enumerate().map(|(i, (day, n))| (-5_000_000 - i as i64, Shelf::History { day: day.clone() }, day.clone(), *n, true)).collect();
+    let row = |e: &(i64, Shelf, String, usize, bool), sym: &'static str, cx: &mut Context<WetOwl>| {
         let s = e.1.clone();
-        shelf_row(("tree", e.0 as u64), e.2.clone(), e.3.to_string(), shelf == e.1, mark == Some(e.0), if e.4 { 14. } else { 0. }, (!e.4).then_some("drive-removable-media"), k).on_click(cx.listener(move |this, _, _, cx| this.open_shelf_clean(s.clone(), cx)))
+        shelf_item(("shelf", e.0 as u64), if e.4 && sym == "drive-removable-media" { "view-queue" } else { sym }, e.2.clone(), e.3.to_string(), on(shelf == e.1), mark == Some(e.0), if e.4 && sym == "drive-removable-media" { 14. } else { 0. })
+            .on_click(cx.listener(move |this, _, _, cx| this.open_shelf_clean(s.clone(), cx)))
+            .into_any_element()
     };
-    let Some((server, user)) = house else {
+    let mut out: Vec<AnyElement> = vec![];
+    if !house {
         if sticks.is_empty() || this.crate_.usb_sign_in {
             this.crate_.tree_rows.clear();
             this.crate_.tree_on = false;
-            return col.child(sign_in(this, signing, error, !sticks.is_empty(), k, cx));
+            out.push(sign_in(this, signing, error, !sticks.is_empty(), ink(), cx).into_any_element());
+            return out;
         }
-        // the sticks' shelves, and the way to the house's sign-in
         this.crate_.tree_rows = usb.iter().chain(hist.iter()).map(|e| (e.0, TreeEntry::Open(e.1.clone()))).collect();
-        let list = div().id("tree-usb").flex_1().min_h_0().overflow_y_scroll().track_scroll(&this.crate_.tree_scroll).flex().flex_col().children(usb.iter().chain(hist.iter()).map(|e| stick_row(e, cx)).collect::<Vec<_>>());
-        return col.child(section("USB", k)).child(list).child(div().h(px(1.)).mx(px(10.)).bg(c(l.line))).child(
-            div().p(px(8.)).child(button("usb-sign-in", "Sign in to the house", false, LIT, l).h(px(26.)).gap(px(6.)).tooltip(tip("The house's records beside the stick's")).on_click(cx.listener(|this, _, _, cx| {
-                this.crate_.usb_sign_in = true;
-                cx.notify();
-            }))),
+        out.push(chrome::sidebar_section("USB", false).into_any_element());
+        out.extend(usb.iter().map(|e| row(e, "drive-removable-media", cx)));
+        if !hist.is_empty() {
+            out.push(chrome::sidebar_section("History", false).into_any_element());
+            out.extend(hist.iter().map(|e| row(e, "document-open-recent", cx)));
+        }
+        out.push(
+            div()
+                .px(px(18.))
+                .pt(px(10.))
+                .child(lumen_ui::controls::button("usb-sign-in", Some("user-home"), "Sign in to the house").tooltip(tip("The house's records beside the stick's")).on_click(cx.listener(|this, _, _, cx| {
+                    this.crate_.usb_sign_in = true;
+                    cx.notify();
+                })))
+                .into_any_element(),
         );
-    };
+        return out;
+    }
     let mut rows: Vec<(i64, TreeEntry)> = vec![(-1, TreeEntry::Open(Shelf::All)), (-2, TreeEntry::Fits), (-3, TreeEntry::Open(Shelf::Queue)), (-4, TreeEntry::Similar), (-5, TreeEntry::Open(Shelf::Check))];
     rows.extend(usb.iter().map(|e| (e.0, TreeEntry::Open(e.1.clone()))));
     rows.extend(lists.iter().map(|p| (p.id, TreeEntry::Open(Shelf::Playlist { id: p.id, name: p.name.clone() }))));
     rows.extend(hist.iter().map(|e| (e.0, TreeEntry::Open(e.1.clone()))));
     this.crate_.tree_rows = rows;
-    if std::mem::take(&mut this.crate_.tree_scroll_to) {
-        // the body's children: the library (one), the playlists' head, then a row each
-        let at = this.crate_.tree_at;
-        if at >= 5 {
-            this.crate_.tree_scroll.scroll_to_item(at - 5 + 2);
-        } else {
-            this.crate_.tree_scroll.scroll_to_item(0);
-        }
-    }
-    let fixed = |id: i64, name: &str, n: String, on: bool, cx: &mut Context<WetOwl>, go: Box<dyn Fn(&mut WetOwl, &mut Context<WetOwl>)>| {
-        shelf_row(("tree", id as u64), name.to_string(), n, on, mark == Some(id), 0., None, k).on_click(cx.listener(move |this, _, _, cx| go(this, cx)))
+    let fixed = |id: i64, sym: &'static str, name: &str, n: String, lit: bool, cx: &mut Context<WetOwl>, go: Box<dyn Fn(&mut WetOwl, &mut Context<WetOwl>)>| {
+        shelf_item(("shelf", id as u64), sym, name.to_string(), n, on(lit), mark == Some(id), 0.).on_click(cx.listener(move |this, _, _, cx| go(this, cx))).into_any_element()
     };
-    let library = div()
-        .flex()
-        .flex_col()
-        .child(section("Library", k))
-        .child(fixed(-1, "All records", if shelf == Shelf::All { thousands(total) } else { String::new() }, shelf == Shelf::All, cx, Box::new(|this, cx| this.open_shelf_clean(Shelf::All, cx))))
-        .child(fixed(-2, "Fits the master", String::new(), matches!(shelf, Shelf::Fits { .. }), cx, Box::new(|this, cx| this.open_fits(cx))))
-        .child(fixed(-3, "Queue", if queued > 0 { queued.to_string() } else { String::new() }, shelf == Shelf::Queue, cx, Box::new(|this, cx| this.open_shelf_clean(Shelf::Queue, cx))))
-        .child(fixed(-4, "Similar", String::new(), matches!(shelf, Shelf::Similar { .. }), cx, Box::new(|this, cx| this.open_similar(this.crate_.similar_fresh, cx))))
-        .child(fixed(-5, "Check by ear", String::new(), shelf == Shelf::Check, cx, Box::new(|this, cx| this.open_shelf_clean(Shelf::Check, cx))));
-    let mut list_rows: Vec<AnyElement> = usb.iter().map(|e| stick_row(e, cx).into_any_element()).collect();
-    for p in &lists {
-        let on = matches!(&shelf, Shelf::Playlist { id, .. } if *id == p.id);
+    out.push(chrome::sidebar_section("Crate", false).into_any_element());
+    out.push(fixed(-1, "library-music", "All Records", if shelf == Shelf::All && total > 0 { thousands(total) } else { String::new() }, shelf == Shelf::All, cx, Box::new(|this, cx| this.open_shelf_clean(Shelf::All, cx))));
+    out.push(fixed(-2, "object-select", "Fits the Master", String::new(), matches!(shelf, Shelf::Fits { .. }), cx, Box::new(|this, cx| this.open_fits(cx))));
+    out.push(fixed(-3, "view-queue", "Up Next", if queued > 0 { queued.to_string() } else { String::new() }, shelf == Shelf::Queue, cx, Box::new(|this, cx| this.open_shelf_clean(Shelf::Queue, cx))));
+    out.push(fixed(-4, "radio", "Similar", String::new(), matches!(shelf, Shelf::Similar { .. }), cx, Box::new(|this, cx| this.open_similar(this.crate_.similar_fresh, cx))));
+    out.push(fixed(-5, "audio-headphones", "Check by Ear", String::new(), shelf == Shelf::Check, cx, Box::new(|this, cx| this.open_shelf_clean(Shelf::Check, cx))));
+    if !usb.is_empty() {
+        out.push(chrome::sidebar_section("USB", false).into_any_element());
+        out.extend(usb.iter().map(|e| row(e, "drive-removable-media", cx)));
+    }
+    if !lists.is_empty() {
+        out.push(chrome::sidebar_section("Playlists", false).into_any_element());
+    }
+    let arts: Vec<Option<std::path::PathBuf>> = {
+        let d = lock(&this.desk);
+        lists.iter().map(|p| p.cover_small().and_then(|u| this.covers.url(&d, &u))).collect()
+    };
+    for (p, art) in lists.iter().zip(arts) {
         let s = Shelf::Playlist { id: p.id, name: p.name.clone() };
-        list_rows.push(
-            shelf_row(("tree", p.id as u64), p.name.clone(), p.items.to_string(), on, mark == Some(p.id), 0., p.pinned.unwrap_or(false).then_some("view-pin"), k)
+        let sym = if p.pinned.unwrap_or(false) { "starred" } else { "view-queue" };
+        out.push(
+            shelf_item_art(("shelf", p.id as u64), sym, art, p.name.clone(), p.items.to_string(), on(matches!(&shelf, Shelf::Playlist { id, .. } if *id == p.id)), mark == Some(p.id), 0.)
                 .on_click(cx.listener(move |this, _, _, cx| this.open_shelf_clean(s.clone(), cx)))
                 .into_any_element(),
         );
     }
-    list_rows.extend(hist.iter().map(|e| stick_row(e, cx).into_any_element()));
-    let who = user.unwrap_or_else(|| server.trim_start_matches("https://").to_owned());
-    let initial = who.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default();
-    let foot = div()
-        .h(px(40.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .px(px(12.))
-        .border_t_1()
-        .border_color(c(l.line))
-        .child(div().size(px(20.)).rounded_full().bg(c(0x2E8BE6)).flex().items_center().justify_center().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(c(0xffffff)).child(initial))
-        .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(c(l.text)).child(who))
-        .child(
-            div()
-                .id("sign-out")
-                .size(px(24.))
-                .rounded(px(4.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(|s| s.bg(c(mix(l.panel, l.text, 0.08))))
-                .tooltip(tip(format!("Sign out of {server}")))
-                .child(symbol("system-log-out", 13., l.muted))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    lock(&this.desk).sign_out();
-                    cx.notify();
-                })),
-        );
-    // the shelves and the playlists scroll as one (the library's rows first)
-    col.child(div().id("tree-body").flex_1().min_h_0().overflow_y_scroll().track_scroll(&this.crate_.tree_scroll).flex().flex_col().child(library).child(section("Playlists", k)).children(list_rows))
-        .child(foot)
+    if !hist.is_empty() {
+        out.push(chrome::sidebar_section("History", false).into_any_element());
+        out.extend(hist.iter().map(|e| row(e, "document-open-recent", cx)));
+    }
+    out
+}
+
+/// The shelves as a menu (the browser's title, while the sidebar is hidden).
+fn shelf_menu(this: &mut WetOwl, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<WetOwl>) {
+    let d = lock(&this.desk);
+    let lib = d.crate_library();
+    let lists: Vec<_> = lib.playlists.iter().filter(|p| p.items > 0 && p.kind.as_deref() != Some("station")).map(|p| (p.id, p.name.clone())).collect();
+    let shelf = lib.shelf.clone();
+    drop(d);
+    let mut items = vec![
+        Item::new("All Records", CrateDo(Op::Shelf(ShelfPick::All))).checked(shelf == Shelf::All),
+        Item::new("Fits the Master", CrateDo(Op::Shelf(ShelfPick::Fits))).checked(matches!(shelf, Shelf::Fits { .. })),
+        Item::new("Up Next", CrateDo(Op::Shelf(ShelfPick::Queue))).checked(shelf == Shelf::Queue),
+        Item::new("Similar", CrateDo(Op::Shelf(ShelfPick::Similar))).checked(matches!(shelf, Shelf::Similar { .. })),
+        Item::new("Check by Ear", CrateDo(Op::Shelf(ShelfPick::Check))).checked(shelf == Shelf::Check),
+    ];
+    if !lists.is_empty() {
+        items.push(Item::Separator);
+    }
+    for (id, name) in lists.into_iter().take(40) {
+        items.push(Item::new(name, CrateDo(Op::Shelf(ShelfPick::Playlist(id)))).checked(matches!(&shelf, Shelf::Playlist { id: i, .. } if *i == id)));
+    }
+    menu::open(window, at, items, cx);
 }
 
 /// Signing in to the house: its address, a name, a password, or the WetOwl app's own sign-in
@@ -816,50 +863,56 @@ fn main(this: &mut WetOwl, snap: &Snapshot, text: &str, k: Ink, cx: &mut Context
     let loading = lib.loading;
     let related = d.related();
     drop(d);
-    this.crate_.input.update(cx, |_, _| {});
-    let search = div()
-        .id("crate-search")
-        .w(px(300.))
-        .h(px(24.))
+    // the shelf's title (a menu of the shelves while the sidebar is hidden), the master's
+    // related tracks, the count; the search is the sidebar's field
+    let (title, count) = match words_.rsplit_once(" · ") {
+        Some((t, n)) => (t.to_owned(), n.to_owned()),
+        None => (words_.clone(), String::new()),
+    };
+    let menu_on = !this.sidebar_shown();
+    let p = pal();
+    let title_el = div()
+        .id("crate-title")
         .flex()
         .items_center()
         .gap(px(6.))
-        .px(px(8.))
-        .rounded(px(3.))
-        .bg(c(l.well))
-        .border_1()
-        .border_color(c(l.line))
-        .text_size(px(12.))
-        .text_color(c(l.text))
-        .child(symbol("system-search", 12., l.muted))
-        .child(div().flex_1().min_w_0().overflow_hidden().child(this.crate_.input.clone()))
-        .when(!text.is_empty(), |d| {
-            d.child(div().id("search-clear").child(symbol("window-close", 11., l.muted)).on_click(cx.listener(|this, _, _, cx| {
-                this.crate_.input.update(cx, |i, cx| i.set_text("", cx));
-                cx.notify();
-            })))
-        })
-        .tooltip(tip(hint));
+        .min_w_0()
+        .px(px(6.))
+        .h(px(26.))
+        .rounded(px(7.))
+        .when(menu_on, |d| d.cursor_pointer().hover(|s| s.bg(gpui::rgba(p.hover))))
+        .child(div().min_w_0().truncate().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(c(l.text)).child(title))
+        .when(menu_on, |d| d.child(symbol("go-down", 11., l.muted)))
+        .when(!count.is_empty(), |d| d.child(div().flex_none().text_size(px(12.)).text_color(c(l.muted)).child(count)))
+        .when(menu_on, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| shelf_menu(this, e.position, window, cx))));
+    let clear = (!text.is_empty()).then(|| {
+        lumen_ui::controls::button("search-clear", Some("window-close"), "Clear Search").on_click(cx.listener(|this, _, _, cx| {
+            this.crate_.input.update(cx, |i, cx| i.set_text("", cx));
+            this.crate_.typed_at = Some(Instant::now() - std::time::Duration::from_secs(1));
+            cx.notify();
+        }))
+    });
+    let _ = hint;
     let head = div()
-        .h(px(36.))
+        .h(px(40.))
         .flex_none()
         .flex()
         .items_center()
         .gap(px(8.))
-        .px(px(10.))
-        .child(search)
+        .px(px(8.))
+        .child(title_el)
+        .child(div().flex_1())
+        .children(clear)
         .child(
-            button("crate-related", "MASTER", related, LIT, l)
-                .w(px(70.))
+            button("crate-related", if l.lumen { "Goes with Master" } else { "MASTER" }, related, LIT, l)
+                .px(px(10.))
                 .h(px(24.))
                 .tooltip(tip("Only the tracks that go with the master deck's: its key or the wheel's next, its tempo within 6 %  (SHIFT + LOAD 1)"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     lock(&this.desk).set_related(!related);
                     cx.notify();
                 })),
-        )
-        .child(div().flex_1())
-        .child(div().truncate().text_size(px(12.)).text_color(c(l.muted)).child(words_));
+        );
     let strip_on = (matches!(shelf, Shelf::Playlist { .. } | Shelf::Similar { .. } | Shelf::Check | Shelf::Search(_) | Shelf::Elsewhere(_)) && lock(&this.desk).house().is_some()) || matches!(shelf, Shelf::Usb { playlist: Some(_), .. });
     let strip = strip_on.then(|| strip(this, snap, &shelf, k, cx));
     let elsewhere = match &shelf {

@@ -64,7 +64,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     ("Decks", &[("1 2", "Play 1 / 2"), ("Q W", "Sync 1 / 2"), ("Z X", "Start 1 / 2 in step"), ("F G", "The bass off and on, 1 / 2"), ("[ ]", "A 16-beat loop on 1 / 2")]),
     ("Mixer and Auto DJ", &[("← →", "The crossfader"), ("⇧← ⇧→", "Nudge the master"), ("A", "The Auto DJ on and off"), ("M Space", "Mix now"), ("S N", "Not that: another record next"), ("P", "The plan: the move drawn out")]),
     ("Show", &[("H B", "A hit · the blackout"), (", .", "The scene before / after"), ("J", "Mosh into the next"), ("L V", "Hold the scene · freeze")]),
-    ("Booth", &[("?", "These keys"), ("Ctrl ,", "The settings"), ("C", "The stage and the Auto DJ folded away"), ("E", "The effects"), ("+ −", "The waveforms zoomed in / out"), ("↑ ↓ ↵", "The browser's rows · load"), ("Ctrl F", "Search the browser"), ("Esc", "Close what is over the page")]),
+    ("Booth", &[("Ctrl 1 2", "Listen · Perform"), ("?", "These keys"), ("Ctrl ,", "The settings"), ("C", "The stage and the Auto DJ folded away"), ("E", "The effects"), ("+ −", "The waveforms zoomed in / out"), ("↑ ↓ ↵", "The browser's rows · load"), ("Ctrl F", "Search the crate (the sidebar's field)"), ("Esc", "Close what is over the page")]),
 ];
 
 /// A menu's choice on the settings page (a sound output, a pair).
@@ -187,7 +187,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
 // ---- small parts ----
 
 fn section(w: &str, l: Look) -> Div {
-    div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(l.muted)).child(w.to_uppercase())
+    div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(c(l.muted)).child(crate::booth::heading(w))
 }
 
 fn faint(s: impl Into<SharedString>, l: Look) -> Div {

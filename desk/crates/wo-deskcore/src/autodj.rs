@@ -237,7 +237,7 @@ impl Desk {
         self.mind.ask_turn += 1;
         let turn = self.mind.ask_turn;
         self.mind.asking = Some(turn);
-        let source = match &self.library.shelf {
+        let source = match &self.crate_library().shelf {
             Shelf::Playlist { id, .. } => serde_json::json!({ "playlists": [id] }),
             _ => serde_json::json!({ "library": true }),
         };

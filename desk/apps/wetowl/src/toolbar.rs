@@ -12,26 +12,38 @@ use crate::{Page, WetOwl, lock};
 
 /// The transport capsule: back, play / pause, next.
 pub fn transport(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
-    let playing = snap.player.as_ref().is_some_and(|p| p.playing);
+    let mixing = booth_mixing(snap);
+    let playing = snap.player.as_ref().is_some_and(|p| p.playing) || mixing;
     let has = snap.player.is_some();
+    let planned = snap.mix.as_ref().is_some_and(|m| !m.mixing);
     capsule("tb-transport")
         .child(capsule_button("tb-back", "media-skip-backward", has, false).on_click(cx.listener(|this, _, _, cx| this.t_back(cx))))
-        .child(capsule_button("tb-play", if playing { "media-playback-pause" } else { "media-playback-start" }, true, false).on_click(cx.listener(|this, _, _, cx| this.t_toggle(cx))))
-        .child(capsule_button("tb-next", "media-skip-forward", has, false).on_click(cx.listener(|this, _, _, cx| this.t_next(cx))))
+        .child(
+            capsule_button("tb-play", if playing { "media-playback-pause" } else { "media-playback-start" }, !mixing, false)
+                .when(mixing, |b| b.tooltip(tip("The booth is mixing: it keeps playing (Perform takes the decks)")))
+                .on_click(cx.listener(|this, _, _, cx| this.t_toggle(cx))),
+        )
+        .child(
+            capsule_button("tb-next", "media-skip-forward", has || (mixing && planned), false)
+                .when(mixing, |b| b.tooltip(tip("Mix now: the next record comes in on the next bar")))
+                .on_click(cx.listener(|this, _, _, cx| this.t_next(cx))),
+        )
         .when(this.link.jam.is_some(), |d| d.child(div().px(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal().accent)).child("JAM")))
         .into_any_element()
 }
 
 const LCD_H: f32 = 40.;
+/// The LCD's width where there is room (the booth's the same).
+pub const LCD_W: f32 = 520.;
 
 /// The LCD: what plays, or the owl's note when nothing does.
 pub fn lcd(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     let base = div()
         .id("tb-lcd")
         .relative()
-        .flex_1()
+        .flex_shrink(1.)
+        .w(px(LCD_W))
         .min_w(px(260.))
-        .max_w(px(620.))
         .h(px(LCD_H))
         .rounded(px(10.))
         .overflow_hidden()
@@ -43,6 +55,9 @@ pub fn lcd(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Con
         .child(glass::region_live(10.0, glass::Material::Control, "tb-lcd".into()));
     let base = lumen_ui::interact::attach(base, "tb-lcd".into());
     let Some(p) = snap.player.clone() else {
+        if booth_mixing(snap) {
+            return mixing_lcd(this, snap, base, cx);
+        }
         return base.justify_center().child(symbol("audio-x-generic", 18., pal().text_dim)).into_any_element();
     };
     let path = this.covers.get(&mut lock(&this.desk), &p.record);
@@ -154,6 +169,58 @@ pub fn lcd(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Con
     .into_any_element()
 }
 
+/// No list playing, a deck playing: the booth mixes (the Auto DJ, or hands).
+pub fn booth_mixing(snap: &Snapshot) -> bool {
+    snap.player.is_none() && snap.decks.iter().any(|d| d.playing)
+}
+
+/// The LCD while the booth mixes: the record the room hears, and the way to the decks.
+fn mixing_lcd(this: &mut WetOwl, snap: &Snapshot, base: gpui::Stateful<Div>, cx: &mut Context<WetOwl>) -> AnyElement {
+    let m = snap.decks.iter().position(|d| d.master).unwrap_or(0);
+    let d = &snap.decks[m];
+    let path = this.covers.get(&mut lock(&this.desk), &d.record);
+    let frac = if d.length > 0.0 { (d.heard / d.length) as f32 } else { 0.0 };
+    let what = if snap.auto { "The Auto DJ is mixing" } else { "Mixing by hand" };
+    base.child(div().flex_none().pl(px(4.)).child(crate::music::cover(path, &d.record, 30., 5.)))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .child(div().max_w_full().truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(d.record.title.clone()))
+                .child(div().max_w_full().truncate().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(d.record.artist.clone())),
+        )
+        .child(
+            div()
+                .id("tb-to-booth")
+                .flex_none()
+                .h(px(22.))
+                .px(px(8.))
+                .mr(px(4.))
+                .rounded_full()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .cursor_pointer()
+                .bg(rgba(pal().hover))
+                .hover(|s| s.bg(rgba(pal().pressed)))
+                .text_size(px(11.))
+                .text_color(rgb(pal().accent))
+                .child(symbol("media-optical", 12., pal().accent))
+                .child("Booth")
+                .tooltip(tip(format!("{what}: open the decks")))
+                .on_click(cx.listener(|this, _, _, cx| this.set_posture(crate::Posture::Perform, cx))),
+        )
+        .child(
+            div().absolute().left(px(48.)).right(px(70.)).bottom(px(2.)).h(px(2.)).rounded_full().bg(rgba(pal().pressed)).child(div().h_full().w(gpui::relative(frac.clamp(0.0, 1.0))).rounded_full().bg(rgb(pal().text_dim))),
+        )
+        .into_any_element()
+}
+
 /// The right end: the volume, then words / up next / devices / equalizer.
 pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     let on_now = this.page == Page::NowPlaying;
@@ -180,8 +247,8 @@ pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
         )
         .child(
             capsule("tb-side")
-                .child(capsule_button("tb-lyrics", "lyrics", true, on_now && side == crate::nowplaying::Side::Lyrics).tooltip(tip("Lyrics")).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::Lyrics, cx))))
-                .child(capsule_button("tb-queue", "view-list", true, on_now && side == crate::nowplaying::Side::UpNext).tooltip(tip("Playing Next")).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::UpNext, cx))))
+                .child(capsule_button("tb-lyrics", "lyrics", true, on_now && this.now_panel() && side == crate::nowplaying::Side::Lyrics).tooltip(tip("Lyrics")).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::Lyrics, cx))))
+                .child(capsule_button("tb-queue", "view-list", true, on_now && this.now_panel() && side == crate::nowplaying::Side::UpNext).tooltip(tip("Playing Next")).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::UpNext, cx))))
                 .child(capsule_button("tb-devices", "airplay", true, this.link.devices_open || this.link.jam.is_some()).tooltip(tip("Devices")).on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx))))
                 .child(capsule_button("tb-eq", "equalizer", true, eq_on).tooltip(tip("Equalizer")).on_click(cx.listener(|this, _, _, cx| {
                     let to = if this.page == Page::Equalizer { this.back_page.clone().unwrap_or(Page::ListenNow) } else { Page::Equalizer };
@@ -189,21 +256,4 @@ pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
                 }))),
         )
         .into_any_element()
-}
-
-/// The search field at the top of the sidebar (Tahoe's Music keeps it there).
-pub fn sidebar_search(this: &WetOwl) -> Div {
-    div()
-        .flex_none()
-        .mx(px(10.))
-        .mb(px(8.))
-        .h(px(28.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px(px(8.))
-        .rounded(px(8.))
-        .bg(rgba(pal().hover))
-        .child(symbol("system-search", 14., pal().text_dim))
-        .child(div().flex_1().min_w_0().overflow_hidden().text_size(px(13.)).child(this.search.clone()))
 }

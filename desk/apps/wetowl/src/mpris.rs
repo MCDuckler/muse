@@ -243,7 +243,8 @@ impl Player {
 #[zbus::interface(name = "org.mpris.MediaPlayer2.Player")]
 impl Player {
     fn next(&self) {
-        self.with(|d| d.list_next());
+        // the booth mixing: next = the next record in now (as the toolbar's button)
+        self.with(|d| if d.booth_mixing() { d.mix_now() } else { d.list_next() });
     }
     fn previous(&self) {
         self.with(|d| d.list_back());
@@ -252,13 +253,14 @@ impl Player {
         self.with(|d| d.list_set_playing(false));
     }
     fn play_pause(&self) {
-        self.with(|d| if d.player().is_some() { d.list_toggle_play() } else { d.play_shelf(None) });
+        // the booth mixing: a headset's key never stops the room or loads a list over it
+        self.with(|d| if d.player().is_some() { d.list_toggle_play() } else if !d.booth_mixing() { d.play_shelf(None) });
     }
     fn stop(&self) {
         self.with(|d| d.list_set_playing(false));
     }
     fn play(&self) {
-        self.with(|d| if d.player().is_some() { d.list_set_playing(true) } else { d.play_shelf(None) });
+        self.with(|d| if d.player().is_some() { d.list_set_playing(true) } else if !d.booth_mixing() { d.play_shelf(None) });
     }
     fn seek(&self, offset: i64) {
         let at = self.now().position + offset as f64 / 1e6;
