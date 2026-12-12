@@ -320,6 +320,57 @@ pub struct SpotifyLink {
 }
 
 /// An album on the house (GET /library/albums).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct DownloadQueue {
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub worker: QueueWorker,
+    #[serde(default)]
+    pub counts: QueueCounts,
+    #[serde(default)]
+    pub active: Vec<QueueJob>,
+    #[serde(default)]
+    pub waiting: Vec<QueueJob>,
+    #[serde(default)]
+    pub failed: Vec<QueueJob>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct QueueWorker {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub online: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct QueueCounts {
+    #[serde(default)]
+    pub waiting: i64,
+    #[serde(default)]
+    pub downloading: i64,
+    #[serde(default)]
+    pub done: i64,
+    #[serde(default)]
+    pub failed: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct QueueJob {
+    #[serde(default)]
+    pub track_id: Option<i64>,
+    #[serde(default)]
+    pub track: Option<Track>,
+    #[serde(default)]
+    pub batch_label: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// How far along (the house's own shape: a fraction or bytes).
+    #[serde(default)]
+    pub progress: Option<serde_json::Value>,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Folder {
     pub id: i64,
@@ -1509,6 +1560,31 @@ impl House {
         }
         let l: Listing<Raw> = self.json(&format!("/library/history?limit={limit}"))?;
         Ok(l.items.into_iter().map(|r| Played { track: r.track, at: r.played_at, completed: r.completed }).collect())
+    }
+
+    /// The house's download queue: what it is fetching, what waits, what failed.
+    pub fn download_queue(&self) -> Result<DownloadQueue> {
+        self.json("/downloads")
+    }
+
+    /// The house's fetching stopped (in-flight ones finish) or started again.
+    pub fn download_queue_pause(&self, paused: bool) -> Result<()> {
+        self.send("POST", "/downloads/pause", Some(&serde_json::json!({ "paused": paused }))).map(|_| ())
+    }
+
+    /// Every failure put back in the queue.
+    pub fn download_queue_retry(&self) -> Result<()> {
+        self.send("POST", "/downloads/retry-failed", Some(&serde_json::json!({}))).map(|_| ())
+    }
+
+    /// A song waiting taken out of the queue.
+    pub fn download_queue_cancel(&self, track: i64) -> Result<()> {
+        self.send("POST", "/downloads/cancel", Some(&serde_json::json!({ "track_id": track }))).map(|_| ())
+    }
+
+    /// A song waiting fetched first.
+    pub fn download_queue_promote(&self, track: i64) -> Result<()> {
+        self.send("POST", "/downloads/promote", Some(&serde_json::json!({ "track_ids": [track] }))).map(|_| ())
     }
 
     /// This person's playlist folders, in their order.

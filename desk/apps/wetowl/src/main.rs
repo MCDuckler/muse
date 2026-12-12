@@ -42,6 +42,7 @@ mod queue;
 mod pick;
 mod played;
 mod discover;
+mod sleep;
 mod nowplaying;
 mod stage;
 mod flow;
@@ -206,6 +207,8 @@ pub struct WetOwl {
     pub played: played::PlayedUi,
     pub discover: discover::DiscoverUi,
     pub shelves: playlists::Shelves,
+    pub dl_house: downloads::HouseQueue,
+    pub sleep: Option<sleep::Sleep>,
     /// Albums as a Cover Flow (and where it is).
     pub album_flow: album_flow::AlbumFlow,
     pub link: connect::Link,
@@ -273,6 +276,8 @@ impl WetOwl {
             played: Default::default(),
             discover: Default::default(),
             shelves: Default::default(),
+            dl_house: Default::default(),
+            sleep: None,
             album_flow: album_flow::AlbumFlow::new(),
             link: connect::Link::default(),
             dl: downloads::Downloads::new(),
@@ -482,6 +487,7 @@ impl Render for WetOwl {
             (d.snapshot(), d.library().playlists.clone())
         };
         self.link_tick(&snap, cx);
+        self.sleep_tick(&snap);
         // Decks or the player moving: draw every frame the display gives; else the slow
         // refresh of the watch loop.
         let moving = snap.decks.iter().any(|k| k.playing) || snap.player.as_ref().is_some_and(|p| p.playing);
@@ -527,6 +533,7 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_track_do))
             .on_action(cx.listener(Self::on_queue_do))
             .on_action(cx.listener(Self::on_sel_do))
+            .on_action(cx.listener(Self::on_sleep_do))
             .on_action(cx.listener(Self::on_set_fade))
             .on_action(cx.listener(Self::on_booth_pick))
             .on_action(cx.listener(Self::on_crate_do))

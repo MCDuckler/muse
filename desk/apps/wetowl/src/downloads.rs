@@ -4,7 +4,8 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px, rgb, rgba};
+use lumen_ui::theme::pal;
 use wo_deskcore::{Record, Snapshot};
 use wo_house::{Track, offline};
 
@@ -111,8 +112,135 @@ impl WetOwl {
     }
 }
 
+/// The house's own download queue as last read (the page's second tab), and when.
+#[derive(Default)]
+pub struct HouseQueue {
+    pub on: bool,
+    q: Option<Result<wo_house::DownloadQueue, String>>,
+    at: Option<std::time::Instant>,
+}
+
+impl WetOwl {
+    fn want_house_queue(&mut self, cx: &mut Context<Self>, now: bool) {
+        if !now && self.dl_house.at.is_some_and(|t| t.elapsed().as_secs() < 3) {
+            return;
+        }
+        self.dl_house.at = Some(std::time::Instant::now());
+        self.ask_house(cx, |h| h.download_queue(), |this, r| this.dl_house.q = Some(r));
+    }
+
+    /// Something asked of the house's queue, then the queue read again.
+    fn house_queue_do(&mut self, cx: &mut Context<Self>, f: impl FnOnce(wo_house::House) -> Result<(), wo_house::Error> + Send + 'static) {
+        self.ask_house_cx(cx, f, |this, r, cx| {
+            if let Err(e) = r {
+                this.toast(format!("The house said no: {e}"));
+            }
+            this.want_house_queue(cx, true);
+        });
+    }
+}
+
+/// The house's queue: what it is fetching now, what waits (first / not at all), what failed.
+fn house_queue(this: &mut WetOwl, tabs: AnyElement, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    let top = |line: String, tabs: AnyElement| div().flex().items_end().gap(px(14.)).child(div().flex_1().flex().flex_col().gap(px(4.)).child(h1("Downloads")).child(dim(line, 13.))).child(tabs);
+    this.want_house_queue(cx, false);
+    // read again while it is shown
+    window.request_animation_frame();
+    let q = match this.dl_house.q.clone() {
+        None => return top("Asking the house…".into(), tabs).into_any_element(),
+        Some(Err(e)) => return top(format!("The house's queue could not be read: {e}"), tabs).into_any_element(),
+        Some(Ok(q)) => q,
+    };
+    let c = &q.counts;
+    let worker = match (&q.worker.name, q.worker.online) {
+        (Some(n), true) => format!("{n} is fetching"),
+        (Some(n), false) => format!("{n} is offline"),
+        (None, _) => "No fetcher has checked in".into(),
+    };
+    let paused = q.paused;
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(div().flex_1())
+        .child(crate::library::pill("hq-pause").px(px(14.)).child(div().text_size(px(12.)).child(if paused { "Resume" } else { "Pause" })).on_click(cx.listener(move |this, _, _, cx| this.house_queue_do(cx, move |h| h.download_queue_pause(!paused)))))
+        .when(!q.failed.is_empty(), |d| d.child(crate::library::pill("hq-retry").px(px(14.)).child(div().text_size(px(12.)).child("Retry Failed")).on_click(cx.listener(|this, _, _, cx| this.house_queue_do(cx, |h| h.download_queue_retry())))));
+    let row = |key: &'static str, i: usize, j: &wo_house::QueueJob, what: AnyElement, actions: bool, cx: &mut Context<WetOwl>| {
+        let (title, artist) = j.track.as_ref().map(|t| (t.title.clone(), t.artists.join(", "))).unwrap_or_else(|| (format!("Song {}", j.track_id.unwrap_or(0)), String::new()));
+        let id = j.track_id.unwrap_or(0);
+        div()
+            .id((key, i))
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .h(px(40.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .hover(|d| d.bg(rgba(pal().hover)))
+            .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().text_size(px(13.)).child(title)).child(div().truncate().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(artist)))
+            .child(div().w(px(220.)).truncate().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(j.batch_label.clone().unwrap_or_default()))
+            .child(div().w(px(180.)).flex().justify_end().child(what))
+            .when(actions && id > 0, |d| {
+                d.child(crate::library::pill(format!("hq-first-{i}")).px(px(10.)).child(div().text_size(px(11.)).child("First")).on_click(cx.listener(move |this, _, _, cx| this.house_queue_do(cx, move |h| h.download_queue_promote(id)))))
+                    .child(crate::library::pill(format!("hq-cancel-{i}")).px(px(10.)).child(div().text_size(px(11.)).child("Cancel")).on_click(cx.listener(move |this, _, _, cx| this.house_queue_do(cx, move |h| h.download_queue_cancel(id)))))
+            })
+            .into_any_element()
+    };
+    let mut col = div().flex().flex_col().gap(px(4.)).child(top(format!("{worker} · {} now · {} waiting · {} failed · the house fetches for everyone", c.downloading, c.waiting, c.failed), tabs)).child(head);
+    let section = |t: &str| div().pt(px(14.)).pb(px(4.)).text_size(px(13.)).font_weight(gpui::FontWeight::BOLD).child(t.to_owned());
+    if !q.active.is_empty() {
+        col = col.child(section("Fetching Now"));
+        for (i, j) in q.active.iter().enumerate() {
+            let pct = j.progress.as_ref().and_then(|p| p.get("percent")).and_then(|v| v.as_f64());
+            let stage = j.progress.as_ref().and_then(|p| p.get("stage")).and_then(|v| v.as_str()).unwrap_or("starting").to_owned();
+            let bar = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(stage))
+                .child(div().w(px(80.)).h(px(4.)).rounded_full().bg(rgba(pal().hover)).child(div().h_full().rounded_full().bg(rgb(pal().accent)).w(px(80. * pct.unwrap_or(0.) as f32))));
+            col = col.child(row("hq-a", i, j, bar.into_any_element(), false, cx));
+        }
+    }
+    if !q.waiting.is_empty() {
+        col = col.child(section(&format!("Waiting · {}", c.waiting)));
+        for (i, j) in q.waiting.iter().enumerate() {
+            col = col.child(row("hq-w", i, j, div().into_any_element(), true, cx));
+        }
+    }
+    if !q.failed.is_empty() {
+        col = col.child(section("Failed"));
+        for (i, j) in q.failed.iter().enumerate() {
+            let why = dim(j.error.clone().unwrap_or_else(|| "failed".into()), 11.).text_color(rgb(pal().danger)).truncate();
+            col = col.child(row("hq-f", i, j, why.into_any_element(), false, cx));
+        }
+    }
+    if q.active.is_empty() && q.waiting.is_empty() && q.failed.is_empty() {
+        col = col.child(dim("Nothing waiting: everything asked for is in the house.", 13.).pt(px(12.)));
+    }
+    col.into_any_element()
+}
+
 pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     this.want_favs(cx);
+    let tab = this.dl_house.on as usize;
+    let me = cx.entity();
+    let tabs = lumen_ui::controls::segmented_text("dl-tab", &["On This Computer", "The House's Queue"], 140., tab, move |i, _, cx| {
+        me.update(cx, |this, cx| {
+            this.dl_house.on = i == 1;
+            cx.notify();
+        })
+    }, window);
+    if tab == 1 {
+        let body = house_queue(this, tabs.into_any_element(), window, cx);
+        return div()
+            .id("dl-page")
+            .size_full()
+            .overflow_y_scroll()
+            .pt(px(crate::TOP))
+            .child(div().flex().flex_col().gap(px(18.)).p(px(26.)).child(body))
+            .into_any_element();
+    }
     let (now, left, done, failed) = {
         let mut st = this.dl.st.lock().unwrap_or_else(|e| e.into_inner());
         if std::mem::take(&mut st.changed) {
@@ -134,6 +262,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
         .gap(px(14.))
         .child(div().flex().flex_col().gap(px(4.)).child(h1("Downloads")).child(dim(format!("{} · {} on this computer · they play without a connection", songs(recs.len()), human_bytes(bytes)), 13.)))
         .child(div().flex_1())
+        .child(tabs)
         .when(!recs.is_empty(), |d| {
             let armed = this.dl.confirm_clear.is_some_and(|t| t.elapsed().as_secs_f32() < 4.0);
             let label = if armed { format!("Remove {}? Click Again", songs(ids.len())) } else { "Remove All".to_string() };

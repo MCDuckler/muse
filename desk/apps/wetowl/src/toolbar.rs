@@ -249,6 +249,10 @@ pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
             capsule("tb-side")
                 .child(capsule_button("tb-lyrics", "lyrics", true, on_now && this.now_panel() && side == crate::nowplaying::Side::Lyrics).tooltip(tip("Lyrics")).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::Lyrics, cx))))
                 .child(capsule_button("tb-queue", "view-list", true, on_now && this.now_panel() && side == crate::nowplaying::Side::UpNext).tooltip(tip("Playing Next")).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::UpNext, cx))))
+                .child({
+                    let on = this.sleep.is_some();
+                    capsule_button("tb-sleep", "weather-clear-night", true, on).tooltip(tip(this.sleep_label())).on_click(move |e, window, cx| crate::sleep::open_menu(on, e.position(), window, cx))
+                })
                 .child(capsule_button("tb-devices", "airplay", true, this.link.devices_open || this.link.jam.is_some()).tooltip(tip("Devices")).on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx))))
                 .child(capsule_button("tb-eq", "equalizer", true, eq_on).tooltip(tip("Equalizer")).on_click(cx.listener(|this, _, _, cx| {
                     let to = if this.page == Page::Equalizer { this.back_page.clone().unwrap_or(Page::ListenNow) } else { Page::Equalizer };
