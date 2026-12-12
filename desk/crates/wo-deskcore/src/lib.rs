@@ -55,7 +55,7 @@ pub mod videos;
 pub use backdrop::Backdrop;
 pub use covers::Cover;
 pub use prefs::{DeskLayout, Prefs, WaveStyle, XfSide};
-pub use player::{PlayerView, Repeat, Timeline};
+pub use player::{ON_DECK, PlayerView, Repeat, Timeline};
 pub use library::{GRID_VERDICTS, Library, Shelf, ShelfView, StickView, verdict_word};
 pub use records::{Audio, Loudness, Record, Tags};
 pub use show::{MilkFilter, FaveEdit, FaveRow, FavesView, SetEdit, SetRow, SetsView, FinishView, LooksGrid, MilkHand, MilkRow, MilkView, MoveRow, MovesView, OwnRows, RotationRow, RotationView, ScenePage, ShowBoard, ShowEdit, ShowHands, Square, SquareDo, StyleRow, TuneRow, Variants, shot_name, value_name};
@@ -200,6 +200,8 @@ pub struct Snapshot {
     pub up_next: Vec<Record>,
     /// A list playing in order.
     pub player: Option<PlayerView>,
+    /// No list: the booth mixing on its own, seen as a player ([Desk::booth_view]).
+    pub booth_view: Option<PlayerView>,
     /// Quantize on (Q).
     pub quantize: bool,
     /// The master's level knob, 0..1 (0.75 unity).
@@ -1361,6 +1363,7 @@ impl Desk {
             set_seconds: self.started.elapsed().as_secs_f64(),
             up_next: up.into_iter().take(4).cloned().collect(),
             player: self.player(),
+            booth_view: self.booth_view(),
             quantize: self.quantize,
             master_level: self.master_level,
             decks,

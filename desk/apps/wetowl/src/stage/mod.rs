@@ -581,6 +581,7 @@ pub fn view(this: &mut WetOwl, p: &PlayerView, panel: AnyElement, window: &mut W
     let at = st.browse.round() as i32;
     let shown = list.iter().find(|(k, _, _)| *k == at).cloned().unwrap_or((0, p.at, p.record.clone()));
     let (sk, sindex, rec) = shown;
+    let booth = p.booth;
     let fav = this.lib.favs.contains(&rec.id);
     let id = rec.id;
     let artist = rec.artist.split(", ").next().unwrap_or_default().to_owned();
@@ -626,7 +627,7 @@ pub fn view(this: &mut WetOwl, p: &PlayerView, panel: AnyElement, window: &mut W
                     .gap(px(10.))
                     .pt(px(4.))
                     .text_size(px(12.))
-                    .child(
+                    .when(!booth, |d| d.child(
                         div()
                             .id("stage-play")
                             .px(px(12.))
@@ -640,7 +641,7 @@ pub fn view(this: &mut WetOwl, p: &PlayerView, panel: AnyElement, window: &mut W
                                 lock(&this.desk).play_at(sindex);
                                 cx.notify();
                             })),
-                    )
+                    ))
                     .child(
                         div()
                             .id("stage-back")
@@ -705,7 +706,7 @@ pub fn view(this: &mut WetOwl, p: &PlayerView, panel: AnyElement, window: &mut W
             if (k as f32 - this.now.stage.browse).abs() < 0.5 {
                 if k == 0 {
                     // the record playing: its album
-                    let rec = lock(&this.desk).player().map(|p| p.record);
+                    let rec = { let d = lock(&this.desk); d.player().or_else(|| d.booth_view()).map(|p| p.record) };
                     if let Some(rec) = rec
                         && !rec.tags.album.is_empty()
                     {

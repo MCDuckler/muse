@@ -63,7 +63,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> Any
         this.grouped.groups = groups;
         this.grouped.key = key;
     }
-    let playing = snap.player.as_ref().map(|p| p.record.id);
+    let playing = snap.player.as_ref().or(snap.booth_view.as_ref()).map(|p| p.record.id);
     let list_id = match &this.page {
         crate::Page::Playlist { id, .. } => Some(*id),
         _ => None,

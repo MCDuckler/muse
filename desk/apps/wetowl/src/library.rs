@@ -298,6 +298,11 @@ impl WetOwl {
 
 // ---- pieces ------------------------------------------------------------------------------
 
+/// "1 song", "2 songs".
+pub fn count(n: i64, one: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") }
+}
+
 pub(crate) fn h1(t: impl Into<SharedString>) -> Div {
     div().text_size(px(26.)).font_weight(FontWeight::BOLD).child(t.into())
 }
@@ -526,7 +531,7 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                 if let Some(path) = faces.get(i).cloned().flatten() {
                     let art = gpui::img(path).size(px(156.)).object_fit(gpui::ObjectFit::Cover).into_any_element();
                     let page = Page::Playlist { id: p.id, name: p.name.clone() };
-                    return card(("pl-card", i), art, p.name.clone(), format!("{} songs", p.items), 168.).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element();
+                    return card(("pl-card", i), art, p.name.clone(), count(p.items as i64, "song"), 168.).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element();
                 }
                 let hue = [0xE5484D, 0x3E63DD, 0x30A46C, 0xF76B15, 0x8E4EC6, 0x12A594][p.id.unsigned_abs() as usize % 6];
                 let art = div()
@@ -538,7 +543,7 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                     .child(div().text_size(px(15.)).font_weight(FontWeight::BOLD).text_color(rgb(0xffffff)).line_clamp(3).child(p.name.clone()))
                     .into_any_element();
                 let page = Page::Playlist { id: p.id, name: p.name.clone() };
-                card(("pl-card", i), art, p.name.clone(), format!("{} songs", p.items), 168.).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element()
+                card(("pl-card", i), art, p.name.clone(), count(p.items as i64, "song"), 168.).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element()
             })
             .collect();
         col = col.child(shelf("shelf-playlists", "Your Playlists", None, cards));
@@ -635,7 +640,7 @@ pub fn artists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>)
                 let Some(a) = this.lib.artists.items.get(i).cloned() else { continue };
                 let art = this.id_cover(a.cover_track_id, 32., 16.);
                 let page = Page::Artist { name: a.name.clone() };
-                let sub = format!("{} songs{}", a.tracks, if a.albums > 0 { format!(" · {} albums", a.albums) } else { String::new() });
+                let sub = format!("{}{}", count(a.tracks as i64, "song"), if a.albums > 0 { format!(" · {}", count(a.albums as i64, "album")) } else { String::new() });
                 out.push(
                     list::glide_row(&g, i, false, active, false)
                         .h(px(44.))
@@ -720,15 +725,15 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
     let (kind, sub) = match &page {
         Page::Album { artist, .. } => {
             let secs: u32 = recs.iter().map(|r| r.seconds).sum();
-            ("ALBUM", format!("{artist} · {} songs · {} min", recs.len(), secs / 60))
+            ("ALBUM", format!("{artist} · {} · {} min", count(recs.len() as i64, "song"), secs / 60))
         }
         Page::Artist { .. } => {
             let mut albums: Vec<&str> = recs.iter().map(|r| r.tags.album.as_str()).filter(|a| !a.is_empty()).collect();
             albums.sort_unstable();
             albums.dedup();
-            ("ARTIST", format!("{} songs · {} albums", recs.len(), albums.len()))
+            ("ARTIST", format!("{} · {}", count(recs.len() as i64, "song"), count(albums.len() as i64, "album")))
         }
-        _ => ("", format!("{} songs", recs.len())),
+        _ => ("", count(recs.len() as i64, "song")),
     };
     let first_cover = recs.iter().find(|r| r.cover).cloned();
     let round = matches!(page, Page::Artist { .. });
@@ -787,7 +792,7 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
 /// (and artist), album, heart, time; a click selects, a double click plays from there, a
 /// right click its menu.
 pub fn track_rows(this: &mut WetOwl, snap: &Snapshot, key: &'static str, name: &str, recs: &[Record], artists: bool, window: &mut Window, cx: &mut Context<WetOwl>) -> Div {
-    let playing = snap.player.as_ref().map(|p| p.record.id);
+    let playing = snap.player.as_ref().or(snap.booth_view.as_ref()).map(|p| p.record.id);
     let active = window.is_window_active();
     let sel = this.lib_sel.filter(|(k, _)| *k == key).map(|(_, i)| i);
     // (drawn in one go: the glide steps here)

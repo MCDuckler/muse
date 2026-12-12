@@ -97,7 +97,13 @@ pub struct PlayerView {
     pub upcoming: Vec<(usize, Record)>,
     /// The ones before it in the list, nearest first (eight at most).
     pub previous: Vec<(usize, Record)>,
+    /// Not a list: the booth mixing on its own ([Desk::booth_view]). `upcoming` is then the
+    /// record waiting on the other deck (index [ON_DECK]) and the hand queue (its indices).
+    pub booth: bool,
 }
+
+/// [PlayerView::upcoming]'s index for the record already waiting on the other deck.
+pub const ON_DECK: usize = usize::MAX;
 
 impl Player {
     /// The first playable record after `i` (with repeat: the same one, or round again).
@@ -434,6 +440,53 @@ impl Desk {
                 }
                 v
             },
+            booth: false,
+        })
+    }
+
+    /// The booth mixing by itself (no list in order): what the room hears, the record
+    /// waiting on the other deck and the hand queue after it, as a [PlayerView] so the
+    /// music player's Now Playing shows it too.
+    pub fn booth_view(&self) -> Option<PlayerView> {
+        if self.player.is_some() {
+            return None;
+        }
+        let playing = |d: usize| self.slots[d].record.playable() && self.engine.deck(DeckId::new(d).unwrap()).read().playing;
+        let other = 1 - self.master.min(1);
+        let heard = if playing(self.master) {
+            self.master
+        } else if playing(other) {
+            other
+        } else if self.slots[self.master].record.playable() {
+            self.master
+        } else {
+            return None;
+        };
+        let d = self.engine.deck(DeckId::new(heard).unwrap());
+        let record = self.slots[heard].record.clone();
+        let length = self.slots[heard].timing.duration.max(record.seconds as f64);
+        let mut upcoming = Vec::new();
+        let waiting = &self.slots[1 - heard].record;
+        if waiting.playable() && waiting.id != record.id && !playing(1 - heard) {
+            upcoming.push((ON_DECK, waiting.clone()));
+        }
+        upcoming.extend(self.hand_queue.iter().cloned().enumerate().filter(|(_, r)| r.id != record.id));
+        let name = if self.set.playing { "the set".to_owned() } else if self.auto { "the Auto DJ".to_owned() } else { "the booth".to_owned() };
+        Some(PlayerView {
+            name,
+            at: 0,
+            len: upcoming.len() + 1,
+            next: upcoming.first().map(|x| x.1.clone()),
+            record,
+            playing: d.read().playing,
+            position: d.position(),
+            length,
+            shuffle: false,
+            repeat: Repeat::Off,
+            fade: self.fade_secs,
+            upcoming,
+            previous: vec![],
+            booth: true,
         })
     }
 

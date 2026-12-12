@@ -256,7 +256,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
             "No songs here — sign in to the house in Settings".to_string()
         });
     }
-    let playing = snap.player.as_ref().map(|p| p.record.id);
+    let playing = snap.player.as_ref().or(snap.booth_view.as_ref()).map(|p| p.record.id);
     let header = list::header()
         .child(list::header_cell("h-title", "Title", None).flex_1().pl(px(64.)))
         .child(list::header_cell("h-artist", "Artist", None).w(px(COL_ARTIST)))

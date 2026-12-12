@@ -60,7 +60,7 @@ fn dim(t: impl Into<SharedString>, size: f32) -> Div {
 
 
 pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut gpui::Window, cx: &mut Context<WetOwl>) -> AnyElement {
-    let Some(p) = snap.player.clone() else {
+    let Some(p) = snap.player.clone().or_else(|| snap.booth_view.clone()) else {
         return div()
             .size_full()
             .flex()
@@ -86,7 +86,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut gpui::Window, cx: &
     }, window));
     let body = match side {
         Side::Lyrics => lyrics(this, &rec, p.position, cx),
-        Side::UpNext => up_next(this, &p.upcoming, &p.name, cx),
+        Side::UpNext => up_next(this, &p.upcoming, &p.name, p.booth, cx),
     };
     let panel = div()
         .size_full()
@@ -161,7 +161,10 @@ fn lyrics(this: &mut WetOwl, rec: &Record, pos: f64, cx: &mut Context<WetOwl>) -
     col.into_any_element()
 }
 
-fn up_next(this: &mut WetOwl, up: &[(usize, Record)], name: &str, cx: &mut Context<WetOwl>) -> AnyElement {
+fn up_next(this: &mut WetOwl, up: &[(usize, Record)], name: &str, booth: bool, cx: &mut Context<WetOwl>) -> AnyElement {
+    if booth {
+        return booth_next(this, up, name, cx);
+    }
     if up.is_empty() {
         return dim("Nothing after this one", 14.).into_any_element();
     }
@@ -220,6 +223,75 @@ fn up_next(this: &mut WetOwl, up: &[(usize, Record)], name: &str, cx: &mut Conte
                     lock(&this.desk).play_at(i);
                     cx.notify();
                 })),
+        );
+    }
+    col.into_any_element()
+}
+
+/// The booth mixing on its own: the record waiting on the other deck, then the hand queue
+/// (the Auto DJ takes from it before choosing for itself). Rows come off the queue; the
+/// order and the decks are the booth's.
+fn booth_next(this: &mut WetOwl, up: &[(usize, Record)], name: &str, cx: &mut Context<WetOwl>) -> AnyElement {
+    let head = div()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .pb(px(6.))
+        .child(dim(format!("Mixed by {name}"), 12.).flex_1().min_w_0().truncate())
+        .child(
+            lumen_ui::controls::button("np-open-booth", Some("media-optical"), "Open the Booth")
+                .flex_none()
+                .on_click(cx.listener(|this, _, _, cx| this.set_posture(crate::Posture::Perform, cx))),
+        );
+    let mut col = div().id("np-up").flex_1().overflow_y_scroll().flex().flex_col().gap(px(2.)).child(head);
+    if up.is_empty() {
+        col = col.child(dim("The Auto DJ chooses the next one itself. Play Next or Add to Up Next puts a song here first.", 13.));
+    }
+    let mut queue_head = false;
+    for (k, (i, r)) in up.iter().take(80).cloned().enumerate() {
+        let on_deck = i == wo_deskcore::ON_DECK;
+        if on_deck {
+            col = col.child(dim("On the other deck", 11.).pt(px(4.)));
+        } else if !queue_head {
+            queue_head = true;
+            col = col.child(dim("Queued", 11.).pt(px(8.)));
+        }
+        let thumb = this.covers.get(&mut lock(&this.desk), &r);
+        let id = r.id;
+        col = col.child(
+            div()
+                .id(("np-up", k))
+                .group("np-up-row")
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .p(px(6.))
+                .rounded(px(8.))
+                .hover(|d| d.bg(rgba(pal().hover)))
+                .child(cover(thumb, &r, 40., 6.))
+                .child(div().flex_1().flex().flex_col().min_w_0().child(div().truncate().child(r.title.clone())).child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(r.artist.clone())))
+                .child(dim(if r.seconds > 0 { mmss(r.seconds as f64) } else { String::new() }, 12.))
+                .when(!on_deck, |d| {
+                    d.child(
+                        div()
+                            .id(("np-up-x", k))
+                            .size(px(22.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .invisible()
+                            .group_hover("np-up-row", |s| s.visible())
+                            .hover(|d| d.bg(rgba(pal().pressed)))
+                            .tooltip(lumen_ui::controls::tip("Take off the queue"))
+                            .child(symbol("window-close", 11., pal().text_dim))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                lock(&this.desk).queue_remove(id);
+                                cx.stop_propagation();
+                                cx.notify();
+                            })),
+                    )
+                }),
         );
     }
     col.into_any_element()

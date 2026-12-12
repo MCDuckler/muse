@@ -329,7 +329,7 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
                     None => this.url_cover(a.cover_url.as_deref(), 156., 78.),
                 };
                 let page = Page::Artist { name: a.name.clone() };
-                card(("s-artist", i), art, a.name.clone(), format!("{} songs", a.tracks), 168.).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element()
+                card(("s-artist", i), art, a.name.clone(), crate::library::count(a.tracks as i64, "song"), 168.).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element()
             })
             .collect();
         col = col.child(shelf("s-artists", "Artists", None, cards));

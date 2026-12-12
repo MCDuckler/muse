@@ -800,6 +800,13 @@ fn main() {
 
 /// WetOwl's window, on `page` (at the start, and again from the tray after it was closed).
 fn open_main(desk: SharedDesk, page: Page, w: f32, h: f32, cx: &mut App) {
+    // never bigger than the screen it opens on (a small display, a big scale)
+    // (Wayland names no primary display: the smallest one known, so it fits whichever)
+    let screen = cx.primary_display().into_iter().chain(cx.displays()).map(|d| d.bounds().size).filter(|s| s.width.as_f32() > 200. && s.height.as_f32() > 200.).min_by(|a, b| (a.width.as_f32() * a.height.as_f32()).total_cmp(&(b.width.as_f32() * b.height.as_f32())));
+    let (w, h) = match screen {
+        Some(s) => (w.min(s.width.as_f32() - 32.), h.min(s.height.as_f32() - 72.)),
+        None => (w, h),
+    };
     let options = lumen_ui::app::window_options("io.wetowl.WetOwl", w, h, cx);
     cx.open_window(options, move |window, cx| {
         cx.new(|cx| {

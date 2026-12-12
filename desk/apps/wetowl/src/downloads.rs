@@ -4,7 +4,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
-use gpui::{AnyElement, Context, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Window, div, prelude::*, px, rgb};
 use wo_deskcore::{Record, Snapshot};
 use wo_house::{Track, offline};
 
@@ -31,6 +31,8 @@ pub struct Downloads {
     pub st: Arc<Mutex<DlState>>,
     /// The index as last read (the page's list), and its size in bytes.
     list: Option<(Vec<Track>, u64)>,
+    /// Remove All pressed once: a second press (within a few seconds) removes them.
+    pub confirm_clear: Option<std::time::Instant>,
 }
 
 impl Downloads {
@@ -110,6 +112,7 @@ impl WetOwl {
 }
 
 pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    this.want_favs(cx);
     let (now, left, done, failed) = {
         let mut st = this.dl.st.lock().unwrap_or_else(|e| e.into_inner());
         if std::mem::take(&mut st.changed) {
@@ -132,7 +135,22 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
         .child(div().flex().flex_col().gap(px(4.)).child(h1("Downloads")).child(dim(format!("{} · {} on this computer · they play without a connection", songs(recs.len()), human_bytes(bytes)), 13.)))
         .child(div().flex_1())
         .when(!recs.is_empty(), |d| {
-            d.child(crate::library::pill("dl-clear").px(px(14.)).child(div().text_size(px(12.)).child("Remove All")).on_click(cx.listener(move |this, _, _, cx| {
+            let armed = this.dl.confirm_clear.is_some_and(|t| t.elapsed().as_secs_f32() < 4.0);
+            let label = if armed { format!("Remove {}? Click Again", songs(ids.len())) } else { "Remove All".to_string() };
+            let pill = crate::library::pill("dl-clear").px(px(14.)).when(armed, |p| p.bg(rgb(0xd70015)).text_color(rgb(0xffffff)));
+            d.child(pill.child(div().text_size(px(12.)).child(label)).on_click(cx.listener(move |this, _, _, cx| {
+                if !this.dl.confirm_clear.is_some_and(|t| t.elapsed().as_secs_f32() < 4.0) {
+                    this.dl.confirm_clear = Some(std::time::Instant::now());
+                    // un-armed again after a while, drawn back as it was
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                    cx.notify();
+                    return;
+                }
+                this.dl.confirm_clear = None;
                 for id in &ids {
                     this.remove_download(*id);
                 }
