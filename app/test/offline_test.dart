@@ -138,7 +138,11 @@ void main() {
     var metered = true;
     offline.holdNow = () async => metered;
     await offline.keep([track(1)]);
-    await Future<void>.delayed(const Duration(milliseconds: 50));
+    // Waited for rather than slept on: on a busy machine fifty milliseconds was not
+    // always enough for the store to look at the connection.
+    for (var i = 0; i < 200 && !offline.waitingForWifi; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     expect(offline.waitingForWifi, isTrue);
     expect(offline.has(1), isFalse, reason: 'nothing came over the data plan');
     expect(offline.waiting, 1, reason: 'still in line, not dropped');

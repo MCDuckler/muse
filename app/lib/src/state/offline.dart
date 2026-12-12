@@ -364,9 +364,17 @@ class OfflineStore extends ChangeNotifier {
 
   bool _gone = false;
 
+  /// Asked to look again while a pass was still finishing: it looks again at its end.
+  bool _lookAgain = false;
+
   Future<void> _work() async {
-    if (_working || _home == null) return;
+    if (_home == null) return;
+    if (_working) {
+      _lookAgain = true;
+      return;
+    }
     _working = true;
+    _lookAgain = false;
     try {
       while (_queue.isNotEmpty) {
         // A song kept for the flight can wait for the house's Wi-Fi; a data plan
@@ -405,6 +413,10 @@ class OfflineStore extends ChangeNotifier {
       _working = false;
       notifyListeners();
     }
+    // The connection changed (or a song was asked for) while this pass was writing its
+    // list: without this the change was heard and dropped, and held songs waited for
+    // the next half-minute look.
+    if (_lookAgain && !_gone && _queue.isNotEmpty) unawaited(_work());
   }
 
   Future<void> _fetch(Track track) async {
