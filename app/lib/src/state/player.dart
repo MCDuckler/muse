@@ -1418,7 +1418,14 @@ class PlayerService {
       if (!soon.isReady || _warmed.contains(soon.id)) continue;
       if (offlinePath?.call(soon.id) != null) continue;   // already here
       _warmed.add(soon.id);
-      unawaited(api.warmStream(soon));
+      // In a browser, the start of the song into its cache. On a phone streaming the
+      // lighter copy, the house asked to make that copy now, while this one plays.
+      final saver = _saverNow;
+      if (kIsWeb) {
+        unawaited(api.warmStream(soon, saver: saver));
+      } else if (saver) {
+        unawaited(api.readySaver(soon));
+      }
     }
     // Remembering every track ever warmed would grow without limit; the last handful
     // is all that stops the same request going out twice in a row.
@@ -1454,7 +1461,43 @@ class PlayerService {
   /// on the flight.
   Future<void> _keyFor(Track track) async {
     if (offlinePath?.call(track.id) != null) return;
+    // And whether the connection costs money now, which decides which copy is asked
+    // for. Quick: the answer is kept for ten seconds.
+    await beforeStream?.call();
     await api.ensureStreamKey();
+  }
+
+  /// Asked before a song is streamed: the app finds out here whether the connection is
+  /// metered (NetworkCost.check). Null in tests.
+  Future<void> Function()? beforeStream;
+
+  /// Whether a song streamed now should be the house's lighter copy (NetworkCost).
+  bool Function()? streamSaver;
+
+  /// Whether what is streamed is kept on this device, so playing it again costs no
+  /// data (third_party/just_audio/WETOWL.md, "a fifth"). Android only.
+  bool Function()? keepStreamed;
+
+  bool get _saverNow => streamSaver?.call() ?? false;
+
+  /// What the stream's bytes are called in the kept-songs cache: the song, the file it
+  /// is, and which copy. Null where there is nothing to tell this file from the next
+  /// one the song might get, and then nothing is kept.
+  @visibleForTesting
+  static String? cacheKeyFor(Track track, {required bool saver}) {
+    final file = track.audioVersion ?? (track.bytes == null ? null : 'b${track.bytes}');
+    if (file == null) return null;
+    return 'track-${track.id}-$file-${saver ? 'saver' : 'full'}';
+  }
+
+  Map<String, String>? _streamHeadersFor(Track track, {required bool saver}) {
+    if (kIsWeb) return null;
+    final headers = {...api.streamHeaders};
+    if (keepStreamed?.call() ?? false) {
+      final key = cacheKeyFor(track, saver: saver);
+      if (key != null) headers['X-Wetowl-Cache-Key'] = key;
+    }
+    return headers;
   }
 
   /// One track, as something the audio engine can play.
@@ -1481,11 +1524,13 @@ class PlayerService {
         ),
       );
     }
+    final saver = _saverNow;
     return AudioSource.uri(
-      Uri.parse(api.streamUrl(track)),
+      Uri.parse(api.streamUrl(track, saver: saver)),
       // Headers are not deliverable from a browser's audio element, which is why the
-      // URL is signed. Native platforms send them too; either proves identity.
-      headers: kIsWeb ? null : api.streamHeaders,
+      // URL is signed. Native platforms send them too; either proves identity. On a
+      // phone they also name the bytes for the kept-songs cache.
+      headers: _streamHeadersFor(track, saver: saver),
       // just_audio_background requires this on every source, and it is what the
       // lockscreen, the notification and the car display actually show.
       tag: MediaItem(
@@ -1717,7 +1762,7 @@ class PlayerService {
       await _keyFor(track);
       if (mine != _loadToken) return;      // superseded while fetching the key
 
-      final sourceUrl = api.streamUrl(track);
+      final sourceUrl = api.streamUrl(track, saver: _saverNow);
       final source = _sourceFor(track);
 
       final Duration? reported;
