@@ -1,6 +1,9 @@
 package dance.duckduck.wetowl.ui
 
 import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Delete
+import dance.duckduck.wetowl.core.DataPrefs
+import dance.duckduck.wetowl.player.STREAMED_BYTES
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.SensorDoor
 
@@ -188,6 +191,12 @@ fun SettingsScreen(bottom: PaddingValues) {
                 PlaceRow(Icons.Rounded.Receipt, "Playback log", "What the player did, to send when it misbehaves") { go.open("playback-log") }
             }
         }
+        SectionLabel("Data")
+        TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
+            Column {
+                DataSection()
+            }
+        }
         SectionLabel("Queue rows")
         TonalCard(Modifier.fillMaxWidth().padding(horizontal = 18.dp), corner = 26.dp) {
             Column {
@@ -330,6 +339,31 @@ private fun DoorDialog(door: dance.duckduck.wetowl.door.Door, onDone: () -> Unit
         },
         confirmButton = { androidx.compose.material3.TextButton(onClick = onDone) { Text("Done") } },
     )
+}
+
+/** How much data the app spends: the lighter copy, downloads on Wi-Fi, streamed songs kept. */
+@Composable
+private fun DataSection() {
+    val store = LocalStore.current
+    val metered by store.network.metered.collectAsState()
+    val streamed by store.offline.streamedBytes.collectAsState()
+    var clearing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { store.offline.countStreamed() }
+    ChoiceList(DataPrefs.SAVER, DataPrefs.SAVER_DEFAULT, listOf(
+        "normal" to ("Normal" to "Every song as the house has it"),
+        "mobile" to ("Data saver on mobile data" to
+            "A lighter copy (96 kbps) away from Wi-Fi" + if (metered) " — on now" else ""),
+        "always" to ("Always data saver" to "The lighter copy on Wi-Fi too"),
+    ))
+    LiveSwitch(DataPrefs.WIFI_ONLY, "Download on Wi-Fi only", "Songs kept on this phone wait for Wi-Fi, never your data plan")
+    LiveSwitch(DataPrefs.KEEP_STREAMED, "Keep streamed songs", "Played again, a song comes from the phone, not the house (up to ${humanBytes(STREAMED_BYTES)})")
+    PlaceRow(Icons.Rounded.Delete, "Clear streamed songs",
+        "${humanBytes(streamed)} here. Kept songs stay") { clearing = true }
+    if (clearing) Confirm("Clear streamed songs?", "Songs kept from playing are deleted from this phone, with lyrics and peaks. " +
+        "Songs kept on purpose stay.", "Clear") { yes ->
+        clearing = false
+        if (yes) store.launch { store.offline.clearStreamed(); store.api.clearAnswers() }
+    }
 }
 
 /** A setting that takes effect as it is switched, wherever it is shown. */

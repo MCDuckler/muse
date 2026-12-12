@@ -112,6 +112,7 @@ class ScreensTest {
         store.playback.release()
         store.offline.manager.release()
         store.offline.cache.release()
+        store.offline.streamed.release()
         house.server.close()
     }
 

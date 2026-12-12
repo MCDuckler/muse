@@ -59,6 +59,10 @@ class Playback(
     context: Context,
     private val api: Api,
     dataSource: androidx.media3.datasource.DataSource.Factory = OkHttpDataSource.Factory(api.http),
+    /** Whether a song is whole among the songs kept on the phone (Offline.hasWhole). */
+    private val isKept: (Int) -> Boolean = { true },
+    /** Whether a song streamed now should be the house's lighter copy (saverNow). */
+    private val saverNow: () -> Boolean = { false },
     private val onQueueSaved: (Int) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
@@ -204,7 +208,8 @@ class Playback(
     val changed = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
 
     // ------------------------------------------------------------------ the list
-    private fun itemFor(t: Track): MediaItem {
+    @androidx.annotation.VisibleForTesting
+    internal fun itemFor(t: Track): MediaItem {
         val meta = MediaMetadata.Builder()
             .setTitle(t.name)
             .setArtist(t.artistLine)
@@ -215,12 +220,19 @@ class Playback(
             .setExtras(Bundle().apply { putInt("track_id", t.id) })
             .build()
         val file = local[t.id]
-        return MediaItem.Builder()
-            .setMediaId(t.rowKey)
-            .setUri(file ?: api.streamUrl(t))
-            .apply { if (file == null) setCustomCacheKey(cacheKey(t.id)) }
-            .setMediaMetadata(meta)
-            .build()
+        val b = MediaItem.Builder().setMediaId(t.rowKey).setMediaMetadata(meta)
+        when {
+            file != null -> b.setUri(file)
+            // Kept on the phone: from there, under the key it was kept with, as always.
+            isKept(t.id) -> b.setUri(api.streamUrl(t)).setCustomCacheKey(cacheKey(t.id))
+            // Streamed: the lighter copy on a data plan, and kept as it plays (Offline).
+            else -> {
+                val saver = saverNow()
+                b.setUri(api.streamUrl(t, saver))
+                streamKey(t, saver)?.let(b::setCustomCacheKey)
+            }
+        }
+        return b.build()
     }
 
     // ------------------------------------------------------------------ songs on their way

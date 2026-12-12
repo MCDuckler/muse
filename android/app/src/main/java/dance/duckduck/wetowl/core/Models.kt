@@ -62,6 +62,10 @@ data class Track(
     /** A row's name on a list without row ids (a playlist): the song and which time on the
      *  list it is, so moving it about keeps its name where its place number would not. */
     val slot: String? = null,
+    /** Which file the song is (the start of its sha256): a new file is a new version. Older houses say nothing. */
+    val audioVersion: String? = null,
+    /** How big the file is, where the house says. */
+    val bytes: Long? = null,
 ) {
     /** The title without the artist or "(Official Video)" glued onto it. */
     val name: String get() = displayTitle?.takeIf { it.isNotBlank() } ?: title
@@ -92,6 +96,8 @@ data class Track(
             pos = o.int("pos"),
             origin = o.str("origin"),
             source = o.str("source"),
+            audioVersion = o.str("audio_version"),
+            bytes = (o["bytes"] as? JsonPrimitive)?.longOrNull,
         )
     }
 }
