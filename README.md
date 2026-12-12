@@ -72,7 +72,7 @@ GET  /me
 GET  /search?q=             local catalog + YouTube Music, remote hits flagged `known`
 POST /tracks/resolve        {query|video_id} -> 200 if cached, 202 if newly queued
 GET  /tracks/{id}
-GET  /tracks/{id}/stream    Range, ETag, immutable
+GET  /tracks/{id}/stream    Range, ETag, immutable; ?q=saver for the 96 kbps copy (mobile data)
 GET  /events                SSE: track_ready, track_failed
 GET  /admin/storage         bytes, track states, outstanding jobs, worker heartbeats
 

@@ -87,7 +87,30 @@ def fingerprint(path: pathlib.Path) -> dict | None:
         return None
 
 
-def to_m4a(src: pathlib.Path, dest: pathlib.Path, bitrate: str = "160k") -> pathlib.Path:
+# The most a converted song is kept at. A lossless upload comes down to this; anything
+# already smaller is kept at its own rate (see aac_rate_for).
+MAX_AAC_KBPS = 160
+MIN_AAC_KBPS = 64
+
+
+def aac_rate_for(src_bitrate: int | None) -> str:
+    """The AAC bitrate a song converted from [src_bitrate] (bits a second) is kept at.
+
+    A 128 kbps MP3 from SoundCloud or Bandcamp used to become a 160 kbps AAC: a quarter
+    bigger to stream, every time, with nothing to gain — a conversion cannot put back
+    what the first encoder threw away. Now it keeps its own rate, up to the ceiling."""
+    if not src_bitrate or src_bitrate <= 0:
+        return f"{MAX_AAC_KBPS}k"
+    kbps = round(src_bitrate / 1000)
+    return f"{max(MIN_AAC_KBPS, min(MAX_AAC_KBPS, kbps))}k"
+
+
+def to_m4a(src: pathlib.Path, dest: pathlib.Path, bitrate: str | None = None) -> pathlib.Path:
+    if bitrate is None:
+        try:
+            bitrate = aac_rate_for(probe(src).get("bitrate"))
+        except (subprocess.SubprocessError, ValueError, OSError):
+            bitrate = f"{MAX_AAC_KBPS}k"
     subprocess.run([FFMPEG, "-v", "error", "-y", "-i", str(src),
                     "-vn", "-c:a", "aac", "-b:a", bitrate, str(dest)], check=True)
     return dest

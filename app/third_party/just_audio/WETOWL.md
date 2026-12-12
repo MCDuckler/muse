@@ -84,3 +84,21 @@ restart brought playback back.
 | File | Change |
 |---|---|
 | `lib/just_audio.dart` | `shuffleOrder: List.of(_shuffleOrder.indices)` in `ConcatenatingAudioSource._toMessage`. |
+
+## And a fifth: what the phone streamed is kept
+
+ExoPlayer reads a stream and forgets it, so a favourite played ten times was downloaded
+ten times. A source that carries the header `X-Wetowl-Cache-Key` now reads through a
+`CacheDataSource` over one `SimpleCache` for the process (the app's cache folder,
+`wetowl-songs`, least recently used out past a gigabyte, or past `X-Wetowl-Cache-Max`
+bytes as the first such source says). The key names the song's bytes, because the URL
+cannot: the signed key in its query changes every session. Both headers are taken off
+before the request goes out. What is kept is exactly what the player read, so a song
+skipped after ten seconds costs ten seconds, as it always did. The app sets the header in
+`app/lib/src/state/player.dart` (`_sourceFor`).
+
+| File | Change |
+|---|---|
+| `android/.../WetowlSongCache.java` | **New.** The cache, and the factory that reads through it. |
+| `android/.../AudioPlayer.java` | `buildDataSourceFactory` takes the two headers off and wraps the factory when the key is there. |
+| `android/build.gradle.kts` | `media3-datasource` and `media3-database` named, for the cache. |

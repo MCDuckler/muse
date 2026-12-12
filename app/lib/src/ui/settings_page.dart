@@ -13,6 +13,8 @@ import '../state/app_state.dart';
 import 'feel.dart';
 import 'dialogs.dart';
 import '../state/offline.dart';
+import '../state/network_cost.dart';
+import '../api/kept_answers.dart';
 import '../state/art_cache.dart';
 import '../state/shrink.dart';
 import '../state/updates.dart';
@@ -381,11 +383,14 @@ class _StoragePage extends StatelessWidget {
               onTap: () => Navigator.of(context)
                   .push(MaterialPageRoute(builder: (_) => const BoothPage())),
             ),
+          const _DataRows(),
           if (OfflineStore.supported)
             ListTile(
               leading: const Icon(Icons.phone_iphone),
               title: const Text('Kept on this device'),
-              subtitle: Text(app.offline.count == 0
+              subtitle: Text(app.offline.waitingForWifi
+                  ? 'Waiting for Wi-Fi to download the rest'
+                  : app.offline.count == 0
                   ? 'Nothing yet — keep a song, a record or a playlist for no signal'
                   : '${app.offline.count} songs · '
                       '${KeptPage.size(app.offline.bytes)}'),
@@ -420,6 +425,70 @@ class _StoragePage extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// What the app does on mobile data: which copy of a song streams, whether songs kept
+/// for no signal wait for Wi-Fi, and whether what streams is kept. See NetworkCost.
+class _DataRows extends StatelessWidget {
+  const _DataRows();
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: NetworkCost.instance,
+        builder: (context, _) {
+          final cost = NetworkCost.instance;
+          return Column(mainAxisSize: MainAxisSize.min, children: [
+            ListTile(
+              leading: const Icon(Icons.data_saver_on_outlined),
+              title: const Text('Streaming quality'),
+              subtitle: Text(cost.quality.label +
+                  (NetworkCost.canTell && cost.metered ? ' · on mobile data now' : '')),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => _pickQuality(context),
+            ),
+            if (OfflineStore.supported && NetworkCost.canTell)
+              SwitchListTile(
+                secondary: const Icon(Icons.wifi),
+                title: const Text('Download over Wi-Fi only'),
+                subtitle: const Text('Songs kept for no signal wait for Wi-Fi'),
+                value: cost.downloadOnWifiOnly,
+                onChanged: (v) => cost.set(downloadOnWifiOnly: v),
+              ),
+            if (NetworkCost.canKeepStreamed)
+              SwitchListTile(
+                secondary: const Icon(Icons.replay),
+                title: const Text('Keep songs you stream'),
+                subtitle: const Text(
+                    'Up to 1 GB, so playing a song again uses no data. Takes effect from the next song'),
+                value: cost.keepStreamed,
+                onChanged: (v) => cost.set(keepStreamed: v),
+              ),
+          ]);
+        },
+      );
+
+  Future<void> _pickQuality(BuildContext context) async {
+    final cost = NetworkCost.instance;
+    final picked = await showDialog<StreamQuality>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Streaming quality'),
+        children: [
+          for (final q in StreamQuality.values)
+            RadioListTile<StreamQuality>(
+              value: q,
+              // ignore: deprecated_member_use
+              groupValue: cost.quality,
+              title: Text(q.label),
+              subtitle: Text(q.detail),
+              // ignore: deprecated_member_use
+              onChanged: (v) => Navigator.of(context).pop(v),
+            ),
+        ],
+      ),
+    );
+    if (picked != null) await cost.set(quality: picked);
   }
 }
 
@@ -671,6 +740,8 @@ class _ArtCacheRowState extends State<_ArtCacheRow> {
             : TextButton(
                 onPressed: () async {
                   await ArtCache.forgetAll();
+                  // And the songs' shapes and lyrics, kept the same way.
+                  await KeptAnswers.forgetAll();
                   await _measure();
                 },
                 child: const Text('Clear'),

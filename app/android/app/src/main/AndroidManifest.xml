@@ -6,6 +6,10 @@
     <!-- Background playback: the notification is a foreground service, and the wake
          lock is what keeps audio going once the screen is off. -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Whether the connection is metered (mobile data, a phone's hotspot): the app
+         streams a lighter copy of each song there and holds back downloads. See
+         lib/src/state/network_cost.dart. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>

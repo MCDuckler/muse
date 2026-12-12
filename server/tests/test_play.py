@@ -160,10 +160,10 @@ def test_a_phone_can_hand_up_what_its_player_did(client, hdr):
 
 
 def test_only_the_last_few_reports_are_kept(client, hdr):
-    for n in range(14):
+    for n in range(34):
         client.post("/playback-log", headers=hdr, json={"lines": ["line $n"]})
     from muse import db
-    assert db.one("select count(*) n from playback_reports")["n"] == 10
+    assert db.one("select count(*) n from playback_reports")["n"] == 30
 
 
 def test_an_empty_report_is_refused(client, hdr):

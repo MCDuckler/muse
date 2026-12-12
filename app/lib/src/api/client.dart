@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:http/http.dart' as http;
 
 import 'connection.dart';
+import 'kept_answers.dart';
 import 'models.dart';
 import 'pulse.dart';
 
@@ -631,11 +632,16 @@ class ApiClient {
       Track.fromJson(await _decode(await net.get(_u('/tracks/$id'), headers: _headers))
           as Map<String, dynamic>);
 
-  String streamUrl(Track t) {
+  /// [saver]: the lighter copy the house keeps for mobile data (server/muse/lighter.py)
+  /// — or the song itself, where it is small already. For listening only: a deck, a
+  /// song kept for no signal and the show's analysis all want the song as it is.
+  String streamUrl(Track t, {bool saver = false}) {
     final key = _streamKey;
-    return key == null
-        ? '$baseUrl${t.streamPath}'
-        : '$baseUrl${t.streamPath}?k=${Uri.encodeQueryComponent(key)}';
+    final query = [
+      if (key != null) 'k=${Uri.encodeQueryComponent(key)}',
+      if (saver) 'q=saver',
+    ];
+    return '$baseUrl${t.streamPath}${query.isEmpty ? '' : '?${query.join('&')}'}';
   }
 
   /// Which parts of a record are kept on the server, without asking for any.
@@ -939,14 +945,33 @@ class ApiClient {
   /// Pull the start of a track through the cache so it is there when it is wanted.
   ///
   /// A range request rather than the whole file: enough that playback starts on what
-  /// is already local, cheap enough to do on every track change. The browser and the
-  /// native HTTP cache both keep it; failures are silent because this is a nicety.
-  Future<void> warmStream(Track t) async {
+  /// is already local, cheap enough to do on every track change. Failures are silent
+  /// because this is a nicety.
+  ///
+  /// Only in a browser. Its disk cache keeps the bytes for the audio element to find;
+  /// a phone or a desk has no HTTP cache under package:http, so the half megabyte came
+  /// down, went nowhere, and came down again when the player reached the song — about
+  /// seven megabytes an hour of a data plan for nothing. There the player's own
+  /// look-ahead (the next song already in its list) does this job.
+  Future<void> warmStream(Track t, {bool saver = false}) async {
+    if (!kIsWeb) return;
     try {
-      await net.get(Uri.parse(streamUrl(t)),
+      await net.get(Uri.parse(streamUrl(t, saver: saver)),
           headers: {...(kIsWeb ? const {} : streamHeaders), 'Range': 'bytes=0-524287'});
     } catch (_) {
       // Not being able to warm the cache is not a failure worth reporting.
+    }
+  }
+
+  /// Have the house make a song's lighter copy before the player reaches it: one byte
+  /// asked for, so the copy (a second or two of the house's time, once) is ready when
+  /// the stream opens rather than made while somebody waits for the music.
+  Future<void> readySaver(Track t) async {
+    try {
+      await net.get(Uri.parse(streamUrl(t, saver: true)),
+          headers: {...(kIsWeb ? const {} : streamHeaders), 'Range': 'bytes=0-0'});
+    } catch (_) {
+      // The stream makes it itself if this did not.
     }
   }
 
@@ -2067,7 +2092,7 @@ class ApiClient {
   /// shape. Null for a song whose audio is not here yet: its shape is not known.
   Future<List<int>?> peaks(int trackId, {int? slices}) async {
     try {
-      final d = await _decode(await net.get(
+      final d = await _decode(await KeptAnswers.get(
               _u('/tracks/$trackId/peaks${slices == null ? '' : '?slices=$slices'}'),
               headers: _headers))
           as Map<String, dynamic>;
@@ -2089,7 +2114,7 @@ class ApiClient {
   Future<({List<int> low, List<int> mid, List<int> high})?> peakBands(int trackId,
       {int slices = 1600}) async {
     try {
-      final r = await net.get(_u('/tracks/$trackId/peaks?slices=$slices&bands=true'),
+      final r = await KeptAnswers.get(_u('/tracks/$trackId/peaks?slices=$slices&bands=true'),
           headers: _headers);
       if (r.statusCode >= 400 || r.bodyBytes.isEmpty) {
         await _decode(r);
@@ -2106,7 +2131,7 @@ class ApiClient {
   /// show (see Pulse). Null where the house has no audio for it yet.
   Future<Pulse?> pulse(int trackId) async {
     try {
-      final r = await net.get(_u('/tracks/$trackId/pulse'), headers: _headers);
+      final r = await KeptAnswers.get(_u('/tracks/$trackId/pulse'), headers: _headers);
       if (r.statusCode >= 400 || r.bodyBytes.isEmpty) {
         await _decode(r);
         return null;
@@ -2120,7 +2145,7 @@ class ApiClient {
 
   Future<({String? synced, String? plain, String? source})> lyrics(int trackId) async {
     final d = await _decode(
-            await net.get(_u('/tracks/$trackId/lyrics'), headers: _headers))
+            await KeptAnswers.get(_u('/tracks/$trackId/lyrics'), headers: _headers))
         as Map<String, dynamic>;
     return (
       synced: d['synced'] as String?,
