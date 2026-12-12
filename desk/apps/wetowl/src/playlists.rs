@@ -42,7 +42,26 @@ pub enum PlOp {
     DeleteFolder(i64, String),
     /// The sidebar's + : a playlist or a folder.
     AddMenu(Point<Pixels>),
+    /// Shown in this order (the house's sort name).
+    Sort(i64, &'static str),
+    /// A picture chosen from the disk for its cover.
+    Cover(i64),
+    /// The drawn cover back.
+    ClearCover(i64),
 }
+
+/// The orders a playlist can be shown in: the house's name, the menu's words.
+pub const SORTS: [(&str, &str); 9] = [
+    ("added_desc", "Recently Added"),
+    ("added_asc", "Oldest Added"),
+    ("manual", "Your Order"),
+    ("title", "Title"),
+    ("artist", "Artist"),
+    ("album", "Album"),
+    ("year", "Year"),
+    ("duration", "Length"),
+    ("bpm", "Tempo"),
+];
 
 #[derive(Clone, PartialEq, gpui::Action)]
 #[action(namespace = wetowl, no_json)]
@@ -111,6 +130,24 @@ impl WetOwl {
         lock(&self.desk).refresh_playlists();
     }
 
+    /// The picture at `path` as playlist `id`'s cover (read and sent off the UI thread).
+    pub fn set_cover_from(&mut self, id: i64, path: std::path::PathBuf, cx: &mut Context<Self>) {
+        self.ask_house(
+            cx,
+            move |h| {
+                let bytes = std::fs::read(&path).map_err(wo_house::Error::Io)?;
+                h.set_playlist_cover(id, &bytes)
+            },
+            |this, r| match r {
+                Ok(()) => {
+                    this.shelves_changed();
+                    this.toast("The playlist has its new cover");
+                }
+                Err(e) => this.toast(format!("Not changed: {e}")),
+            },
+        );
+    }
+
     pub fn on_pl_do(&mut self, a: &PlDo, window: &mut Window, cx: &mut Context<Self>) {
         let (ask, text) = match a.0.clone() {
             PlOp::New => (Ask::New, String::new()),
@@ -120,10 +157,17 @@ impl WetOwl {
             PlOp::RenameFolder(id, name) => (Ask::RenameFolder(id), name),
             PlOp::DeleteFolder(id, name) => (Ask::DeleteFolder(id, name), String::new()),
             PlOp::Menu(id, name, at) => {
-                let (pinned, folder, theirs) = {
+                let (pinned, folder, theirs, sort, custom, station) = {
                     let d = lock(&self.desk);
                     let p = d.library().playlists.iter().find(|p| p.id == id).cloned();
-                    (p.as_ref().and_then(|p| p.pinned).unwrap_or(false), p.as_ref().and_then(|p| p.folder_id), p.as_ref().and_then(|p| p.owner_name.clone()))
+                    (
+                        p.as_ref().and_then(|p| p.pinned).unwrap_or(false),
+                        p.as_ref().and_then(|p| p.folder_id),
+                        p.as_ref().and_then(|p| p.owner_name.clone()),
+                        p.as_ref().and_then(|p| p.sort.clone()).unwrap_or_else(|| "added_desc".into()),
+                        p.as_ref().and_then(|p| p.custom_cover).unwrap_or(false),
+                        p.as_ref().is_some_and(|p| p.kind.as_deref() == Some("station")),
+                    )
                 };
                 let mut files: Vec<Item> = self.shelves.folders.iter().map(|f| Item::new(f.name.clone(), PlDo(PlOp::Place(id, Some(f.id)))).checked(folder == Some(f.id))).collect();
                 if !files.is_empty() {
@@ -138,6 +182,15 @@ impl WetOwl {
                     Item::Submenu { label: "Move to Folder".into(), items: files, enabled: true },
                 ];
                 if theirs.is_none() {
+                    let sorts = SORTS.iter().map(|(k, w)| Item::new(*w, PlDo(PlOp::Sort(id, k))).checked(sort == *k)).collect();
+                    items.push(Item::Submenu { label: "Sort By".into(), items: sorts, enabled: true });
+                    if !station {
+                        items.push(Item::Separator);
+                        items.push(Item::new("Choose a Cover Picture…", PlDo(PlOp::Cover(id))));
+                        if custom {
+                            items.push(Item::new("Use the Drawn Cover", PlDo(PlOp::ClearCover(id))));
+                        }
+                    }
                     items.extend([Item::Separator, Item::new("Rename…", PlDo(PlOp::Rename(id, name.clone()))), Item::new("Delete Playlist…", PlDo(PlOp::Delete(id, name)))]);
                 }
                 menu::open(window, at, items, cx);
@@ -157,6 +210,37 @@ impl WetOwl {
                     Ok(()) => this.shelves_changed(),
                     Err(e) => this.toast(format!("Not pinned: {e}")),
                 });
+                return;
+            }
+            PlOp::Sort(id, sort) => {
+                self.ask_house(cx, move |h| h.sort_playlist(id, sort), move |this, r| match r {
+                    Ok(()) => {
+                        this.shelves_changed();
+                        if matches!(this.page, crate::Page::Playlist { id: pid, .. } if pid == id) {
+                            this.reopen_list();
+                        }
+                    }
+                    Err(e) => this.toast(format!("Not sorted: {e}")),
+                });
+                return;
+            }
+            PlOp::ClearCover(id) => {
+                self.ask_house(cx, move |h| h.clear_playlist_cover(id), |this, r| match r {
+                    Ok(()) => this.shelves_changed(),
+                    Err(e) => this.toast(format!("Not changed: {e}")),
+                });
+                return;
+            }
+            PlOp::Cover(id) => {
+                let rx = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("A picture for the playlist".into()) });
+                cx.spawn(async move |this, cx| {
+                    if let Ok(Ok(Some(mut paths))) = rx.await
+                        && let Some(path) = paths.pop()
+                    {
+                        let _ = this.update(cx, |this, cx| this.set_cover_from(id, path, cx));
+                    }
+                })
+                .detach();
                 return;
             }
             PlOp::Place(id, folder) => {

@@ -299,6 +299,12 @@ pub struct PlaylistSummary {
     /// Somebody else's, kept here: whose.
     #[serde(default)]
     pub owner_name: Option<String>,
+    /// The order it is shown in (the house's sort name).
+    #[serde(default)]
+    pub sort: Option<String>,
+    /// A picture of its owner's rather than the drawn one.
+    #[serde(default)]
+    pub custom_cover: Option<bool>,
     /// Its face, drawn by the house from its records or chosen ("/playlists/{id}/cover"),
     /// and the version that changes with it.
     #[serde(default)]
@@ -1714,6 +1720,38 @@ impl House {
         let total = v["total"].as_i64().unwrap_or(0);
         let items = serde_json::from_value(v["items"].clone()).map_err(|e| Error::Net(e.to_string()))?;
         Ok(Page { items, total, offset })
+    }
+
+    /// The order a playlist of yours is shown in (one of the house's sorts: added_desc,
+    /// added_asc, manual, title, artist, album, year, duration, bpm).
+    pub fn sort_playlist(&self, id: i64, sort: &str) -> Result<()> {
+        self.send("PATCH", &format!("/playlists/{id}"), Some(&serde_json::json!({ "sort": sort }))).map(|_| ())
+    }
+
+    /// A picture of your own for a playlist (its bytes; the house checks it is one).
+    pub fn set_playlist_cover(&self, id: i64, bytes: &[u8]) -> Result<()> {
+        let mut r = self
+            .agent
+            .post(format!("{}/playlists/{id}/cover", self.session.server))
+            .config()
+            .http_status_as_error(false)
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .header("Authorization", &format!("Bearer {}", self.session.token))
+            .header("Content-Type", "application/octet-stream")
+            .send(bytes)?;
+        let status = r.status().as_u16();
+        if status >= 300 {
+            let v: serde_json::Value = r.body_mut().read_json().unwrap_or(serde_json::Value::Null);
+            let why = v.get("detail").and_then(|d| d.as_str()).map(str::to_owned).unwrap_or_else(|| format!("the house said {status}"));
+            return Err(Error::Said(status, why));
+        }
+        Ok(())
+    }
+
+    /// The drawn cover back.
+    pub fn clear_playlist_cover(&self, id: i64) -> Result<()> {
+        self.send("DELETE", &format!("/playlists/{id}/cover"), None).map(|_| ())
     }
 
     /// Somebody's list kept in your sidebar (a save, not a copy), or let go.
