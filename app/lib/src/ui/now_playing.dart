@@ -4,7 +4,6 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show ValueListenable, TargetPlatform, defaultTargetPlatform;
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:provider/provider.dart';
 
 import '../api/models.dart';
@@ -206,7 +205,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
                         // What the room is doing, not what this device's own engine
                         // is: a guest listening to somebody else's speaker can hear
                         // the music, and a still background says it has stopped.
-                        playing: app.musicIsPlaying,
+                        // And still when the phone asks for stillness or is saving
+                        // battery: see motion.dart.
+                        playing: app.musicIsPlaying && !stillness(context),
                         loudnessDb: track?.loudnessLufs,
                         beat: beat,
                       ),
@@ -1788,7 +1789,8 @@ class _DeskNowPlayingState extends State<DeskNowPlaying> {
                   track: track,
                   builder: (context, beat) => HalftoneBackdrop(
                     colour: parseHexColour(track.coverColor),
-                    playing: app.musicIsPlaying,
+                    // Still when the phone asks for stillness or is saving battery.
+                    playing: app.musicIsPlaying && !stillness(context),
                     loudnessDb: track.loudnessLufs,
                     beat: beat,
                   ),
@@ -1938,8 +1940,7 @@ class _ScrubberBar extends StatefulWidget {
   State<_ScrubberBar> createState() => _ScrubberState();
 }
 
-class _ScrubberState extends State<_ScrubberBar>
-    with SingleTickerProviderStateMixin {
+class _ScrubberState extends State<_ScrubberBar> {
   double? _dragging;   // while the thumb is held, the UI follows the finger
 
   /// The clock, run between reports.
@@ -1949,8 +1950,13 @@ class _ScrubberState extends State<_ScrubberBar>
   /// more often — it is the same four reports, with the seconds between them filled in
   /// from the wall clock, which is what "the music is still playing" actually means.
   /// Only the bar rebuilds: everything else on the player takes the coarse stream.
-  late final Ticker _clock = createTicker((_) {
-    if (mounted) setState(() {});
+  ///
+  /// Ten times a second rather than on every frame: across a four-minute song a pixel
+  /// of this bar is most of a second, and rebuilding it at the display's refresh rate
+  /// kept the phone drawing at sixty or a hundred and twenty frames a second for as
+  /// long as the player was open. See [TenASecond].
+  late final _clock = TenASecond(() {
+    if (mounted && TickerMode.valuesOf(context).enabled) setState(() {});
   });
 
   /// What the engine last said, and when it said it.
@@ -1959,7 +1965,7 @@ class _ScrubberState extends State<_ScrubberBar>
 
   @override
   void dispose() {
-    _clock.dispose();
+    _clock.stop();
     super.dispose();
   }
 
@@ -1973,10 +1979,10 @@ class _ScrubberState extends State<_ScrubberBar>
     // been asked not to animate — a clock that runs on its own through a pause is a
     // clock that is lying.
     if (!playing || _dragging != null || _seeking != null || stillness(context)) {
-      if (_clock.isTicking) _clock.stop();
+      if (_clock.isActive) _clock.stop();
       return reported;
     }
-    if (!_clock.isTicking) _clock.start();
+    if (!_clock.isActive) _clock.start();
     final since = DateTime.now().difference(_saidAt);
     final ahead = reported + since;
     return ahead > duration && duration > Duration.zero ? duration : ahead;

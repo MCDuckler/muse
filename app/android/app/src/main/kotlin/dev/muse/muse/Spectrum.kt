@@ -30,10 +30,12 @@ class Spectrum(private val activity: Activity) : EventChannel.StreamHandler {
     private val main = Handler(Looper.getMainLooper())
 
     /**
-     * How many bands the app draws. Enough that the shape of a chord is visible rather
-     * than a row of blocks, and few enough that each one is still a bar with a gap.
+     * How many bands the app draws — twenty-four across a phone (see spectrum.dart).
+     * Folded here rather than sending sixty-four for the Dart side to average down:
+     * less to work out per reading, less to send across the channel twenty times a
+     * second, and the same bars on the screen.
      */
-    private val bands = 64
+    private val bands = 24
 
     fun hasPermission(): Boolean =
         ContextCompat.checkSelfPermission(activity, Manifest.permission.RECORD_AUDIO) ==

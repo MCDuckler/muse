@@ -14,6 +14,7 @@ import 'skeleton.dart';
 import 'record_refresh.dart';
 import '../worker/door_here.dart' show doorHereCard;
 import '../worker/this_computer.dart' show thisComputerCard;
+import 'in_view.dart';
 
 /// The pool: every computer in the house fetching songs and taking records apart for
 /// everybody (server/muse/pool.py), on one screen.
@@ -43,7 +44,10 @@ class _DownloadsPageState extends State<DownloadsPage> {
     _load();
     // Progress arrives over the event stream, but the pool and the batch counts are
     // server-side aggregates; a steady refresh keeps them honest without chatter.
-    _poll = Timer.periodic(const Duration(seconds: 3), (_) => _load(quiet: true));
+    // Only while this screen is actually in front of somebody: see in_view.dart.
+    _poll = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (screenInView(context)) _load(quiet: true);
+    });
   }
 
   @override

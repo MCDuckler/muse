@@ -10,6 +10,7 @@ import 'glass.dart';
 import 'mini_player.dart';
 import 'snack.dart';
 import 'widths.dart';
+import 'in_view.dart';
 
 /// Listening together: one queue, several people, different rooms.
 ///
@@ -344,7 +345,10 @@ class _OpenJamsState extends State<_OpenJams> {
     _load();
     // Somebody starting a jam in the next room should appear here without anyone
     // pulling the screen down.
-    _refresh = Timer.periodic(const Duration(seconds: 12), (_) => _load());
+    // Only while this screen is actually in front of somebody: see in_view.dart.
+    _refresh = Timer.periodic(const Duration(seconds: 12), (_) {
+      if (screenInView(context)) _load();
+    });
   }
 
   void _load() {

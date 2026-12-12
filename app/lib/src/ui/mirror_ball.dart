@@ -247,6 +247,7 @@ class _MirrorBallLightState extends State<MirrorBallLight> with TickerProviderSt
     if (widget.playing) {
       if (still) {
         _life.value = 1;
+        _clock.stop();               // lit, but not turning
       } else {
         if (!_clock.isAnimating) _clock.repeat();
         _life.forward();

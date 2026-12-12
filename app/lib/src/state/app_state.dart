@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb, ValueListenable;
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -1133,7 +1134,7 @@ class AppState extends ChangeNotifier {
     // The tab's icon, and the one a home screen keeps. Asked for rather than shipped,
     // so an admin changing it changes it everywhere.
     unawaited(_wearTheIcon());
-    final status = _pollStatus();
+    final status = _pollStatus(force: true);
     final library = refresh();
     final hearts = refreshFavourites();
     unawaited(refreshDislikes());
@@ -1151,12 +1152,10 @@ class AppState extends ChangeNotifier {
     // The room's heartbeat. Five seconds is short enough that nobody drifts audibly
     // within a song and long enough to be nothing on a phone's battery; it costs
     // nothing at all when this device is not hosting a jam.
-    // What this device is doing, for the others. Ten seconds while something is
-    // playing; the report itself keeps quiet when nothing is.
+    // What this device is doing, for the others. The timer only asks; reportDevice
+    // decides whether it is due — ten seconds while playing, thirty while not, and
+    // nothing from a phone that is out of sight and silent.
     _deviceTimer?.cancel();
-    // Five seconds, not ten: a report that was missed — a phone's radio in a lift —
-    // costs the other screens that long before the next one, and the report itself
-    // is a few hundred bytes.
     _deviceTimer =
         Timer.periodic(const Duration(seconds: 5), (_) => reportDevice());
     unawaited(refreshDevices());
@@ -2757,7 +2756,17 @@ class AppState extends ChangeNotifier {
     }
     final playing = snapshot?.playing ?? false;
     final now = DateTime.now();
-    if (!force && now.difference(_saidDevice) < const Duration(seconds: 4)) return;
+    if (!force) {
+      // Battery: the heartbeat is a request and a radio wake-up every time. While the
+      // music plays, every ten seconds (the server reads a device as live for sixty,
+      // and anybody following carries the position forward between reports); while
+      // nothing plays, every thirty, which still keeps it listed. A phone that is out
+      // of sight and silent says nothing at all: the system freezes it anyway, so it
+      // could not answer a command, and every change still forces a report.
+      if (!playing && _quietInTheBackground) return;
+      final every = playing ? const Duration(seconds: 9) : const Duration(seconds: 29);
+      if (now.difference(_saidDevice) < every) return;
+    }
     _saidDevice = now;
     try {
       await api.reportDevice(
@@ -3560,6 +3569,9 @@ class AppState extends ChangeNotifier {
       unawaited(checkTheBackgroundIsAllowed());
       unawaited(player?.resumeIfStopped());
       unawaited(refreshJam());
+      // The status poll and the device heartbeat sat out the time away; catch up now.
+      unawaited(_pollStatus(force: true));
+      unawaited(reportDevice(force: true));
       // And say what happened while nobody was looking — see sendPlaybackLog.
       unawaited(_sendTheLog());
     },
@@ -3638,6 +3650,15 @@ class AppState extends ChangeNotifier {
   /// When the app last went out of sight, for [_lifecycle]'s onResume.
   DateTime? _hiddenAt;
 
+  /// Out of sight on a phone, where the system freezes what nobody is looking at and
+  /// every background request is battery spent for nobody. A desk's minimised window
+  /// is still a device somebody can send the music to, so this is phones only.
+  bool get _quietInTheBackground =>
+      _hiddenAt != null &&
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
+
   void _travelLight() {
     _hiddenAt = DateTime.now();
     PlaybackLog.note('app out of sight');
@@ -3660,8 +3681,11 @@ class AppState extends ChangeNotifier {
     if (held > 0) PlaybackLog.note('gave back ${held}MB of artwork');
   }
 
-  Future<void> _pollStatus() async {
+  Future<void> _pollStatus({bool force = false}) async {
     if (_disposed) return;
+    // Hidden on a phone and not in a room: nothing on screen needs the answer, and
+    // coming back asks straight away. In a jam the same tick keeps this device present.
+    if (!force && jam == null && _quietInTheBackground) return;
     try {
       final s = await api.status();
       ingestOnline = (s['ingest_online'] ?? false) as bool;

@@ -742,10 +742,15 @@ class _PlayingBarsState extends State<PlayingBars> with TickerProviderStateMixin
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    if (_started) return;
+    // Every time, not only the first: Battery Saver coming on or off is a change of
+    // dependencies too, and the bars should stop or start with it.
+    final still = stillness(context);
+    if (_started && still == _wasStill) return;
     _started = true;
+    _wasStill = still;
     _settle();
   }
+  bool _wasStill = false;
 
   @override
   void didUpdateWidget(PlayingBars old) {

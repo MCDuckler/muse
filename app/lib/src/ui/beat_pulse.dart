@@ -74,7 +74,11 @@ class _BeatPulseState extends State<BeatPulse> with SingleTickerProviderStateMix
   @override
   void didUpdateWidget(BeatPulse old) {
     super.didUpdateWidget(old);
-    if (old.track?.id != widget.track?.id) _ask();
+    if (old.track?.id != widget.track?.id) {
+      _ask();
+    } else if (_ready) {
+      _run();                         // playing or paused since: start or stop the clock
+    }
   }
 
   @override
@@ -99,7 +103,11 @@ class _BeatPulseState extends State<BeatPulse> with SingleTickerProviderStateMix
   }
 
   void _run() {
-    final worth = (_timing?.hasBeats ?? false) && !stillness(context);
+    // Only while music plays: paused, every frame was a frame asked for to say the
+    // pulse is at rest, sixty or more times a second for as long as the player was open.
+    final worth = (_timing?.hasBeats ?? false) &&
+        widget.app.musicIsPlaying &&
+        !stillness(context);
     final bpm = _timing?.bpm;
     _pulse.beatSeconds = worth && bpm != null && bpm > 0 ? 60 / bpm : null;
     if (worth && !_ticker.isActive) {

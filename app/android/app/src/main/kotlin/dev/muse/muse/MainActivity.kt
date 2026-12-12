@@ -95,6 +95,9 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+        // Battery Saver, for the player's decorative motion. See PowerSaving.
+        EventChannel(engine.dartExecutor.binaryMessenger, "muse/power")
+            .setStreamHandler(PowerSaving(applicationContext))
         // See Keepalive: the radio has to stay up for a stream to keep arriving once
         // the screen is off.
         // The booth's three bands, split where a mixer splits them. See Bands.
