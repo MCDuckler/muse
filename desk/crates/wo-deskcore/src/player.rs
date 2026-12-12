@@ -47,6 +47,8 @@ pub(crate) struct Player {
     pub repeat: Repeat,
     /// The list as given, while shuffled (to go back to).
     pub orig: Vec<Record>,
+    /// What put it on (a playlist, an album, a station), for the house's listens.
+    pub source: Option<crate::listens::Source>,
 }
 
 /// A stable shuffle (xorshift, seeded by the clock): no dependency for a coin.
@@ -181,7 +183,7 @@ impl Desk {
     /// the next waiting on the other, the Auto DJ on and plain.
     pub fn play_list(&mut self, name: String, list: Vec<Record>, start: usize) {
         let fade = self.player.as_ref().map(|p| p.fade).unwrap_or(self.listen_fade);
-        let mut p = Player { name, list, at: start, fade, shuffle: false, repeat: Repeat::Off, orig: Vec::new() };
+        let mut p = Player { name, list, at: start, fade, shuffle: false, repeat: Repeat::Off, orig: Vec::new(), source: None };
         let Some(first) = (start..p.list.len()).find(|&j| p.list[j].playable()) else { return };
         p.at = first;
         let n = p.list.len();

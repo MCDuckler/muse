@@ -32,6 +32,7 @@ pub mod elsewhere;
 pub mod fetch;
 pub mod follow;
 pub mod history;
+pub mod listens;
 mod matched;
 mod crate_;
 pub mod plan_view;
@@ -515,6 +516,7 @@ pub struct Desk {
     resync: [bool; 2],
     /// rekordbox's HISTORY (history.rs).
     history: history::History,
+    listens: listens::Listens,
     /// Instant Doubles: the deck that takes the other's record, put where that one plays
     /// once its sound is in.
     doubling: [bool; 2],
@@ -687,6 +689,7 @@ impl Desk {
             resume: [None, None],
             resync: [false; 2],
             history: history::History::today(),
+            listens: Default::default(),
             doubling: [false; 2],
             master_played: false,
             related: false,
@@ -968,6 +971,7 @@ impl Desk {
         self.tempo_tick();
         self.master_follows();
         self.history_tick();
+        self.listens_tick();
         self.feed_stage();
         // following rekordbox, the decks are rekordbox's: no Auto DJ, however it was asked
         if !self.auto || self.follow.is_some() {

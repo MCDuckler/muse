@@ -324,7 +324,9 @@ impl WetOwl {
                     let recs: Vec<Record> = q.items.iter().map(|i| Record::from_house(&i.track)).collect();
                     let at = (q.cursor_index - q.window_from.unwrap_or(0)).max(0) as usize;
                     if !recs.is_empty() {
-                        lock(&this.desk).list_replace(format!("Jam {}", j.code), recs, at.min(q.items.len() - 1));
+                        let mut d = lock(&this.desk);
+                        d.list_replace(format!("Jam {}", j.code), recs, at.min(q.items.len() - 1));
+                        d.set_list_source(wo_deskcore::listens::Source::new("jam", Some(&j.code)));
                     }
                 }
                 if j.is_none() && was.is_some() {

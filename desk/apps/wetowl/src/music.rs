@@ -471,6 +471,7 @@ fn play_from(this: &mut WetOwl, i: usize) {
     let rows = d.library().rows.clone();
     let name = this.page.title();
     d.play_list(name, rows, i);
+    d.set_list_source(this.page_source());
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]

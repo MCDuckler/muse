@@ -341,6 +341,33 @@ pub struct Playlist {
     pub name: String,
     #[serde(default)]
     pub items: Vec<Track>,
+    /// The station this list is (the machine writes it), when it is one.
+    #[serde(default)]
+    pub station: Option<StationRef>,
+}
+
+/// Which station a list is (its own id, not the list's).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct StationRef {
+    pub id: i64,
+}
+
+/// One play of a house record, as POST /listens takes it: how long it was heard, whether
+/// it was heard through, when it began (Unix seconds) and what put it on — a word
+/// (`playlist`, `album`, `station`, `home`, `booth`, `autodj`, ...), which one of them, and
+/// where in it.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Listen {
+    pub track_id: i64,
+    pub ms_played: i64,
+    pub completed: bool,
+    pub started_at: f64,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub source_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub position: Option<usize>,
 }
 
 /// The house's analysis of a record (GET /tracks/{id}/analysis?structure=1), the parts
@@ -935,6 +962,12 @@ impl House {
             return Err(Error::Said(status, v.get("detail").and_then(|d| d.as_str()).unwrap_or("the house would not take it").to_owned()));
         }
         Ok(())
+    }
+
+    /// Writes down a play (POST /listens): what the house learns what somebody likes from.
+    pub fn listen(&self, l: &Listen) -> Result<()> {
+        let body = serde_json::to_value(l).map_err(|e| Error::Net(e.to_string()))?;
+        self.post_json("/listens", &body).map(|_| ())
     }
 
     fn post_json(&self, path: &str, body: &serde_json::Value) -> Result<serde_json::Value> {

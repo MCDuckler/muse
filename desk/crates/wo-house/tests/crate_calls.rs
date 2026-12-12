@@ -76,3 +76,21 @@ fn the_crate_asks_the_house_as_its_routes_take_it() {
     assert_eq!(a[3].2, json!({"grid": "half", "pads": {"1": {"ms": 12000, "auto": true}, "4": {"ms": 190500, "auto": false}}}), "as the route takes a pad");
     assert_eq!((a[4].0.as_str(), a[4].1.as_str()), ("DELETE", "/booth/check/2"));
 }
+
+#[test]
+fn a_listen_goes_to_the_house_as_its_route_takes_it() {
+    let (server, asked) = fake(vec![("POST", "/listens", json!({"id": 1, "started_at": "x", "score": 3}))]);
+    let h = House::new(Session { server, token: "t".into(), user: None });
+    let full = wo_house::Listen {
+        track_id: 12, ms_played: 190_000, completed: true, started_at: 1_765_500_000.5,
+        source: Some("station".into()), source_id: Some("4".into()), position: Some(2),
+    };
+    h.listen(&full).unwrap();
+    h.listen(&wo_house::Listen { source: None, source_id: None, position: None, ..full }).unwrap();
+    let a = asked.lock().unwrap();
+    assert_eq!((a[0].0.as_str(), a[0].1.as_str()), ("POST", "/listens"));
+    assert_eq!(a[0].2, json!({"track_id": 12, "ms_played": 190000, "completed": true, "started_at": 1765500000.5,
+                              "source": "station", "source_id": "4", "position": 2}));
+    assert_eq!(a[1].2, json!({"track_id": 12, "ms_played": 190000, "completed": true, "started_at": 1765500000.5}),
+               "nothing said is left out, not sent as null");
+}

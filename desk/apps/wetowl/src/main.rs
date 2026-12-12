@@ -671,6 +671,8 @@ fn main() {
         });
     }
     let stop = Arc::new(AtomicBool::new(false));
+    // (kept back for the end: what was being heard is told to the house as WetOwl quits)
+    let desk_at_quit = desk.clone();
     keep_time(desk.clone(), stop.clone());
     // the system's Now Playing and media keys, and the door a second launch knocks on
     #[cfg(target_os = "linux")]
@@ -772,6 +774,11 @@ fn main() {
         cx.activate(true);
     });
     stop.store(true, Ordering::Relaxed);
+    // what was being heard ends here: sent if it can be in a moment, else kept for next time
+    if let Ok(mut d) = desk_at_quit.lock() {
+        d.listens_close();
+    }
+    std::thread::sleep(Duration::from_millis(400));
     // "Restart now" in the settings: the window gone, the update in, the new WetOwl started
     if UPDATES.get().is_some_and(wo_update::Updater::restarting)
         && let Err(e) = wo_update::relaunch_into_update()

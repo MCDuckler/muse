@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful, Window, div, prelude::*, px, rgb, rgba, uniform_list};
 use lumen_ui::controls::{placeholder, symbol};
 use lumen_ui::{list, theme::*};
+use wo_deskcore::listens::Source;
 use wo_deskcore::{Audio, Loudness, Record, Snapshot, Tags};
 use wo_house::{AlbumSummary, ArtistSummary, House, Lyrics, PickSection};
 
@@ -245,6 +246,33 @@ impl WetOwl {
 
     /// As [`play_records`], for an answer from the house (its caller redraws).
     pub fn play_now(&mut self, name: String, recs: Vec<Record>, i: usize, shuffle: bool) {
+        let source = self.page_source();
+        self.play_from_source(name, recs, i, shuffle, source);
+    }
+
+    /// What put a list on, by the page it was started from: what the house's listens say.
+    pub fn page_source(&self) -> Source {
+        use crate::Page;
+        let none = None::<String>;
+        match &self.page {
+            Page::ListenNow => Source::new("home", none),
+            Page::Songs => Source::new("library", none),
+            Page::Playlist { id, .. } => Source::new("playlist", Some(id)),
+            Page::Search(_) | Page::SearchSongs(_) => Source::new("search", none),
+            Page::Found { key, .. } => Source::new("elsewhere", Some(key)),
+            Page::Album { name, artist } => Source::new("album", Some(format!("{artist} — {name}"))),
+            Page::Albums => Source::new("album", none),
+            Page::Artist { name } => Source::new("artist", Some(name)),
+            Page::Artists => Source::new("artist", none),
+            Page::Recent => Source::new("recent", none),
+            Page::Downloads => Source::new("downloads", none),
+            Page::Jam => Source::new("jam", none),
+            _ => Source::new("player", none),
+        }
+    }
+
+    /// As [`play_now`], named by what put it on.
+    pub fn play_from_source(&mut self, name: String, recs: Vec<Record>, i: usize, shuffle: bool, source: Source) {
         // (a record that cannot play is skipped: `i` counts the playable)
         let i = recs.iter().take(i).filter(|r| r.playable()).count();
         let recs: Vec<Record> = recs.into_iter().filter(Record::playable).collect();
@@ -255,6 +283,7 @@ impl WetOwl {
         d.list_set_shuffle(shuffle);
         let start = if shuffle { (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.subsec_nanos()) as usize) % recs.len() } else { i.min(recs.len() - 1) };
         d.play_list(name, recs, start);
+        d.set_list_source(source);
     }
 }
 
@@ -411,13 +440,16 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                 let mut cards = vec![];
                 for (i, r) in recs.iter().enumerate() {
                     let art = this.rec_cover(r, 156., 8.);
-                    let (name, all) = (s.name.clone(), recs.clone());
+                    let (name, all, section) = (s.name.clone(), recs.clone(), s.id.clone());
                     let why = whys.get(i).cloned().unwrap_or_default();
                     let r2 = r.clone();
                     cards.push(
                         card(SharedString::from(format!("pick-{si}-{i}")), art, r.title.clone(), r.artist.clone(), 168.)
                             .when(!why.is_empty(), |d| d.tooltip(lumen_ui::controls::tip(why)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.play_records(name.clone(), all.clone(), i, false, cx)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.play_from_source(name.clone(), all.clone(), i, false, Source::new("home", Some(&section)));
+                                cx.notify();
+                            }))
                             .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.record_menu(r2.clone(), None, e.position, window, cx)))
                             .into_any_element(),
                     );
@@ -786,7 +818,11 @@ impl WetOwl {
         self.ask_house(cx, move |h| h.station(kind, track, album.as_deref(), artist.as_deref()), |this, r| match r {
             Ok(p) => {
                 let recs: Vec<Record> = p.items.iter().map(Record::from_house).collect();
-                this.play_now(p.name.clone(), recs, 0, false);
+                let source = match &p.station {
+                    Some(s) => Source::new("station", Some(s.id)),
+                    None => Source::new("station", None::<String>),
+                };
+                this.play_from_source(p.name.clone(), recs, 0, false, source);
             }
             Err(e) => this.toast(format!("No station: {e}")),
         });
