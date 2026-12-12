@@ -474,5 +474,36 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
             },
         )],
     ));
+    // the keys, as the window binds them (main.rs)
+    let keys: [(&str, &str); 14] = [
+        ("Space", "Play or pause"),
+        ("Ctrl →  /  Ctrl ←", "Next song, back a song"),
+        ("Ctrl F", "Search"),
+        ("↑  ↓", "Move through a song list"),
+        ("Enter", "Play the song picked"),
+        ("Shift ↑  /  Shift ↓", "Pick a run of songs"),
+        ("Ctrl A", "Pick every song read in"),
+        ("Ctrl / Shift click", "Pick more songs; a bar does something with them all"),
+        ("Esc", "Pick none"),
+        ("Delete", "Take the picked row off Playing Next"),
+        ("Ctrl ,", "Settings"),
+        ("Ctrl 1  /  Ctrl 2", "Listen, Perform"),
+        ("K", "The booth's show (performing)"),
+        ("Ctrl Q", "Quit"),
+    ];
+    let key_rows: Vec<Div> = keys
+        .iter()
+        .map(|(k, what)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(14.))
+                .py(px(7.))
+                .child(div().w(px(170.)).flex_none().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(k.to_string()))
+                .child(div().flex_1().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(what.to_string()))
+        })
+        .collect();
+    let col = col.child(group("Keyboard", key_rows));
     div().id("settings-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col).into_any_element()
 }
