@@ -53,6 +53,7 @@ def album(place: str, id: str, kind: str = "album", user: dict = Depends(current
                     "title": t["title"], "subtitle": ", ".join(t["artists"]) or "",
                     "album": t.get("album"), "duration_ms": t.get("duration_ms"),
                     "known": t["video_id"] in have,
+                    "track": _house_track(t["video_id"], have),
                 } for t in items]}
     if place == "soundcloud":
         from . import linked
@@ -97,6 +98,7 @@ def album(place: str, id: str, kind: str = "album", user: dict = Depends(current
                 "duration_ms": t["duration_ms"],
                 "cover_url": search._art(found["thumbnail"]),
                 "known": t["video_id"] in have,
+                "track": _house_track(t["video_id"], have),
             } for t in found["tracks"]],
         }
     if place == "spotify":
@@ -119,6 +121,17 @@ def album(place: str, id: str, kind: str = "album", user: dict = Depends(current
             } for t in ((data.get("tracks") or {}).get("items") or [])],
         }
     raise HTTPException(400, f"{place} albums cannot be opened yet")
+
+
+def _house_track(video_id: str, have: set[str]) -> dict | None:
+    """The house's own row for a song on a found list, when the house has it: the app
+    draws it as the library's song — fetched or not, and how far along — rather than as
+    a stranger's search hit that says nothing about whether it is here. Looked up only
+    for the ones known to be here, so a long list of new songs costs nothing."""
+    if video_id not in have:
+        return None
+    found = catalog.find_by_video_id(video_id)
+    return catalog.public(found) if found else None
 
 
 def _source_row(place: str, provider_id: str, t: dict, url: str | None) -> dict:

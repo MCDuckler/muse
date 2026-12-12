@@ -673,6 +673,18 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
     LaunchedEffect(id, attempt) {
         try { p = store.api.playlist(id); error = null } catch (e: ApiError) { error = e.message }
     }
+    // Songs arriving in the house show on the list as they arrive: a song fetched turns
+    // ready, one that failed says so. A copy of somebody else's list is still filling up
+    // while its songs come in, so it hears every song's news, not only its own. At most a
+    // reload every few seconds, however many arrive at once.
+    var reloadDue by remember { mutableStateOf(false) }
+    HouseNews(id, watching = { p?.tracks?.map { it.id }?.toSet() ?: emptySet() }, any = p?.isMirror == true) {
+        if (reloadDue) return@HouseNews
+        reloadDue = true
+        store.launch {
+            try { kotlinx.coroutines.delay(3000); runCatching { p = store.api.playlist(id) } } finally { reloadDue = false }
+        }
+    }
     LaunchedEffect(id, p?.canEdit) {
         if (p?.canEdit == true && p?.isFavourites == false) runCatching { suggested = store.api.suggestedFor(id) }
     }
