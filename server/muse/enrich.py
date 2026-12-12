@@ -277,6 +277,34 @@ def _names(t: dict) -> dict:
     return catalog.track_row(t["id"]) or t
 
 
+PLACEHOLDER_SQL = """
+    select t.id, t.title, t.artists from tracks t
+      join track_sources s on s.track_id=t.id and s.provider='ytmusic'
+     where t.state <> 'failed' and (t.title = s.provider_id
+            or coalesce(array_length(t.artists,1),0)=0)
+     order by t.id"""
+
+
+def rename_placeholders(limit: int | None = None) -> dict:
+    """Every record still named by its video id or credited to nobody, asked again.
+
+    The meta job asks once when a record arrives and once when its audio lands. When
+    YouTube says nothing both times — it turns this address away now and then — the id
+    stayed the record's name for good, because nothing ever asked a third time. The
+    enrich worker runs this once a day so a bad afternoon at YouTube does not last
+    forever. A record credited to nobody that YouTube also credits to nobody is asked
+    again every day; that is a handful of lookups, not a crawl.
+    """
+    rows = db.all_(PLACEHOLDER_SQL + (f" limit {int(limit)}" if limit else ""))
+    named = []
+    for r in rows:
+        t = _names({"id": r["id"], "title": r["title"], "artists": r["artists"], "album": None})
+        if t.get("title") != r["title"] or t.get("artists") != r["artists"]:
+            named.append({"id": r["id"], "title": t.get("title"), "artists": t.get("artists"),
+                          "was": r["title"]})
+    return {"looked_at": len(rows), "named": named}
+
+
 def enrich_track(cfg, track_id: int) -> dict:
     """Fill in album, year, ISRC and — the point of the exercise — a cover."""
     t = catalog.track_row(track_id)
