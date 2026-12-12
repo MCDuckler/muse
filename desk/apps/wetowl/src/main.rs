@@ -38,6 +38,7 @@ mod downloads;
 mod connect;
 mod equalizer;
 mod search;
+mod queue;
 mod nowplaying;
 mod stage;
 mod flow;
@@ -190,6 +191,7 @@ pub struct WetOwl {
     pub lib: library::Lib,
     pub found: search::SearchState,
     pub now: nowplaying::NowState,
+    pub queue_ui: queue::QueueUi,
     /// Albums as a Cover Flow (and where it is).
     pub album_flow: album_flow::AlbumFlow,
     pub link: connect::Link,
@@ -252,6 +254,7 @@ impl WetOwl {
             lib: library::Lib::default(),
             found: search::SearchState::default(),
             now: nowplaying::NowState::default(),
+            queue_ui: Default::default(),
             album_flow: album_flow::AlbumFlow::new(),
             link: connect::Link::default(),
             dl: downloads::Downloads::new(),
@@ -493,6 +496,7 @@ impl Render for WetOwl {
             .key_context("WetOwl")
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_track_do))
+            .on_action(cx.listener(Self::on_queue_do))
             .on_action(cx.listener(Self::on_set_fade))
             .on_action(cx.listener(Self::on_booth_pick))
             .on_action(cx.listener(Self::on_crate_do))
@@ -505,6 +509,12 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_setting_pick))
             .on_action(cx.listener(Self::on_sort_pick))
             .on_key_down(cx.listener(Self::board_key_down))
+            // Delete: the row picked in Playing Next taken off
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "delete" && this.page == Page::NowPlaying && this.now.side == nowplaying::Side::UpNext && this.queue_delete_picked(cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_key_up(cx.listener(Self::board_key_up))
             .on_action(cx.listener(|this, _: &TogglePlay, _, cx| {
                 if this.page == Page::Booth {

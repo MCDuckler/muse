@@ -853,6 +853,20 @@ impl Desk {
         }
     }
 
+    /// The record at `i` moved up to play next (after the Play Nexts already there).
+    pub fn list_move_next(&mut self, i: usize) {
+        let Some(p) = self.player.as_ref() else { return };
+        if i <= p.at {
+            return;
+        }
+        let slot = p.next_slot();
+        // (counted with the row taken out, as list_move takes it)
+        let to = if i < slot { slot - 1 } else { slot };
+        if to != i {
+            self.list_move(i, to);
+        }
+    }
+
     /// The rest of the list after the record playing taken off; with `radio`, only the
     /// rows a station put there.
     pub fn list_clear(&mut self, radio: bool) {

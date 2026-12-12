@@ -86,7 +86,8 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut gpui::Window, cx: &
     }, window));
     let body = match side {
         Side::Lyrics => lyrics(this, &rec, p.position, cx),
-        Side::UpNext => up_next(this, &p.upcoming, &p.name, p.booth, cx),
+        Side::UpNext if p.booth => booth_next(this, &p.upcoming, &p.name, cx),
+        Side::UpNext => crate::queue::panel(this, &p, window, cx),
     };
     let panel = div()
         .size_full()
@@ -154,73 +155,6 @@ fn lyrics(this: &mut WetOwl, rec: &Record, pos: f64, cx: &mut Context<WetOwl>) -
                 // a click: from there
                 .on_click(cx.listener(move |this, _, _, cx| {
                     lock(&this.desk).list_seek(at);
-                    cx.notify();
-                })),
-        );
-    }
-    col.into_any_element()
-}
-
-fn up_next(this: &mut WetOwl, up: &[(usize, Record)], name: &str, booth: bool, cx: &mut Context<WetOwl>) -> AnyElement {
-    if booth {
-        return booth_next(this, up, name, cx);
-    }
-    if up.is_empty() {
-        return dim("Nothing after this one", 14.).into_any_element();
-    }
-    // the list handed to the booth: the Auto DJ mixes on from this song, the decks shown
-    let head = div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .pb(px(6.))
-        .child(dim(format!("Playing from {name}"), 12.).flex_1().min_w_0().truncate())
-        .child(
-            lumen_ui::controls::button("np-booth", Some("media-optical"), "Mix It")
-                .flex_none()
-                .tooltip(lumen_ui::controls::tip("The Auto DJ mixes the rest in the booth"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    lock(&this.desk).mix_list();
-                    this.toast("The Auto DJ mixes the list from now");
-                    this.set_posture(crate::Posture::Perform, cx);
-                })),
-        );
-    let mut col = div().id("np-up").flex_1().overflow_y_scroll().flex().flex_col().gap(px(2.)).child(head);
-    for (k, (i, r)) in up.iter().take(80).cloned().enumerate() {
-        let thumb = this.covers.get(&mut lock(&this.desk), &r);
-        col = col.child(
-            div()
-                .id(("np-up", k))
-                .group("np-up-row")
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .p(px(6.))
-                .rounded(px(8.))
-                .hover(|d| d.bg(rgba(pal().hover)))
-                .child(cover(thumb, &r, 40., 6.))
-                .child(div().flex_1().flex().flex_col().min_w_0().child(div().truncate().child(r.title.clone())).child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(r.artist.clone())))
-                .child(dim(if r.seconds > 0 { mmss(r.seconds as f64) } else { String::new() }, 12.))
-                .child(
-                    div()
-                        .id(("np-up-x", k))
-                        .size(px(22.))
-                        .rounded_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .invisible()
-                        .group_hover("np-up-row", |s| s.visible())
-                        .hover(|d| d.bg(rgba(pal().pressed)))
-                        .child(symbol("window-close", 11., pal().text_dim))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            lock(&this.desk).list_remove(i);
-                            cx.stop_propagation();
-                            cx.notify();
-                        })),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    lock(&this.desk).play_at(i);
                     cx.notify();
                 })),
         );
