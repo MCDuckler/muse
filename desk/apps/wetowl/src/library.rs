@@ -350,6 +350,24 @@ pub(crate) fn shelf(id: &str, title: &str, hint: Option<String>, cards: Vec<AnyE
         .child(div().id(SharedString::from(id.to_owned())).overflow_x_scroll().child(div().flex().gap(px(6.)).children(cards)))
 }
 
+/// A page with nothing on it: a symbol, what is (not) here, how it fills, and one button
+/// that does something about it.
+pub(crate) fn empty_state(sym: &str, title: &str, hint: &str, action: Option<Stateful<Div>>) -> AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(10.))
+        .px(px(40.))
+        .child(symbol(sym, 44., pal().text_dim))
+        .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child(title.to_owned()))
+        .child(div().max_w(px(420.)).text_center().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(hint.to_owned()))
+        .children(action.map(|a| div().mt(px(8.)).child(a)))
+        .into_any_element()
+}
+
 /// A glass pill (Lumen control glass, clipped to the page it scrolls in).
 pub fn pill(id: impl Into<SharedString>) -> Stateful<Div> {
     lumen_ui::controls::capsule(id).h(px(28.)).flex_none().cursor_pointer()

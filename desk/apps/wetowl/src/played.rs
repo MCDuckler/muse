@@ -285,7 +285,12 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         );
     let mut col = div().flex().flex_col().pb(px(40.)).child(head).child(stats_card(this, window, cx));
     if plays.is_empty() {
-        col = col.child(div().px(px(28.)).child(dim("Nothing played yet: what you play shows up here.", 13.)));
+        return crate::library::empty_state(
+            "document-open-recent",
+            "Nothing played yet",
+            "What you play shows up here, day by day, with how much and what most.",
+            Some(crate::library::big_button("empty-listen", "audio-x-generic", "Listen Now", true).on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::ListenNow, cx)))),
+        );
     }
     let playing = lock(&this.desk).player().map(|p| p.record.id);
     let mut last_day = None;

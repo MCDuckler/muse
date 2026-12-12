@@ -257,13 +257,35 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
         (l.rows.len(), l.total, l.loading, l.error.clone())
     };
     if n == 0 {
-        return placeholder(if loading {
-            "Loading…".to_string()
-        } else if let Some(e) = error {
-            e
-        } else {
-            "No songs here — sign in to the house in Settings".to_string()
-        });
+        if loading {
+            return placeholder("Loading…".to_string());
+        }
+        if let Some(e) = error {
+            return placeholder(e);
+        }
+        use crate::library::{big_button, empty_state};
+        let signed_in = lock(&this.desk).house().is_some();
+        let browse = |id: &'static str, label: &str| big_button(id, "library-music", label, true).on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::Songs, cx)));
+        return match &this.page {
+            _ if !signed_in => empty_state(
+                "system-users",
+                "Not signed in",
+                "Your music lives on the house: sign in to it (from the booth's link) and every song you keep shows here.",
+                Some(big_button("empty-signin", "go-next", "Open the Booth", true).on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::Booth, cx)))),
+            ),
+            crate::Page::Playlist { name, .. } => {
+                let hint = format!("Right-click a song › Add to “{name}”, or drag songs onto it in the sidebar.");
+                empty_state("view-list", "This playlist is empty", &hint, Some(browse("empty-browse", "Browse Songs")))
+            }
+            crate::Page::Smart { .. } => empty_state("emblem-system", "Nothing fits yet", "A smart list fills itself in as you play and keep songs.", Some(browse("empty-browse", "Browse Songs"))),
+            crate::Page::SearchSongs(q) => empty_state("edit-find", "No songs match", &format!("Nothing in your library is called “{q}”. The search page also looks beyond it."), None),
+            _ => empty_state(
+                "library-music",
+                "No songs yet",
+                "Songs you keep on the house show here: find some on Discover, or search beyond your library.",
+                Some(big_button("empty-discover", "starred", "Discover", true).on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::Discover, cx)))),
+            ),
+        };
     }
     let playing = snap.player.as_ref().or(snap.booth_view.as_ref()).map(|p| p.record.id);
     this.want_favs(cx);
