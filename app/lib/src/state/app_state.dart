@@ -29,6 +29,8 @@ import 'booth/board/soundboard.dart';
 import 'booth/board/sample_fetch_none.dart' if (dart.library.io) 'booth/board/sample_fetch_io.dart';
 import 'booth/control/midi_transport.dart';
 import 'device_name.dart';
+import '../api/kept_answers.dart';
+import 'network_cost.dart';
 import 'offline.dart';
 import 'art_cache.dart';
 import 'playback_log.dart';
@@ -804,6 +806,8 @@ class AppState extends ChangeNotifier {
 
   Future<void> boot() async {
     await ArtCache.open();
+    // And the house's answers about songs, kept the same way (api/kept_answers.dart).
+    unawaited(KeptAnswers.open());
     await PlaybackLog.load();
     // First line after a restart. If the one before it is not a goodbye, the process
     // did not choose to stop — it was killed, which is a different fault entirely.
@@ -1110,6 +1114,21 @@ class AppState extends ChangeNotifier {
     // Kept for the flight, or fetched on this computer a moment ago.
     player!.offlinePath =
         (id) => offline.pathFor(id) ?? fetchedHerePath(id) ?? doorPulledPath(id);
+    // What the connection costs, and what is streamed because of it — see NetworkCost.
+    await NetworkCost.instance.load();
+    player!
+      ..beforeStream = (() => NetworkCost.instance.check())
+      ..streamSaver = (() => NetworkCost.instance.saverNow)
+      ..keepStreamed = (() =>
+          NetworkCost.canKeepStreamed && NetworkCost.instance.keepStreamed);
+    offline.holdNow = () async {
+      await NetworkCost.instance.check();
+      return NetworkCost.instance.holdDownloads;
+    };
+    // Back on Wi-Fi, or the setting turned off: whatever was held goes now.
+    NetworkCost.instance
+      ..removeListener(offline.tryAgain)
+      ..addListener(offline.tryAgain);
     // Removed first: signing out and back in runs this again, and a second listener
     // is every change to the kept music announced twice.
     offline
@@ -1729,13 +1748,20 @@ class AppState extends ChangeNotifier {
     if (!ArtCache.supported) return;
     final small = <String>[];
     final large = <String>[];
-    for (final t in queue.items) {
+    final at = player?.index ?? 0;
+    // On mobile data, the next stretch of the queue rather than all of it: two thousand
+    // covers is forty megabytes of somebody's plan for rows they may never scroll to.
+    // The rest arrive as they are scrolled past, or on Wi-Fi.
+    await NetworkCost.instance.check();
+    final metered = NetworkCost.instance.metered;
+    final from = metered ? (at - 5).clamp(0, queue.items.length) : 0;
+    final to = metered ? (at + 50).clamp(0, queue.items.length) : queue.items.length;
+    for (final t in queue.items.sublist(from, to)) {
       final row = api.coverUrl(t, small: true);
       if (row != null) small.add(row);
     }
     // The one being played, and its neighbours, at full size — those are the ones the
     // player itself draws large.
-    final at = player?.index ?? 0;
     for (var i = at - 1; i <= at + 2; i++) {
       if (i < 0 || i >= queue.items.length) continue;
       for (final url in [
@@ -3614,10 +3640,15 @@ class AppState extends ChangeNotifier {
     if (_loggedAt != null && now.difference(_loggedAt!) < const Duration(minutes: 10)) {
       return;
     }
+    // Only what is new since the last report, with a few lines before it; nothing at
+    // all when nothing happened.
+    final mark = PlaybackLog.mark;
+    final lines = PlaybackLog.unsent;
+    if (lines.isEmpty) return;
     _loggedAt = now;
     try {
-      await api.sendPlaybackLog(PlaybackLog.lines,
-          device: platformName(), build: appBuild);
+      await api.sendPlaybackLog(lines, device: platformName(), build: appBuild);
+      PlaybackLog.markSent(mark);
     } catch (_) {
       // A log that cannot be sent is not worth a word on screen.
     }

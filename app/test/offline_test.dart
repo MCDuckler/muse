@@ -134,6 +134,26 @@ void main() {
     expect(later.kept.first.title, 'Track 1');
   });
 
+  test('on mobile data with "Wi-Fi only", a song waits, and goes when that changes', () async {
+    var metered = true;
+    offline.holdNow = () async => metered;
+    await offline.keep([track(1)]);
+    // Waited for rather than slept on: on a busy machine fifty milliseconds was not
+    // always enough for the store to look at the connection.
+    for (var i = 0; i < 200 && !offline.waitingForWifi; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(offline.waitingForWifi, isTrue);
+    expect(offline.has(1), isFalse, reason: 'nothing came over the data plan');
+    expect(offline.waiting, 1, reason: 'still in line, not dropped');
+
+    metered = false;
+    offline.tryAgain();
+    await finished();
+    expect(offline.waitingForWifi, isFalse);
+    expect(offline.has(1), isTrue, reason: '${offline.lastError}');
+  });
+
   test('what is kept is played from the device, not fetched again', () async {
     final audio = FakeJustAudio();
     JustAudioPlatform.instance = audio;

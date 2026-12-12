@@ -26,6 +26,10 @@ class Track {
   /// [gainDb]; this is the raw figure, and it is what the halftone breathes to.
   final double? loudnessLufs;
   final int? bytes;
+
+  /// Which file the stream is (the start of its hash), so bytes kept from streaming it
+  /// are known to still be this song's. Null from a server before it said.
+  final String? audioVersion;
   final String? streamPath;
   final String? coverPath;
   /// Dominant colour of the artwork, computed server-side (#rrggbb).
@@ -72,6 +76,7 @@ class Track {
     this.bpm,
     this.loudnessLufs,
     this.bytes,
+    this.audioVersion,
     this.streamPath,
     this.coverPath,
     this.coverColor,
@@ -108,6 +113,7 @@ class Track {
         bpm: bpm,
         loudnessLufs: loudnessLufs,
         bytes: bytes,
+        audioVersion: audioVersion,
         streamPath: streamPath,
         coverPath: coverPath,
         coverColor: coverColor,
@@ -127,7 +133,7 @@ class Track {
         durationMs: durationMs, state: state, failReason: failReason,
         failCode: failCode, progress: p, source: source,
         discoveredVia: discoveredVia, gainDb: gainDb, bpm: bpm, bytes: bytes,
-        streamPath: streamPath, coverPath: coverPath, coverColor: coverColor,
+        audioVersion: audioVersion, streamPath: streamPath, coverPath: coverPath, coverColor: coverColor,
         coverVersion: coverVersion, providerId: providerId,
         displayTitle: displayTitle, origin: origin, addedBy: addedBy,
         addedById: addedById, addedByAvatar: addedByAvatar,
@@ -210,6 +216,7 @@ class Track {
         bpm: (j['bpm'] as num?)?.toDouble(),
         loudnessLufs: (j['loudness_lufs'] as num?)?.toDouble(),
         bytes: j['bytes'] as int?,
+        audioVersion: j['audio_version'] as String?,
         streamPath: j['stream_url'] as String?,
         coverPath: j['cover_url'] as String?,
         coverColor: j['cover_color'] as String?,

@@ -34,8 +34,16 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Who is signed in, and what the app holds about them between screens. */
-class Store(context: Context, val api: Api = Api()) {
+class Store(context: Context, val api: Api = Api(cacheDir = java.io.File(context.cacheDir, "http"))) {
     val prefs = Prefs(context)
+
+    /** Whether the connection costs money, as Android sees it. */
+    val network by lazy { dance.duckduck.wetowl.core.NetworkCost(context) }
+
+    /** Whether a song streamed now should be the house's lighter copy: the setting, and the connection. */
+    fun saverNow() = dance.duckduck.wetowl.core.saverNow(
+        prefs.liveChoice(dance.duckduck.wetowl.core.DataPrefs.SAVER, dance.duckduck.wetowl.core.DataPrefs.SAVER_DEFAULT).value,
+        network.metered.value)
     /**
      * Something that went wrong in the background and was not a network answer: written in the
      * playback log and said in a word, instead of closing the app. Before this, any such
@@ -52,12 +60,13 @@ class Store(context: Context, val api: Api = Api()) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + caught)
 
-    val offline: dance.duckduck.wetowl.player.Offline by lazy { dance.duckduck.wetowl.player.Offline(context, api, scope) }
+    val offline: dance.duckduck.wetowl.player.Offline by lazy { dance.duckduck.wetowl.player.Offline(context, api, scope, prefs) }
 
     val eq by lazy { dance.duckduck.wetowl.player.Eq(prefs) }
 
     val playback: Playback by lazy {
-        Playback(context, api, offline.dataSource, onPhone = { id -> id in offline.onPhone.value }) { id -> prefs.activeQueue = id }.also { p ->
+        Playback(context, api, offline.dataSource, isKept = offline::hasWhole, saverNow = ::saverNow,
+            onPhone = { id -> id in offline.onPhone.value }) { id -> prefs.activeQueue = id }.also { p ->
             // The tone controls follow the player's sound wherever it goes.
             p.exo.addListener(object : androidx.media3.common.Player.Listener {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) = eq.attach(audioSessionId)

@@ -73,4 +73,8 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:$exoplayerVersion")
     implementation("androidx.media3:media3-exoplayer-hls:$exoplayerVersion")
     implementation("androidx.media3:media3-exoplayer-smoothstreaming:$exoplayerVersion")
+    // WetOwl: the kept-songs cache (WetowlSongCache). Both come with the player anyway;
+    // named so the cache does not depend on that staying true.
+    implementation("androidx.media3:media3-datasource:$exoplayerVersion")
+    implementation("androidx.media3:media3-database:$exoplayerVersion")
 }

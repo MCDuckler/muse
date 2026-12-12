@@ -48,6 +48,7 @@ fun OfflineScreen(bottom: PaddingValues) {
     val here by store.offline.onPhone.collectAsState()
     val going by store.offline.keeping.collectAsState()
     val bytes by store.offline.bytes.collectAsState()
+    val forWifi by store.offline.waitingForWifi.collectAsState()
     var clearing by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         PageBar("On this phone", "${here.size} songs · ${humanBytes(bytes)}") {
@@ -59,7 +60,7 @@ fun OfflineScreen(bottom: PaddingValues) {
             }
             if (going.isNotEmpty()) item {
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
-                    Text("Keeping ${going.size} songs…", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    Text(if (forWifi) "Waiting for Wi-Fi — ${going.size} songs to keep" else "Keeping ${going.size} songs…", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     LinearProgressIndicator(progress = { going.values.average().toFloat() / 100f },
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp).height(4.dp), drawStopIndicator = {})
                 }

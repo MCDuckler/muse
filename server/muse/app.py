@@ -19,7 +19,7 @@ from fastapi import (Body, Depends, FastAPI, Form, Header, HTTPException, Reques
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import beats_worker, loudness, queue_fetch
+from . import beats_worker, loudness, lighter, queue_fetch
 from . import (
     auth, catalog, config, db, direct_worker, discover, enrich_worker, exits, failures,
                follows, heavy, jobs, progress, routes_discover,
@@ -46,17 +46,74 @@ _subscribers: set[tuple[int, asyncio.Queue]] = set()
 _loop: asyncio.AbstractEventLoop | None = None
 
 
+# News that arrives faster than anybody reads it: a download's percent several times a
+# second, a split's, the pool's "something moved". Every device of every person on the
+# box was sent every one of these — a phone on mobile data heard the whole house's
+# downloads tick by. Now each is sent at most once in [_EVERY] per song (per box, for
+# the pool), and always the latest: what is held back is only ever replaced by
+# something newer, and the last one goes out when the window closes. A new stage
+# ("downloading" to "converting") goes at once.
+_EVERY = 1.0
+_THROTTLED = {"track_progress", "split_progress", "pool"}
+_sent_at: dict[tuple, float] = {}
+_sent_stage: dict[tuple, object] = {}
+_held: dict[tuple, tuple[str, int | None]] = {}
+
+
 def publish(event: str, data: dict, to_user: int | None = None) -> None:
     if _loop is None:
         return
     payload = f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
-    def _fan_out():
+    def _fan_out(payload: str = payload, to_user: int | None = to_user):
         for who, q in list(_subscribers):
             if to_user is None or who == to_user:
                 q.put_nowait(payload)
 
-    _loop.call_soon_threadsafe(_fan_out)
+    if event not in _THROTTLED:
+        _loop.call_soon_threadsafe(_fan_out)
+        return
+    key = (event, data.get("track_id"), to_user)
+    stage = data.get("stage")
+
+    def _throttled():
+        now = _loop.time()
+        last = _sent_at.get(key)
+        if last is None or now - last >= _EVERY or _sent_stage.get(key) != stage:
+            _held.pop(key, None)
+            _sent_at[key] = now
+            _sent_stage[key] = stage
+            _fan_out()
+            _forget_quiet()
+            return
+        first_held = key not in _held
+        _held[key] = (payload, to_user)
+        if first_held:
+            _loop.call_later(_EVERY - (now - last), _release, key)
+
+    _loop.call_soon_threadsafe(_throttled)
+
+
+def _release(key: tuple) -> None:
+    held = _held.pop(key, None)
+    if held is None:
+        return
+    payload, to_user = held
+    _sent_at[key] = _loop.time() if _loop else 0.0
+    for who, q in list(_subscribers):
+        if to_user is None or who == to_user:
+            q.put_nowait(payload)
+    _forget_quiet()
+
+
+def _forget_quiet() -> None:
+    # Forgotten once quiet, so a box that has fetched a hundred thousand songs is not
+    # keeping a hundred thousand timestamps.
+    if len(_sent_at) > 2048:
+        cutoff = (_loop.time() if _loop else 0.0) - 60
+        for k in [k for k, t in _sent_at.items() if t < cutoff]:
+            _sent_at.pop(k, None)
+            _sent_stage.pop(k, None)
 
 
 # The most one upload from somebody's computer may be: a song is a few megabytes and
@@ -504,11 +561,19 @@ def create_app(configuration: config.Config, start_workers: bool = False) -> Fas
             small = path.with_name(f"{row['sha256']}_sm.jpg")
             if small.exists():
                 path = small
-        return _range_response(path, request, etag=f"{row['sha256']}-{size}")
+        elif path.exists():
+            # The player's picture, not the archive's scan: no more than a screen needs.
+            path = lighter.cover_lg(path, row["sha256"])
+        return _range_response(path, request,
+                               etag=f"{row['sha256']}-{size}"
+                                    f"{lighter.COVER_LG_PX if size != 'sm' else ''}")
 
     @app.get("/tracks/{track_id}/stream")
     def stream(track_id: int, request: Request, k: str | None = None,
+               q: str | None = None,
                authorization: Annotated[str | None, Header()] = None):
+        """The song. [q]=saver: a lighter copy for mobile data (lighter.py), made the
+        first time it is asked for — or the song itself, where it is small already."""
         # Either a bearer token (app) or a signed stream key (browser audio element).
         _by_token_or_key(authorization, k)
 
@@ -518,7 +583,17 @@ def create_app(configuration: config.Config, start_workers: bool = False) -> Fas
         # fetched, and not measured by the box yet: measured now
         if loudness.unmeasured(t):
             loudness.soon(track_id)
+        if q == "saver":
+            lighter_copy = _saver_for(t)
+            if lighter_copy is not None:
+                return _range_response(lighter_copy, request,
+                                       etag=f"{t['sha256']}-saver{lighter.SAVER_KBPS}")
         return _range_response(pathlib.Path(t["path"]), request, etag=t["sha256"])
+
+    def _saver_for(t: dict) -> pathlib.Path | None:
+        if not pathlib.Path(t["path"]).exists():
+            return None
+        return lighter.saver_path(cfg.data_dir, t)
 
     @app.get("/tracks/{track_id}/stem/{name}")
     def stem(track_id: int, name: str, request: Request, k: str | None = None,

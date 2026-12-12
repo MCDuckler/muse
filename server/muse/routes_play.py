@@ -200,14 +200,27 @@ def vocals(track_id: int, user: dict = Depends(current_user)):
     return _vocals.for_track(cfg().data_dir, t, found.get("downbeats") or [])
 
 
+# How long a phone may keep a song's lyrics before asking again: a week where there
+# were some, a day where there were none (lrclib may have them by then).
+LYRICS_HOLD_S = 7 * 24 * 3600
+LYRICS_MISS_HOLD_S = 24 * 3600
+
+
+def _lyrics_held(response: Response, synced, plain) -> None:
+    hold = LYRICS_HOLD_S if (synced or plain) else LYRICS_MISS_HOLD_S
+    response.headers["Cache-Control"] = f"private, max-age={hold}"
+
+
 @router.get("/tracks/{track_id}/lyrics")
-def lyrics(track_id: int, refresh: bool = False, user: dict = Depends(current_user)):
+def lyrics(track_id: int, response: Response, refresh: bool = False,
+           user: dict = Depends(current_user)):
     t = catalog.track_row(track_id)
     if not t:
         raise HTTPException(404, "no such track")
 
     cached = db.one("select * from lyrics where track_id=%s", (track_id,))
     if cached and not refresh:
+        _lyrics_held(response, cached["synced"], cached["plain"])
         return {"track_id": track_id, "synced": cached["synced"], "plain": cached["plain"],
                 "source": cached["source"], "cached": True}
 
@@ -237,6 +250,8 @@ def lyrics(track_id: int, refresh: bool = False, user: dict = Depends(current_us
                  plain=excluded.plain, source=excluded.source, fetched_at=now()""",
         (track_id, synced, plain, source),
     )
+    if not refresh:
+        _lyrics_held(response, synced, plain)
     return {"track_id": track_id, "synced": synced, "plain": plain,
             "source": source, "cached": False}
 
@@ -273,7 +288,8 @@ def playback_log(body: dict = Body(...), user: dict = Depends(current_user)):
 
     Sent when the app comes back to the front, because the minute worth reading is the
     one it was not in front for. Only the last handful per person is kept — this is for
-    answering "why did it stop" this week, not a diary.
+    answering "why did it stop" this week, not a diary. Since phones send only what is
+    new since their last report (with a few lines before it), a handful is thirty.
     """
     lines = body.get("lines") or []
     if not isinstance(lines, list) or not lines:
@@ -289,7 +305,7 @@ def playback_log(body: dict = Body(...), user: dict = Depends(current_user)):
         """delete from playback_reports
             where user_id=%s and id not in (
                 select id from playback_reports where user_id=%s
-                 order by at desc limit 10)""",
+                 order by at desc limit 30)""",
         (user["id"], user["id"]),
     )
     return {"kept": True}
