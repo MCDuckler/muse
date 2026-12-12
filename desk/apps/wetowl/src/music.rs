@@ -425,6 +425,7 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
     let (kind, playlist) = match &this.page {
         crate::Page::Playlist { id, name } => ("PLAYLIST", Some((*id, name.clone()))),
         crate::Page::SearchSongs(_) => ("SEARCH", None),
+        crate::Page::Smart { .. } => ("SMART LIST", None),
         _ => ("LIBRARY", None),
     };
     let title = this.page.title();
@@ -481,7 +482,7 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
                             d.child(
                                 lumen_ui::controls::round_button("lh-more", "view-more", 28., 14.)
                                     .tooltip(lumen_ui::controls::tip("More"))
-                                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, window, cx| crate::playlists::menu(id, &name, e.position, window, cx)),
+                                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.on_pl_do(&crate::playlists::PlDo(crate::playlists::PlOp::Menu(id, name.clone(), e.position)), window, cx))),
                             )
                         }),
                 ),

@@ -95,6 +95,8 @@ pub enum Page {
     Recent,
     /// Music: songs new to this person, from the lists the house made.
     Discover,
+    /// Music: a list that fills itself in (the house's id, its name).
+    Smart { id: String, name: String },
     /// Music: the record playing, big: its words, up next.
     NowPlaying,
     /// Music: the equalizer.
@@ -142,6 +144,7 @@ impl Page {
             Page::Artist { name } => name.clone(),
             Page::Recent => "History".into(),
             Page::Discover => "Discover".into(),
+            Page::Smart { name, .. } => name.clone(),
             Page::NowPlaying => "Now Playing".into(),
             Page::Equalizer => "Equalizer".into(),
             Page::Jam => "Jam".into(),
@@ -157,7 +160,7 @@ impl Page {
 
     /// A page with the songs table.
     pub fn is_list(&self) -> bool {
-        matches!(self, Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_))
+        matches!(self, Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Smart { .. })
     }
 }
 
@@ -202,6 +205,7 @@ pub struct WetOwl {
     pub pick: pick::Pick,
     pub played: played::PlayedUi,
     pub discover: discover::DiscoverUi,
+    pub shelves: playlists::Shelves,
     /// Albums as a Cover Flow (and where it is).
     pub album_flow: album_flow::AlbumFlow,
     pub link: connect::Link,
@@ -268,6 +272,7 @@ impl WetOwl {
             pick: Default::default(),
             played: Default::default(),
             discover: Default::default(),
+            shelves: Default::default(),
             album_flow: album_flow::AlbumFlow::new(),
             link: connect::Link::default(),
             dl: downloads::Downloads::new(),
@@ -330,6 +335,7 @@ impl WetOwl {
             Page::Songs => Some(Shelf::All),
             Page::Playlist { id, name } => Some(Shelf::Playlist { id: *id, name: name.clone() }),
             Page::Search(q) | Page::SearchSongs(q) => Some(Shelf::Search(q.clone())),
+            Page::Smart { id, name } => Some(Shelf::Smart { id: id.clone(), name: name.clone() }),
             _ => None,
         };
         if let Some(shelf) = shelf {
@@ -357,6 +363,7 @@ impl WetOwl {
             Page::Songs => Some(Shelf::All),
             Page::Playlist { id, name } => Some(Shelf::Playlist { id: *id, name: name.clone() }),
             Page::Search(q) | Page::SearchSongs(q) => Some(Shelf::Search(q.clone())),
+            Page::Smart { id, name } => Some(Shelf::Smart { id: id.clone(), name: name.clone() }),
             _ => None,
         };
         if let Some(shelf) = shelf {
@@ -392,7 +399,7 @@ impl WetOwl {
             Page::Recent => played::view(self, window, cx),
             Page::Discover => discover::view(self, window, cx),
             Page::Album { .. } | Page::Artist { .. } => library::detail(self, snap, window, cx),
-            Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) => music::songs(self, &snap, window, cx).into_any_element(),
+            Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Smart { .. } => music::songs(self, &snap, window, cx).into_any_element(),
             Page::Search(q) => {
                 let q = q.clone();
                 search::view(self, &q, snap, window, cx)
@@ -435,7 +442,7 @@ impl WetOwl {
             );
         }
         // the music's pages (and Settings) scroll under the toolbar (its glass refracts them)
-        let list_page = matches!(self.page, Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Albums | Page::Artists);
+        let list_page = matches!(self.page, Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Smart { .. } | Page::Albums | Page::Artists);
         root.child(
             chrome::main_column()
                 .relative()

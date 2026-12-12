@@ -105,27 +105,117 @@ fn listen(this: &mut WetOwl, playlists: &[wo_house::PlaylistSummary], cx: &mut C
         item("nav-jam".into(), ic("system-users"), if this.link.jam.is_some() { "Jam · live".into() } else { "Jam".into() }, Page::Jam, cx).into_any_element(),
         crate::playlists::section_head(cx).into_any_element(),
     ];
-    for (k, p) in playlists.iter().enumerate() {
+    this.want_shelves(cx);
+    let current_page = this.page.clone();
+    // a playlist's row: its face, a right click's menu, songs dropped on it added
+    let pl_row = |k: usize, p: &wo_house::PlaylistSummary, indent: bool, cx: &mut Context<WetOwl>| -> AnyElement {
         let art = match pl_art.get(k).cloned().flatten() {
             Some(path) => gpui::img(path).size(px(18.)).rounded(px(4.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
-            None => ic("view-queue"),
+            None => symbol(if p.kind.as_deref() == Some("station") { "radio" } else { "view-queue" }, 16., pal().accent),
         };
         let page = Page::Playlist { id: p.id, name: p.name.clone() };
         let (id, name) = (p.id, p.name.clone());
+        let on = page == current_page;
+        chrome::sidebar_item_with(format!("nav-pl-{}", p.id), art, SharedString::from(p.name.clone()), on)
+            .when(indent, |d| d.pl(px(22.)))
+            .when(p.pinned == Some(true), |d| d.relative().child(div().absolute().right(px(8.)).top(px(11.5)).size(px(5.)).rounded_full().bg(rgb(pal().accent))))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| this.on_pl_do(&crate::playlists::PlDo(crate::playlists::PlOp::Menu(id, name.clone(), e.position)), window, cx)))
+            // a song dropped on a playlist: added to it
+            .drag_over::<crate::music::Dragged>(|st, _, _, _| st.bg(rgba(pal().accent << 8 | 0x40)))
+            .on_drop(cx.listener(move |this, dr: &crate::music::Dragged, _, cx| {
+                if dr.0.id > 0 {
+                    lock(&this.desk).add_to_playlist(id, &dr.0);
+                    this.toast(format!("“{}” added", dr.0.title));
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    };
+    // a group's head: its name and the way to open or close it
+    let group = |key: i64, label: String, n: usize, open: bool, cx: &mut Context<WetOwl>| {
+        div()
+            .id(("pl-group", key.unsigned_abs() as usize + if key < 0 { 1_000_000 } else { 0 }))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .h(px(26.))
+            .mx(px(10.))
+            .px(px(8.))
+            .rounded(px(8.))
+            .text_size(px(13.))
+            .cursor_pointer()
+            .hover(|d| d.bg(rgba(pal().hover)))
+            .child(symbol(if open { "go-down" } else { "go-next" }, 10., pal().text_dim))
+            .child(symbol(if key == crate::playlists::SMART { "emblem-system" } else if key == crate::playlists::STATIONS { "radio" } else { "folder" }, 15., pal().accent))
+            .child(div().flex_1().min_w_0().truncate().child(label))
+            .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(n.to_string()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.shelves.flipped.remove(&key) {
+                    this.shelves.flipped.insert(key);
+                }
+                cx.notify();
+            }))
+    };
+    let stations = |p: &wo_house::PlaylistSummary| p.kind.as_deref() == Some("station");
+    // pinned first, wherever they are filed
+    for (k, p) in playlists.iter().enumerate().filter(|(_, p)| p.pinned == Some(true)) {
+        out.push(pl_row(k, p, false, cx));
+    }
+    // the folders, each with its lists
+    let folders = this.shelves.folders.clone();
+    for f in &folders {
+        let inside: Vec<(usize, &wo_house::PlaylistSummary)> = playlists.iter().enumerate().filter(|(_, p)| p.folder_id == Some(f.id) && p.pinned != Some(true)).collect();
+        let open = this.shelves.open(f.id);
+        let (fid, fname) = (f.id, f.name.clone());
         out.push(
-            item(format!("nav-pl-{}", p.id).into(), art, p.name.clone().into(), page, cx)
-                .on_mouse_down(MouseButton::Right, move |e: &gpui::MouseDownEvent, window, cx| crate::playlists::menu(id, &name, e.position, window, cx))
-                // a song dropped on a playlist: added to it
-                .drag_over::<crate::music::Dragged>(|st, _, _, _| st.bg(rgba(pal().accent << 8 | 0x40)))
-                .on_drop(cx.listener(move |this, dr: &crate::music::Dragged, _, cx| {
-                    if dr.0.id > 0 {
-                        lock(&this.desk).add_to_playlist(id, &dr.0);
-                        this.toast(format!("“{}” added", dr.0.title));
-                        cx.notify();
-                    }
+            group(f.id, f.name.clone(), inside.len(), open, cx)
+                .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                    this.on_pl_do(&crate::playlists::PlDo(crate::playlists::PlOp::FolderMenu(fid, fname.clone(), e.position)), window, cx)
                 }))
                 .into_any_element(),
         );
+        if open {
+            for (k, p) in inside {
+                out.push(pl_row(k, p, true, cx));
+            }
+        }
+    }
+    // the rest, out in the open (a folder the house no longer has: out too)
+    let filed = |p: &wo_house::PlaylistSummary| p.folder_id.is_some_and(|f| folders.iter().any(|x| x.id == f));
+    for (k, p) in playlists.iter().enumerate().filter(|(_, p)| p.pinned != Some(true) && !filed(p) && !stations(p)) {
+        out.push(pl_row(k, p, false, cx));
+    }
+    // the stations made, folded away
+    let st: Vec<(usize, &wo_house::PlaylistSummary)> = playlists.iter().enumerate().filter(|(_, p)| p.pinned != Some(true) && !filed(p) && stations(p)).collect();
+    if !st.is_empty() {
+        let open = this.shelves.open(crate::playlists::STATIONS);
+        out.push(group(crate::playlists::STATIONS, "Stations".into(), st.len(), open, cx).into_any_element());
+        if open {
+            for (k, p) in st {
+                out.push(pl_row(k, p, true, cx));
+            }
+        }
+    }
+    // the lists that fill themselves in
+    let smart: Vec<wo_house::SmartList> = this.shelves.smart.iter().filter(|s| s.count > 0).cloned().collect();
+    if !smart.is_empty() {
+        let open = this.shelves.open(crate::playlists::SMART);
+        out.push(group(crate::playlists::SMART, "Smart Lists".into(), smart.len(), open, cx).into_any_element());
+        if open {
+            for s in smart {
+                let page = Page::Smart { id: s.id.clone(), name: s.name.clone() };
+                let on = page == current_page;
+                out.push(
+                    chrome::sidebar_item_with(SharedString::from(format!("nav-smart-{}", s.id)), symbol("view-list", 15., pal().text_dim), SharedString::from(s.name.clone()), on)
+                        .pl(px(22.))
+                        .tooltip(lumen_ui::controls::tip(format!("{} · {}", s.blurb, crate::library::count(s.count, "song"))))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx)))
+                        .into_any_element(),
+                );
+            }
+        }
     }
     let _ = rgb;
     out

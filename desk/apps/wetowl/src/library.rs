@@ -275,6 +275,7 @@ impl WetOwl {
             Page::Songs => Source::new("library", none),
             Page::Playlist { id, .. } => Source::new("playlist", Some(id)),
             Page::Search(_) | Page::SearchSongs(_) => Source::new("search", none),
+            Page::Smart { id, .. } => Source::new("smart", Some(id)),
             Page::Found { key, .. } => Source::new("elsewhere", Some(key)),
             Page::Album { name, artist } => Source::new("album", Some(format!("{artist} — {name}"))),
             Page::Albums => Source::new("album", none),

@@ -32,6 +32,8 @@ pub enum Shelf {
     Elsewhere(wo_house::Found),
     /// rekordbox's HISTORY yyyy-mm-dd: a day's records played a minute or more, in order.
     History { day: String },
+    /// A list that fills itself in, as the house answers it now (its id, its name).
+    Smart { id: String, name: String },
 }
 
 /// A rekordbox stick plugged in, as the crate lists it.
@@ -215,6 +217,10 @@ pub(crate) fn fetch_shelf(tx: &Sender<Done>, house: &House, shelf: Shelf, turn: 
             Shelf::Playlist { id, .. } => house.playlist(id).map(|p| {
                 let n = p.items.len() as i64;
                 (p.items, n)
+            }),
+            Shelf::Smart { id, .. } => house.smart_list(&id).map(|v| {
+                let n = v.len() as i64;
+                (v, n)
             }),
             Shelf::Search(q) => house.search(&q).map(|v| {
                 let n = v.len() as i64;

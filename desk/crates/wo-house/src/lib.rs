@@ -218,6 +218,12 @@ pub struct PlaylistSummary {
     pub items: i64,
     #[serde(default)]
     pub pinned: Option<bool>,
+    /// The folder it is filed in (this person's).
+    #[serde(default)]
+    pub folder_id: Option<i64>,
+    /// Somebody else's, kept here: whose.
+    #[serde(default)]
+    pub owner_name: Option<String>,
     /// Its face, drawn by the house from its records or chosen ("/playlists/{id}/cover"),
     /// and the version that changes with it.
     #[serde(default)]
@@ -314,6 +320,26 @@ pub struct SpotifyLink {
 }
 
 /// An album on the house (GET /library/albums).
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Folder {
+    pub id: i64,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub count: i64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct SmartList {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub blurb: String,
+    #[serde(default)]
+    pub count: i64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Played {
     pub track: Track,
@@ -1483,6 +1509,53 @@ impl House {
         }
         let l: Listing<Raw> = self.json(&format!("/library/history?limit={limit}"))?;
         Ok(l.items.into_iter().map(|r| Played { track: r.track, at: r.played_at, completed: r.completed }).collect())
+    }
+
+    /// This person's playlist folders, in their order.
+    pub fn folders(&self) -> Result<Vec<Folder>> {
+        Ok(self.json::<Listing<Folder>>("/playlist-folders")?.items)
+    }
+
+    pub fn create_folder(&self, name: &str) -> Result<Folder> {
+        serde_json::from_value(self.send("POST", "/playlist-folders", Some(&serde_json::json!({ "name": name })))?).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    pub fn rename_folder(&self, id: i64, name: &str) -> Result<()> {
+        self.send("PATCH", &format!("/playlist-folders/{id}"), Some(&serde_json::json!({ "name": name }))).map(|_| ())
+    }
+
+    /// A folder gone (its playlists back out in the open).
+    pub fn delete_folder(&self, id: i64) -> Result<()> {
+        self.send("DELETE", &format!("/playlist-folders/{id}"), None).map(|_| ())
+    }
+
+    /// A playlist filed in a folder, or out of any (None).
+    pub fn place_playlist(&self, id: i64, folder: Option<i64>) -> Result<()> {
+        self.send("POST", &format!("/playlists/{id}/place"), Some(&serde_json::json!({ "folder_id": folder }))).map(|_| ())
+    }
+
+    /// A playlist pinned to the top, or not.
+    pub fn pin_playlist(&self, id: i64, pinned: bool) -> Result<()> {
+        self.send("POST", &format!("/playlists/{id}/pin"), Some(&serde_json::json!({ "pinned": pinned }))).map(|_| ())
+    }
+
+    /// The lists that fill themselves in (never played, loved and lost, the decades…) and
+    /// how many songs each has now.
+    pub fn smart_lists(&self) -> Result<Vec<SmartList>> {
+        #[derive(Deserialize)]
+        struct All {
+            #[serde(default)]
+            lists: Vec<SmartList>,
+            #[serde(default)]
+            decades: Vec<SmartList>,
+        }
+        let a: All = self.json("/library/smart")?;
+        Ok(a.lists.into_iter().chain(a.decades).collect())
+    }
+
+    /// One of them, answered now.
+    pub fn smart_list(&self, id: &str) -> Result<Vec<Track>> {
+        Ok(self.json::<Listing<Track>>(&format!("/library/smart/{}?limit=500", enc(id)))?.items)
     }
 
     /// Every play forgotten.

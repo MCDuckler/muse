@@ -847,7 +847,7 @@ fn main(this: &mut WetOwl, snap: &Snapshot, text: &str, k: Ink, cx: &mut Context
         _ => {
             let name = match &lib.shelf {
                 Shelf::All => "All records".to_owned(),
-                Shelf::Playlist { name, .. } => name.clone(),
+                Shelf::Playlist { name, .. } | Shelf::Smart { name, .. } => name.clone(),
                 Shelf::Search(q) => format!("“{q}”"),
                 Shelf::Fits { title, .. } => format!("Fits {title}"),
                 Shelf::Queue => "The queue".to_owned(),

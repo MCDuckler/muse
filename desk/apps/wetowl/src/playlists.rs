@@ -1,6 +1,6 @@
 //! This person's playlists made, renamed and deleted (the sidebar's + and a playlist's right
 //! click): a small sheet asks for the name, or whether to delete; the house does it.
-use gpui::{AnyElement, App, Context, Entity, FontWeight, MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{AnyElement, Context, Entity, FontWeight, MouseButton, Pixels, Point, SharedString, Window, div, prelude::*, px, rgb, rgba};
 use lumen_ui::controls::{capsule, symbol, tip};
 use lumen_ui::input::{InputEvent, TextInput};
 use lumen_ui::menu::{self, Item};
@@ -13,6 +13,10 @@ pub enum Ask {
     New,
     Rename(i64),
     Delete(i64, String),
+    /// A folder made (and the playlist it was asked from filed in it).
+    NewFolder(Option<i64>),
+    RenameFolder(i64),
+    DeleteFolder(i64, String),
     /// The equalizer's curve kept as a preset of this person's.
     EqPreset,
 }
@@ -27,6 +31,17 @@ pub enum PlOp {
     New,
     Rename(i64, String),
     Delete(i64, String),
+    /// A playlist's menu opened where it was asked (its id, name).
+    Menu(i64, String, Point<Pixels>),
+    Pin(i64, bool),
+    /// Filed in a folder, or out of any.
+    Place(i64, Option<i64>),
+    NewFolder(Option<i64>),
+    FolderMenu(i64, String, Point<Pixels>),
+    RenameFolder(i64, String),
+    DeleteFolder(i64, String),
+    /// The sidebar's + : a playlist or a folder.
+    AddMenu(Point<Pixels>),
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -50,31 +65,118 @@ pub fn section_head(cx: &mut Context<WetOwl>) -> AnyElement {
                 .items_center()
                 .justify_center()
                 .hover(|d| d.bg(rgba(pal().hover)))
-                .tooltip(tip("New Playlist"))
-                .child(symbol("list-add", 12., pal().text_dim))
-                .on_click(cx.listener(|this, _, window, cx| this.on_pl_do(&PlDo(PlOp::New), window, cx))),
+                                .child(symbol("list-add", 12., pal().text_dim))
+                .tooltip(tip("New Playlist or Folder"))
+                .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| this.on_pl_do(&PlDo(PlOp::AddMenu(e.position())), window, cx))),
         )
         .into_any_element()
 }
 
-/// A playlist's right click.
-pub fn menu(id: i64, name: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
-    menu::open(window, at, vec![Item::new("Rename…", PlDo(PlOp::Rename(id, name.to_owned()))), Item::Separator, Item::new("Delete Playlist…", PlDo(PlOp::Delete(id, name.to_owned())))], cx);
+/// The folders and the lists that fill themselves in, as last read.
+#[derive(Default)]
+pub struct Shelves {
+    pub folders: Vec<wo_house::Folder>,
+    pub smart: Vec<wo_house::SmartList>,
+    asked: bool,
+    /// Groups opened or closed against their default (folders open; Stations and Smart
+    /// Lists closed): folder ids, STATIONS, SMART.
+    pub flipped: std::collections::HashSet<i64>,
+}
+
+pub const STATIONS: i64 = -1;
+pub const SMART: i64 = -2;
+
+impl Shelves {
+    pub fn open(&self, group: i64) -> bool {
+        (group >= 0) != self.flipped.contains(&group)
+    }
 }
 
 impl WetOwl {
+    /// The folders and the smart lists read (once; again after a change).
+    pub fn want_shelves(&mut self, cx: &mut Context<Self>) {
+        if self.shelves.asked {
+            return;
+        }
+        self.shelves.asked = self.ask_house(cx, |h| Ok((h.folders()?, h.smart_lists().unwrap_or_default())), |this, r| {
+            if let Ok((f, s)) = r {
+                this.shelves.folders = f;
+                this.shelves.smart = s;
+            }
+        });
+    }
+
+    fn shelves_changed(&mut self) {
+        self.shelves.asked = false;
+        lock(&self.desk).refresh_playlists();
+    }
+
     pub fn on_pl_do(&mut self, a: &PlDo, window: &mut Window, cx: &mut Context<Self>) {
         let (ask, text) = match a.0.clone() {
             PlOp::New => (Ask::New, String::new()),
             PlOp::Rename(id, name) => (Ask::Rename(id), name),
             PlOp::Delete(id, name) => (Ask::Delete(id, name), String::new()),
+            PlOp::NewFolder(for_list) => (Ask::NewFolder(for_list), String::new()),
+            PlOp::RenameFolder(id, name) => (Ask::RenameFolder(id), name),
+            PlOp::DeleteFolder(id, name) => (Ask::DeleteFolder(id, name), String::new()),
+            PlOp::Menu(id, name, at) => {
+                let (pinned, folder, theirs) = {
+                    let d = lock(&self.desk);
+                    let p = d.library().playlists.iter().find(|p| p.id == id).cloned();
+                    (p.as_ref().and_then(|p| p.pinned).unwrap_or(false), p.as_ref().and_then(|p| p.folder_id), p.as_ref().and_then(|p| p.owner_name.clone()))
+                };
+                let mut files: Vec<Item> = self.shelves.folders.iter().map(|f| Item::new(f.name.clone(), PlDo(PlOp::Place(id, Some(f.id)))).checked(folder == Some(f.id))).collect();
+                if !files.is_empty() {
+                    files.push(Item::Separator);
+                }
+                files.push(Item::new("New Folder…", PlDo(PlOp::NewFolder(Some(id)))));
+                if folder.is_some() {
+                    files.push(Item::new("Out of the Folder", PlDo(PlOp::Place(id, None))));
+                }
+                let mut items = vec![
+                    Item::new(if pinned { "Unpin" } else { "Pin to the Top" }, PlDo(PlOp::Pin(id, !pinned))),
+                    Item::Submenu { label: "Move to Folder".into(), items: files, enabled: true },
+                ];
+                if theirs.is_none() {
+                    items.extend([Item::Separator, Item::new("Rename…", PlDo(PlOp::Rename(id, name.clone()))), Item::new("Delete Playlist…", PlDo(PlOp::Delete(id, name)))]);
+                }
+                menu::open(window, at, items, cx);
+                return;
+            }
+            PlOp::FolderMenu(id, name, at) => {
+                let items = vec![Item::new("Rename Folder…", PlDo(PlOp::RenameFolder(id, name.clone()))), Item::new("Delete Folder…", PlDo(PlOp::DeleteFolder(id, name)))];
+                menu::open(window, at, items, cx);
+                return;
+            }
+            PlOp::AddMenu(at) => {
+                menu::open(window, at, vec![Item::new("New Playlist…", PlDo(PlOp::New)), Item::new("New Folder…", PlDo(PlOp::NewFolder(None)))], cx);
+                return;
+            }
+            PlOp::Pin(id, on) => {
+                self.ask_house(cx, move |h| h.pin_playlist(id, on), |this, r| match r {
+                    Ok(()) => this.shelves_changed(),
+                    Err(e) => this.toast(format!("Not pinned: {e}")),
+                });
+                return;
+            }
+            PlOp::Place(id, folder) => {
+                self.ask_house(cx, move |h| h.place_playlist(id, folder), |this, r| match r {
+                    Ok(()) => this.shelves_changed(),
+                    Err(e) => this.toast(format!("Not moved: {e}")),
+                });
+                return;
+            }
         };
         self.open_name_prompt(ask, &text, window, cx);
     }
 
     /// The sheet asking `ask`, its field holding `text`.
     pub fn open_name_prompt(&mut self, ask: Ask, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let hint = if matches!(ask, Ask::EqPreset) { "Preset name" } else { "Playlist name" };
+        let hint = match ask {
+            Ask::EqPreset => "Preset name",
+            Ask::NewFolder(_) | Ask::RenameFolder(_) => "Folder name",
+            _ => "Playlist name",
+        };
         let text = text.to_owned();
         let field = cx.new(|cx| TextInput::new(text, hint, cx));
         cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| {
@@ -125,6 +227,36 @@ impl WetOwl {
                 d.keep_eq_preset(&name, Some(p.eq_gains));
                 d.set_listen_eq(p.eq_on, p.eq_gains, p.eq_preamp, &name);
             }
+            Ask::NewFolder(for_list) if !name.is_empty() => {
+                self.ask_house(cx, move |h| {
+                    let f = h.create_folder(&name)?;
+                    if let Some(pid) = for_list {
+                        h.place_playlist(pid, Some(f.id))?;
+                    }
+                    Ok(f)
+                }, |this, r| match r {
+                    Ok(f) => {
+                        this.shelves_changed();
+                        this.toast(format!("Folder “{}” made", f.name));
+                    }
+                    Err(e) => this.toast(format!("No folder: {e}")),
+                });
+            }
+            Ask::RenameFolder(id) if !name.is_empty() => {
+                self.ask_house(cx, move |h| h.rename_folder(id, &name), |this, r| match r {
+                    Ok(()) => this.shelves_changed(),
+                    Err(e) => this.toast(format!("Not renamed: {e}")),
+                });
+            }
+            Ask::DeleteFolder(id, name) => {
+                self.ask_house(cx, move |h| h.delete_folder(id), move |this, r| match r {
+                    Ok(()) => {
+                        this.shelves_changed();
+                        this.toast(format!("Folder “{name}” deleted"));
+                    }
+                    Err(e) => this.toast(format!("Not deleted: {e}")),
+                });
+            }
             Ask::Delete(id, name) => {
                 self.ask_house(cx, move |h| h.delete_playlist(id), move |this, r| match r {
                     Ok(()) => {
@@ -150,9 +282,13 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
         Ask::Rename(_) => ("Rename Playlist".to_owned(), "Rename", false),
         Ask::Delete(_, name) => (format!("Delete “{name}”?"), "Delete", true),
         Ask::EqPreset => ("Save Preset".to_owned(), "Save", false),
+        Ask::NewFolder(_) => ("New Folder".to_owned(), "Create", false),
+        Ask::RenameFolder(_) => ("Rename Folder".to_owned(), "Rename", false),
+        Ask::DeleteFolder(_, name) => (format!("Delete the folder “{name}”?"), "Delete", true),
     };
     let body = match &p.ask {
         Ask::Delete(..) => div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("The playlist goes from the house; its songs stay.").into_any_element(),
+        Ask::DeleteFolder(..) => div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("Its playlists stay, out of any folder.").into_any_element(),
         _ => div().h(px(32.)).px(px(10.)).rounded(px(8.)).bg(rgba(pal().field_bg)).flex().items_center().child(p.field.clone()).into_any_element(),
     };
     Some(
