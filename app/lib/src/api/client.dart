@@ -1072,6 +1072,27 @@ class ApiClient {
       await _decode(await net.post(_u('/linked/$provider/sync'),
           headers: _headers, body: jsonEncode({'remote_id': remoteId})));
 
+  /// Somebody else's playlist, read but not kept.
+  Future<FoundPlaylist> foundPlaylist(String provider, String remoteId) async =>
+      FoundPlaylist.fromJson(await _decode(await net.get(
+          _u('/linked/$provider/playlist', {'remote_id': remoteId}),
+          headers: _headers)) as Map<String, dynamic>);
+
+  /// Keep a copy of it in the library. The copy is made on the server, in the
+  /// background: a long list is a lot of songs to look up.
+  Future<void> saveFoundPlaylist(FoundPlaylist list) async =>
+      await _decode(await net.post(_u('/linked/${list.provider}/sync'),
+          headers: _headers,
+          body: jsonEncode({
+            'remote_id': list.remoteId,
+            'name': list.name,
+            if (list.image != null) 'image': list.image,
+          })));
+
+  /// Read a kept copy again from the list it was copied from.
+  Future<void> resyncPlaylist(int playlistId) async => await _decode(await net
+      .post(_u('/linked/playlists/$playlistId/resync'), headers: _headers));
+
   // ---------------- jam ----------------
   Future<Jam> startJam(int queueId) async => Jam.fromJson(await _decode(
       await net.post(_u('/jams'),

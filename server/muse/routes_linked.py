@@ -10,7 +10,7 @@ import logging
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from . import catalog, db, jobs, linked, playlist_covers, sync, ytm
+from . import catalog, db, jobs, linked, playlist_covers, search, sync, ytm
 from .deps import cfg, current_user
 from .routes_accounts import is_admin
 
@@ -219,9 +219,10 @@ def sync_playlists(provider: str, body: dict = Body(default={}),
     records, and that is not something to hold a request open for."""
     _known(provider)
     acc = linked.account(user["id"], provider)
-    # A YouTube playlist somebody sent you is public: it can be mirrored without
-    # linking anything. Your own library cannot, and says so.
-    if not acc and not (provider == "youtube" and body.get("remote_id")):
+    # A YouTube playlist somebody sent you, or a SoundCloud set found in a search, is
+    # public: it can be mirrored without linking anything. Your own library cannot,
+    # and says so.
+    if not acc and not (provider in linked.PUBLIC_LISTS and body.get("remote_id")):
         raise HTTPException(409, f"No {provider} account is linked here yet.")
 
     wanted = body.get("remote_ids") or ([body["remote_id"]] if body.get("remote_id")
@@ -229,10 +230,8 @@ def sync_playlists(provider: str, body: dict = Body(default={}),
     if not wanted:
         raise HTTPException(400, "remote_id or remote_ids required")
 
-    if provider == "youtube":
-        # People paste links, not ids.
-        from . import ytm
-        wanted = [ytm.playlist_id(r) or r for r in wanted]
+    # People paste links, not ids.
+    wanted = [linked.public_remote_id(provider, r) for r in wanted]
 
     for remote_id in wanted:
         jobs.enqueue("mirror", {"provider": provider, "user_id": user["id"],
@@ -242,6 +241,95 @@ def sync_playlists(provider: str, body: dict = Body(default={}),
                                 # listing: the worker has no listing to look it up in.
                                 "image": body.get("image")})
     return {"queued": wanted}
+
+
+@router.get("/{provider}/playlist")
+def open_playlist(provider: str, remote_id: str, user: dict = Depends(current_user)):
+    """Somebody else's playlist, read but not kept: its name, its picture and its songs,
+    and whether a copy of it is already in this person's library."""
+    _known(provider)
+    if provider not in linked.PUBLIC_LISTS:
+        raise HTTPException(400, f"{provider} lists can only be opened from a linked "
+                                 "account.")
+    remote_id = linked.public_remote_id(provider, remote_id)
+    if not remote_id:
+        raise HTTPException(400, "remote_id required")
+    try:
+        found = linked.preview(provider, remote_id, user_id=user["id"])
+    except linked.LinkError as e:
+        raise HTTPException(400, str(e))
+    except ytm.Unavailable as e:
+        raise HTTPException(502, str(e))
+    except Exception as e:                        # noqa: BLE001
+        raise HTTPException(502, f"{provider} did not answer: {e}")
+
+    saved = db.one(
+        """select id, last_synced_at,
+                  (select count(*) from playlist_items i where i.playlist_id=p.id) items
+             from playlists p where owner_id=%s and kind=%s and remote_id=%s""",
+        (user["id"], provider, found["remote_id"]))
+    tracks = found.pop("tracks")
+    return {**found, "provider": provider, "saved": saved,
+            # The picture twice: through this server for drawing, and as it is for
+            # the copy, which keeps its own.
+            "cover_url": search._art(found.get("image")),
+            "tracks": _as_found(provider, tracks)}
+
+
+def _as_found(provider: str, tracks: list[dict]) -> list[dict]:
+    """The songs, as search rows: the same row draws them, and tapping one plays or
+    adds it exactly as it would from a search. Which of them are already on this
+    server is one query for the lot, not one each."""
+    place = "ytmusic" if provider == "youtube" else provider
+
+    def ident(t: dict) -> str | None:
+        return t.get("video_id") or (t.get("source") or {}).get("provider_id")
+
+    ids = [i for i in (ident(t) for t in tracks) if i]
+    have = {r["provider_id"] for r in db.all_(
+        """select provider_id from track_sources
+            where provider=%s and provider_id = any(%s)""", (place, ids))} if ids else set()
+    rows = []
+    for t in tracks:
+        i = ident(t)
+        if not i:
+            continue
+        rows.append({
+            "kind": "song", "place": place, "id": i,
+            "title": t.get("title") or "",
+            "subtitle": ", ".join(t.get("artists") or []) or "Unknown artist",
+            "album": t.get("album"),
+            "duration_ms": t.get("duration_ms"),
+            "cover_url": search._art(t.get("image")),
+            "url": (t.get("source") or {}).get("url"),
+            "known": i in have,
+        })
+    return rows
+
+
+@router.post("/playlists/{playlist_id}/resync", status_code=202)
+def resync_playlist(playlist_id: int, user: dict = Depends(current_user)):
+    """Read a saved copy again from the list it was copied from.
+
+    The copy becomes what the original is now — songs added there arrive, songs taken
+    off there go — through the same mirror run that made it.
+    """
+    p = db.one("select * from playlists where id=%s and owner_id=%s",
+               (playlist_id, user["id"]))
+    if not p:
+        raise HTTPException(404, "no such playlist")
+    if p["kind"] not in linked.PROVIDERS or not p["remote_id"]:
+        raise HTTPException(400, "This playlist was not copied from YouTube, SoundCloud, "
+                                 "Bandcamp or Deezer, so there is nothing to refresh "
+                                 "it from.")
+    if (p["kind"] not in linked.PUBLIC_LISTS
+            and not linked.account(user["id"], p["kind"])):
+        raise HTTPException(409, f"No {p['kind']} account is linked here any more.")
+    db.run("update playlists set last_error=null where id=%s", (playlist_id,))
+    jobs.enqueue("mirror", {"provider": p["kind"], "user_id": user["id"],
+                            "remote_id": p["remote_id"], "name": p["name"],
+                            "owner": p["source_name"]})
+    return {"queued": playlist_id}
 
 
 def run_mirror_job(payload: dict) -> dict:

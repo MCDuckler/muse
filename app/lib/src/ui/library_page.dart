@@ -149,6 +149,34 @@ class _LibraryPageState extends State<LibraryPage> {
   }
 }
 
+/// Whether a mirrored playlist has an original to be read again from: Spotify, or
+/// one of the services linked by name — which includes a playlist found in a search
+/// and saved from there.
+bool canRefreshMirror(Playlist p) =>
+    p.isMirror &&
+    const {'spotify', 'youtube', 'soundcloud', 'bandcamp', 'deezer'}.contains(p.kind);
+
+/// Read a mirrored playlist again from where it came from. Spotify answers there and
+/// then; the others are a background run on the server, so that is what is said.
+Future<void> refreshMirror(BuildContext context, AppState app, Playlist p) async {
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    if (p.kind == 'spotify') {
+      await app.api.syncSpotify();
+      await app.refreshPlaylists();
+      messenger.say(snack(const Text('Refreshed from Spotify')));
+      return;
+    }
+    await app.api.resyncPlaylist(p.id);
+    messenger.say(snack(Text('Refreshing "${p.name}" from ${serviceLabel(p.kind)} — '
+        'the changes arrive in a moment')));
+    // Most lists are read again within seconds; the library catches up then.
+    unawaited(Future<void>.delayed(const Duration(seconds: 6), app.refreshPlaylists));
+  } catch (e) {
+    messenger.say(problem(e));
+  }
+}
+
 /// One playlist. Shrunk, it is a line: a small cover and the name, with the counts
 /// left for the full size. The same row wherever a playlist is listed: loose in the
 /// library, behind a divider card, on a folder's page.
@@ -238,15 +266,7 @@ class PlaylistRow extends StatelessWidget {
                 (_) => UnmatchedPage(playlistId: p.id, name: p.name));
             await app.refreshPlaylists();
           } else if (v == 'resync') {
-            final messenger = ScaffoldMessenger.of(context);
-            try {
-              await app.api.syncSpotify();
-              await app.refreshPlaylists();
-              messenger.say(
-                  snack(Text('Refreshed from Spotify')));
-            } catch (e) {
-              messenger.say(snack(Text('$e')));
-            }
+            await refreshMirror(context, app, p);
           } else if (v == 'keep') {
             final messenger = ScaffoldMessenger.of(context);
             final full = await app.api.playlist(p.id);
@@ -339,9 +359,10 @@ class PlaylistRow extends StatelessWidget {
             // Only where there is something to refresh from: this called the
             // Spotify sync whatever the playlist mirrored, so a YouTube Music
             // list offered "Refresh from Spotify" and then did nothing to it.
-            if (p.kind == 'spotify')
-              const PopupMenuItem(
-                  value: 'resync', child: Text('Refresh from Spotify')),
+            if (p.mine && canRefreshMirror(p))
+              PopupMenuItem(
+                  value: 'resync',
+                  child: Text('Refresh from ${serviceLabel(p.kind)}')),
           ] else if (!p.isFavourites)
             const PopupMenuItem(value: 'rename', child: Text('Rename…')),
           // Favourites has no delete: it is where the heart button puts things,
@@ -1017,6 +1038,16 @@ class _PlaylistHeader extends StatelessWidget {
                         named: playlist.isStation ? playlist.name : null,
                         stationId: playlist.station?.id),
               ),
+              // A copy of somebody else's list follows the original: this reads
+              // it again from there.
+              if (playlist.mine && canRefreshMirror(playlist))
+                PressButton(
+                  label: 'Refresh',
+                  onTap: () async {
+                    await refreshMirror(context, app, playlist);
+                    onChanged();
+                  },
+                ),
               // A station is written by the machine, and can be written more or
               // again: twenty more on the end, or a new thirty from its seeds.
               if (playlist.isStation && playlist.station != null && playlist.mine) ...[

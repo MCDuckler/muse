@@ -356,6 +356,99 @@ def _soundcloud_items(remote_id: str, limit: int = 200) -> list[dict]:
     return out
 
 
+def _sc_art(url: str | None) -> str | None:
+    """SoundCloud names its sizes in the address; the small one is a thumbnail."""
+    return url.replace("-large.", "-t500x500.") if isinstance(url, str) else None
+
+
+def sc_remote_id(permalink_url: str | None) -> str | None:
+    """`handle/sets/name` from a set's address: the shape a mirror keys on."""
+    if not permalink_url or "soundcloud.com/" not in permalink_url:
+        return None
+    path = permalink_url.split("soundcloud.com/", 1)[1].split("?", 1)[0].strip("/")
+    return path if "/sets/" in path else None
+
+
+def search_soundcloud_playlists(query: str, limit: int = 6) -> list[dict]:
+    """Sets anybody made public — playlists and records — for a search to show."""
+    page = _sc_api("/search/playlists", q=query, limit=limit)
+    out = []
+    for p in page.get("collection") or []:
+        remote = sc_remote_id(p.get("permalink_url"))
+        if not remote or not p.get("title"):
+            continue
+        tracks = p.get("tracks") or []
+        first = next((t for t in tracks if t.get("artwork_url")), {})
+        out.append({
+            "remote_id": remote,
+            "title": p["title"],
+            "author": (p.get("user") or {}).get("username"),
+            "count": p.get("track_count"),
+            "thumbnail": _sc_art(p.get("artwork_url") or first.get("artwork_url")),
+            "is_album": p.get("is_album") or p.get("set_type") == "album",
+        })
+    return out
+
+
+def _soundcloud_preview(remote_id: str) -> dict:
+    handle, _, which = remote_id.partition("/")
+    url = f"https://soundcloud.com/{remote_id}"
+    if not which.startswith("sets/"):
+        # A standing list — likes, uploads, reposts — has no title of its own.
+        items = _soundcloud_items(remote_id)
+        return {"remote_id": remote_id, "name": f"{handle} · {which or 'tracks'}",
+                "owner": handle, "image": None, "count": len(items), "url": url,
+                "tracks": items}
+    playlist = _sc_api("/resolve", url=url)
+    if playlist.get("kind") != "playlist":
+        raise LinkError("That SoundCloud link is not a playlist.")
+    listed = playlist.get("tracks") or []
+    thin = [str(t["id"]) for t in listed if t.get("id") and not t.get("title")]
+    filled = sc_tracks_by_id(thin) if thin else {}
+    tracks = []
+    for t in listed:
+        whole = t if t.get("title") else filled.get(str(t.get("id")))
+        item = _sc_item(whole) if whole else None
+        if item and item["title"]:
+            tracks.append({**item, "image": _sc_art(whole.get("artwork_url"))})
+    return {
+        "remote_id": remote_id,
+        "name": playlist.get("title") or remote_id,
+        "owner": (playlist.get("user") or {}).get("username") or handle,
+        "image": _sc_art(playlist.get("artwork_url")
+                         or next((t.get("image") for t in tracks if t.get("image")), None)),
+        "count": playlist.get("track_count") or len(tracks),
+        "url": playlist.get("permalink_url") or url,
+        "tracks": tracks,
+    }
+
+
+# Which lists can be opened by anybody, without linking an account first: the ones that
+# are public pages. Deezer and Bandcamp lists hang off a person, not a link.
+PUBLIC_LISTS = ("youtube", "soundcloud")
+
+
+def public_remote_id(provider: str, text: str) -> str:
+    """The id a mirror keys on, from an id or whatever link was pasted."""
+    text = (text or "").strip()
+    if provider == "youtube":
+        from . import ytm
+        return ytm.playlist_id(text) or text
+    if provider == "soundcloud" and "soundcloud.com/" in text:
+        return text.split("soundcloud.com/", 1)[1].split("?", 1)[0].strip("/")
+    return text
+
+
+def preview(provider: str, remote_id: str, user_id: int | None = None) -> dict:
+    """A public list, read but not kept: what saving a copy of it would get you."""
+    if provider == "youtube":
+        from . import ytm
+        return ytm.playlist_preview(remote_id)
+    if provider == "soundcloud":
+        return _soundcloud_preview(remote_id)
+    raise LinkError(f"{provider} lists can only be opened from a linked account.")
+
+
 def repair_soundcloud(limit: int = 1000, apply: bool = True) -> dict:
     """Give names back to tracks mirrored while the listing had none.
 

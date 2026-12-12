@@ -61,6 +61,10 @@ def client(cfg, monkeypatch):
     # Nor is Bandcamp's band search; a test that wants labels says which.
     from muse import sources
     monkeypatch.setattr(sources, "bandcamp_bands", lambda q, limit=12: [])
+    # Nor other people's playlists, on either service that has them.
+    from muse import linked as linked_mod
+    monkeypatch.setattr(ytm, "search_playlists", lambda q, limit=6: [])
+    monkeypatch.setattr(linked_mod, "search_soundcloud_playlists", lambda q, limit=6: [])
     monkeypatch.setattr(ytm, "song", lambda vid: {
         "video_id": vid, "title": f"Song {vid}", "artists": ["Tester"],
         "album": None, "duration_ms": 60_000, "raw": {},

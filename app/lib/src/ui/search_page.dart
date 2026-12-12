@@ -16,6 +16,7 @@ import 'mag.dart';
 import 'artwork.dart';
 import 'dialogs.dart' show Roomy;
 import 'feel.dart';
+import 'found_playlist_page.dart';
 import 'found_row.dart';
 import 'song_row.dart';
 import 'library_page.dart' show SmartListPage, PlaylistPage;
@@ -386,6 +387,13 @@ class _SearchPageState extends State<SearchPage> {
     if (found.kind == 'label') {
       navigator.push(MaterialPageRoute(
           builder: (_) => BandcampBandPage(url: found.id, name: found.title)));
+      return;
+    }
+
+    // Somebody else's playlist: opened to look at, with a copy a tap away. One that
+    // is already saved opens the same page, which says so and offers a refresh.
+    if (found.isRemotePlaylist) {
+      await FoundPlaylistPage.open(context, found);
       return;
     }
 
