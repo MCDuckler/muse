@@ -673,14 +673,21 @@ private fun QueueMenuItems(q: QueueState, isPlayingQueue: Boolean, close: () -> 
 /** Three little bars: dancing while the music plays, at rest while it is paused. */
 @Composable
 internal fun PlayingBars(playing: Boolean, color: androidx.compose.ui.graphics.Color, size: Dp = 14.dp) {
-    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "bars")
-    val phase by t.animateFloat(0f, (2 * Math.PI).toFloat(),
-        androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1100,
-            easing = androidx.compose.animation.core.LinearEasing)), label = "phase")
+    // Dancing only while the music plays and the phone is not saving battery: the
+    // transition used to run while paused too, redrawing three resting bars every frame.
+    val dancing = playing && !rememberStillness()
+    // Read only in the drawing below, so a frame redraws the bars and recomposes nothing.
+    val phase = if (dancing) {
+        val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "bars")
+        t.animateFloat(0f, (2 * Math.PI).toFloat(),
+            androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(1100,
+                easing = androidx.compose.animation.core.LinearEasing)), label = "phase")
+    } else null
     androidx.compose.foundation.Canvas(Modifier.size(size)) {
         val w = this.size.width / 5f
         for (i in 0 until 3) {
-            val f = if (playing) 0.35f + 0.65f * (0.5f + 0.5f * kotlin.math.sin(phase * (1f + i * 0.37f) + i * 1.9f))
+            val p = phase?.value
+            val f = if (p != null) 0.35f + 0.65f * (0.5f + 0.5f * kotlin.math.sin(p * (1f + i * 0.37f) + i * 1.9f))
                 else listOf(0.45f, 0.75f, 0.55f)[i]
             val h = this.size.height * f
             drawRoundRect(color, topLeft = androidx.compose.ui.geometry.Offset(w * (i * 2f), this.size.height - h),
