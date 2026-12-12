@@ -69,6 +69,22 @@ impl Desk {
         }
     }
 
+    /// The whole library ordered another way (the house's word): read again from the top.
+    pub fn set_library_sort(&mut self, sort: &'static str) {
+        // (the music player's shelf: parked while the booth's crate is out)
+        if self.view != crate::ShelfView::Music {
+            self.parked.sort = sort;
+            return;
+        }
+        if self.library.sort == sort {
+            return;
+        }
+        self.library.sort = sort;
+        if self.library.shelf == Shelf::All {
+            self.open_shelf(Shelf::All);
+        }
+    }
+
     /// The next page of the whole library, where there is one and none is coming.
     pub fn more_rows(&mut self) {
         if self.library.shelf != Shelf::All || self.library.loading || self.more_asked == Some(self.library.rows.len()) {
@@ -79,7 +95,7 @@ impl Desk {
         }
         let Some(house) = &self.house else { return };
         self.more_asked = Some(self.library.rows.len());
-        library::fetch_more(&self.done_tx, house, self.library.rows.len() as i64, self.shelf_gen);
+        library::fetch_more(&self.done_tx, house, self.library.rows.len() as i64, self.shelf_gen, self.library.sort);
     }
 
     /// A record added to one of this person's playlists (a hand's), the playlists read

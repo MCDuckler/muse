@@ -4,7 +4,7 @@
 //! as the booth, so the Auto DJ can take a record over.
 use std::path::PathBuf;
 
-use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, ObjectFit, Pixels, Window, div, img, prelude::*, px, rgb, uniform_list};
+use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, ObjectFit, Pixels, Window, div, img, prelude::*, px, rgb, rgba, uniform_list};
 use lumen_ui::{
     controls::{placeholder, symbol},
     list,
@@ -218,6 +218,8 @@ const COL_ARTIST: f32 = 220.;
 const COL_BPM: f32 = 60.;
 const COL_KEY: f32 = 50.;
 const COL_TIME: f32 = 60.;
+const COL_ALBUM: f32 = 200.;
+const COL_FAV: f32 = 26.;
 
 /// A cover `side` px square: the image when the house has sent it, else its colour.
 pub fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> AnyElement {
@@ -257,12 +259,21 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
         });
     }
     let playing = snap.player.as_ref().or(snap.booth_view.as_ref()).map(|p| p.record.id);
+    this.want_favs(cx);
+    this.pick_tick();
+    // the whole library orders by its columns (a playlist keeps its own order)
+    let whole = this.page == crate::Page::Songs;
+    let wide = window.viewport_size().width.as_f32() > 1180.;
+    let rail = if whole { crate::pick::rail(this, cx) } else { None };
     let header = list::header()
-        .child(list::header_cell("h-title", "Title", None).flex_1().pl(px(64.)))
-        .child(list::header_cell("h-artist", "Artist", None).w(px(COL_ARTIST)))
-        .child(list::header_cell("h-bpm", "BPM", None).w(px(COL_BPM)).justify_end())
+        .child(crate::pick::head(this, "h-title", "Title", whole, cx).flex_1().pl(px(64.)))
+        .child(crate::pick::head(this, "h-artist", "Artist", whole, cx).w(px(COL_ARTIST)))
+        .when(wide, |d| d.child(crate::pick::head(this, "h-album", "Album", whole, cx).w(px(COL_ALBUM))))
+        .child(div().w(px(COL_FAV)))
+        .child(crate::pick::head(this, "h-bpm", "BPM", whole, cx).w(px(COL_BPM)).justify_end())
         .child(list::header_cell("h-key", "Key", None).w(px(COL_KEY)))
-        .child(list::header_cell("h-time", "Time", None).w(px(COL_TIME)).justify_end());
+        .child(crate::pick::head(this, "h-time", "Time", whole, cx).w(px(COL_TIME)).justify_end())
+        .when(rail.is_some(), |d| d.child(div().w(px(18.))));
     let rows = uniform_list(
         "songs",
         n,
@@ -290,11 +301,15 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                 .zip(arts)
                 .zip(range)
                 .map(|((r, art), i)| {
-                    let sel = this.selected == Some(i);
+                    let many = this.pick.set.contains(&i);
+                    let sel = this.selected == Some(i) || many;
+                    let fav = this.lib.favs.contains(&r.id);
+                    let id = r.id;
                     let now = playing == Some(r.id);
                     let dim = !r.playable();
-                    list::glide_row(&g, i, sel, active, i % 2 == 1)
+                    list::glide_row(&g, i, this.selected == Some(i), active, i % 2 == 1)
                         .px(px(10.))
+                        .when(many && this.selected != Some(i), |d| d.bg(rgba(pal().accent << 8 | if active { 0x60 } else { 0x30 })))
                         .when(dim, |d| d.opacity(0.5))
                         .child(
                             div()
@@ -308,6 +323,20 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                         .child(cover(art, &r, 20., 3.))
                         .child(div().flex_1().min_w_0().px(px(8.)).truncate().when(now && !sel, |d| d.text_color(rgb(pal().accent))).child(r.title.clone()))
                         .child(list::cell(COL_ARTIST, sel).child(r.artist.clone()))
+                        .when(wide, |d| d.child(list::cell(COL_ALBUM, sel).child(r.tags.album.clone())))
+                        .child(
+                            div()
+                                .id(("song-heart", i))
+                                .w(px(COL_FAV))
+                                .flex()
+                                .justify_center()
+                                .child(crate::library::heart(fav, 12.))
+                                .when(!fav, |d| d.opacity(0.0).hover(|d| d.opacity(0.8)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_fav(id, cx);
+                                })),
+                        )
                         .child(list::cell(COL_BPM, sel).flex().justify_end().child(if r.bpm > 0.0 { format!("{:.0}", r.bpm) } else { String::new() }))
                         .child(list::cell(COL_KEY, sel).child(r.key.clone()))
                         .child(list::cell(COL_TIME, sel).flex().justify_end().child(if r.seconds > 0 { mmss(r.seconds as f64) } else { String::new() }))
@@ -324,8 +353,9 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                             cx.listener(move |this, e: &MouseDownEvent, window, cx| this.track_menu(i, r.clone(), e.position, window, cx))
                         })
                         .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
-                            this.selected = Some(i);
-                            if e.click_count() >= 2 {
+                            let m = e.modifiers();
+                            this.pick_click(i, m.control || m.platform, m.shift);
+                            if e.click_count() >= 2 && !m.shift && !m.control {
                                 play_from(this, i);
                             }
                             cx.notify();
@@ -343,7 +373,17 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
         let blocks = crate::album_view::view(this, snap, cx);
         return div().size_full().flex().flex_col().child(head).child(div().h(px(1.)).mx(px(28.)).bg(gpui::rgba(pal().separator))).child(div().flex_1().min_h_0().child(blocks)).into_any_element();
     }
-    div().size_full().flex().flex_col().child(head).child(header).child(rows).into_any_element()
+    let bar = crate::pick::bar(this, cx);
+    div()
+        .size_full()
+        .relative()
+        .flex()
+        .flex_col()
+        .child(head)
+        .child(header)
+        .child(div().flex_1().min_h_0().flex().child(div().flex_1().min_w_0().flex().flex_col().child(rows)).children(rail))
+        .children(bar)
+        .into_any_element()
 }
 
 /// A list page's head: four covers, its name, how many songs, Play and Shuffle; a playlist's

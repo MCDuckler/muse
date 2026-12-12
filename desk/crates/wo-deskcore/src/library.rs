@@ -67,6 +67,9 @@ pub enum ShelfView {
 #[derive(Clone, Debug)]
 pub struct Library {
     pub shelf: Shelf,
+    /// How the whole library is ordered (the house's word: added, title, artist, album,
+    /// duration, tempo).
+    pub sort: &'static str,
     pub rows: Vec<Record>,
     /// How many the house has on this shelf (all of them, not only those fetched).
     pub total: i64,
@@ -92,6 +95,7 @@ impl Default for Library {
     fn default() -> Self {
         Library {
             shelf: Shelf::All,
+            sort: "added",
             rows: vec![],
             total: 0,
             loading: false,
@@ -189,10 +193,10 @@ pub(crate) fn sign_in(tx: &Sender<Done>, server: String, user: String, password:
 }
 
 /// The next page of the whole library, from `offset`.
-pub(crate) fn fetch_more(tx: &Sender<Done>, house: &House, offset: i64, turn: u64) {
+pub(crate) fn fetch_more(tx: &Sender<Done>, house: &House, offset: i64, turn: u64, sort: &'static str) {
     let (tx, house) = (tx.clone(), house.clone());
     thread::spawn(move || {
-        let mut rows = house.tracks("added", offset, 200).map(|p| (p.items.iter().map(Record::from_house).collect::<Vec<_>>(), p.total)).map_err(|e| e.to_string());
+        let mut rows = house.tracks(sort, offset, 200).map(|p| (p.items.iter().map(Record::from_house).collect::<Vec<_>>(), p.total)).map_err(|e| e.to_string());
         if let Ok((r, _)) = &mut rows {
             keyed(&house, r);
         }
@@ -201,13 +205,13 @@ pub(crate) fn fetch_more(tx: &Sender<Done>, house: &House, offset: i64, turn: u6
 }
 
 /// The shelf's first page (200 records).
-pub(crate) fn fetch_shelf(tx: &Sender<Done>, house: &House, shelf: Shelf, turn: u64) {
+pub(crate) fn fetch_shelf(tx: &Sender<Done>, house: &House, shelf: Shelf, turn: u64, sort: &'static str) {
     let (tx, house) = (tx.clone(), house.clone());
     thread::spawn(move || {
         let mut notes: Vec<(i64, String)> = vec![];
         let mut checked: Vec<(i64, Option<String>)> = vec![];
         let rows = match shelf {
-            Shelf::All => house.tracks("added", 0, 200).map(|p| (p.items, p.total)),
+            Shelf::All => house.tracks(sort, 0, 200).map(|p| (p.items, p.total)),
             Shelf::Playlist { id, .. } => house.playlist(id).map(|p| {
                 let n = p.items.len() as i64;
                 (p.items, n)

@@ -781,6 +781,23 @@ impl House {
         self.json(&format!("/library/tracks?sort={sort}&offset={offset}&limit={limit}&ready_only=true"))
     }
 
+    /// Where each letter starts in the whole library ordered by `sort` (title, artist or
+    /// album; the others have no letters): (letter or '#', offset, how many).
+    pub fn tracks_index(&self, sort: &str) -> Result<Vec<(String, i64, i64)>> {
+        #[derive(Deserialize)]
+        struct L {
+            letter: String,
+            offset: i64,
+            count: i64,
+        }
+        #[derive(Deserialize)]
+        struct I {
+            letters: Vec<L>,
+        }
+        let i: I = self.json(&format!("/library/tracks/index?sort={sort}&ready_only=true"))?;
+        Ok(i.letters.into_iter().map(|l| (l.letter, l.offset, l.count)).collect())
+    }
+
     /// The house's own search (no outside services): ready records first.
     pub fn search(&self, q: &str) -> Result<Vec<Track>> {
         #[derive(Deserialize)]

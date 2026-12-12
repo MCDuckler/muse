@@ -39,6 +39,7 @@ mod connect;
 mod equalizer;
 mod search;
 mod queue;
+mod pick;
 mod nowplaying;
 mod stage;
 mod flow;
@@ -64,7 +65,7 @@ use lumen_ui::{chrome, theme::*};
 use lumen_ui::input::{InputEvent, TextInput};
 use wo_deskcore::{Desk, Shelf};
 
-actions!(wetowl, [Quit, TogglePlay, NextTrack, PrevTrack, FocusSearch, SelectUp, SelectDown, PlaySelected]);
+actions!(wetowl, [Quit, TogglePlay, NextTrack, PrevTrack, FocusSearch, SelectUp, SelectDown, PlaySelected, ExtendUp, ExtendDown, PickAll]);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Page {
@@ -192,6 +193,7 @@ pub struct WetOwl {
     pub found: search::SearchState,
     pub now: nowplaying::NowState,
     pub queue_ui: queue::QueueUi,
+    pub pick: pick::Pick,
     /// Albums as a Cover Flow (and where it is).
     pub album_flow: album_flow::AlbumFlow,
     pub link: connect::Link,
@@ -255,6 +257,7 @@ impl WetOwl {
             found: search::SearchState::default(),
             now: nowplaying::NowState::default(),
             queue_ui: Default::default(),
+            pick: Default::default(),
             album_flow: album_flow::AlbumFlow::new(),
             link: connect::Link::default(),
             dl: downloads::Downloads::new(),
@@ -304,6 +307,9 @@ impl WetOwl {
             None => 0,
         } as usize;
         self.selected = Some(i);
+        self.pick.set.clear();
+        self.pick.anchor = Some(i);
+        self.pick.cursor = Some(i);
         self.songs_scroll.scroll_to_item(i, gpui::ScrollStrategy::Top);
         cx.notify();
     }
@@ -348,6 +354,7 @@ impl WetOwl {
             self.selected = None;
             self.songs_scroll = UniformListScrollHandle::new();
         }
+        self.pick.set.clear();
         self.page = page;
         cx.notify();
     }
@@ -497,6 +504,7 @@ impl Render for WetOwl {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_track_do))
             .on_action(cx.listener(Self::on_queue_do))
+            .on_action(cx.listener(Self::on_sel_do))
             .on_action(cx.listener(Self::on_set_fade))
             .on_action(cx.listener(Self::on_booth_pick))
             .on_action(cx.listener(Self::on_crate_do))
@@ -511,6 +519,11 @@ impl Render for WetOwl {
             .on_key_down(cx.listener(Self::board_key_down))
             // Delete: the row picked in Playing Next taken off
             .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
+                if e.keystroke.key == "escape" && this.pick.set.len() > 1 {
+                    this.pick.set.clear();
+                    cx.notify();
+                    return cx.stop_propagation();
+                }
                 if e.keystroke.key == "delete" && this.page == Page::NowPlaying && this.now.side == nowplaying::Side::UpNext && this.queue_delete_picked(cx) {
                     cx.stop_propagation();
                 }
@@ -533,6 +546,9 @@ impl Render for WetOwl {
             }))
             .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_selection(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_selection(1, cx)))
+            .on_action(cx.listener(|this, _: &ExtendUp, _, cx| this.pick_extend(-1, cx)))
+            .on_action(cx.listener(|this, _: &ExtendDown, _, cx| this.pick_extend(1, cx)))
+            .on_action(cx.listener(|this, _: &PickAll, _, cx| this.pick_all(cx)))
             .on_action(cx.listener(|this, _: &PlaySelected, _, cx| {
                 if this.page == Page::Booth {
                     return this.crate_load(None, cx);
@@ -672,6 +688,7 @@ fn main() {
     desk.set_tempo_return_secs(prefs.tempo_return_secs);
     desk.set_in_order(prefs.auto_dj_in_order);
     desk.set_autoplay(crate::prefs::word("autoplay").as_deref() != Some("off"));
+    desk.set_library_sort(crate::pick::saved_sort());
     let desk: SharedDesk = Arc::new(Mutex::new(desk));
     // --play-bench (with --autoplay): the bench's records played as a list in order, for
     // screenshots of Music without a house
@@ -727,6 +744,9 @@ fn main() {
             gpui::KeyBinding::new("ctrl-2", booth::BoothKey("ctrl-2"), Some("WetOwl")),
             gpui::KeyBinding::new("up", SelectUp, typing_not),
             gpui::KeyBinding::new("down", SelectDown, typing_not),
+            gpui::KeyBinding::new("shift-up", ExtendUp, typing_not),
+            gpui::KeyBinding::new("shift-down", ExtendDown, typing_not),
+            gpui::KeyBinding::new("ctrl-a", PickAll, typing_not),
             gpui::KeyBinding::new("enter", PlaySelected, typing_not),
             gpui::KeyBinding::new("ctrl-right", NextTrack, Some("WetOwl")),
             gpui::KeyBinding::new("ctrl-left", PrevTrack, Some("WetOwl")),

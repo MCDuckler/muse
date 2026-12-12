@@ -73,6 +73,8 @@ pub struct Lib {
     favs_asked: bool,
     pub albums: Paged<AlbumSummary>,
     pub artists: Paged<ArtistSummary>,
+    /// Only the artists with an album of their own.
+    pub artists_with_albums: bool,
     /// The album's or the artist's records open (by the page's title), as asked.
     pub detail: HashMap<String, Load<Vec<Record>>>,
     pub lyrics: HashMap<i64, Load<Lyrics>>,
@@ -564,6 +566,7 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
     let me = cx.entity();
     let bar = sort_bar("albums", "Albums", &sorts, this.lib.albums.sort, this.lib.albums.total.map(|t| format!("{t} albums")).unwrap_or_default())
         .child(div().w(px(14.)))
+
         .child(lumen_ui::controls::segmented_text("albums-view", &["Grid", "Cover Flow"], 86., usize::from(flow_view), move |i, _, cx| {
             me.update(cx, |this, cx| {
                 this.album_flow.on = i == 1;
@@ -589,7 +592,7 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
         "albums-grid",
         rows,
         cx.processor(move |this: &mut WetOwl, range: std::ops::Range<usize>, _, cx| {
-            if range.end + 4 >= this.lib.albums.items.len().div_ceil(cols) {
+            if range.end + 4 >= rows {
                 this.more_albums(cx);
             }
             let mut out = vec![];
@@ -619,25 +622,37 @@ pub fn artists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>)
         this.more_artists(cx);
     }
     let sorts = [("name", "Name"), ("tracks", "Most Songs"), ("added", "Recently Added")];
-    let bar = sort_bar("artists", "Artists", &sorts, this.lib.artists.sort, this.lib.artists.total.map(|t| format!("{t} artists")).unwrap_or_default());
+    let only = this.lib.artists_with_albums;
+    let bar = sort_bar("artists", "Artists", &sorts, this.lib.artists.sort, this.lib.artists.total.map(|t| format!("{t} artists")).unwrap_or_default())
+        .child(div().w(px(14.)))
+        .child(dim("With albums only", 12.).pb(px(5.)))
+        .child(div().pb(px(3.)).child(lumen_ui::controls::switch("artists-albums", only, window, {
+            let me = cx.entity();
+            move |on, _, cx| {
+                me.update(cx, |this, cx| {
+                    this.lib.artists_with_albums = on;
+                    cx.notify();
+                })
+            }
+        })));
     if this.lib.artists.items.is_empty() {
         let p = &this.lib.artists;
         return div().size_full().flex().flex_col().child(bar).child(placeholder(p.error.clone().unwrap_or_else(|| "Loading artists…".into()))).into_any_element();
     }
-    let n = this.lib.artists.items.len();
-    let _ = window;
+    let shown: std::rc::Rc<Vec<usize>> = std::rc::Rc::new(this.lib.artists.items.iter().enumerate().filter(|(_, a)| !only || a.albums > 0).map(|(i, _)| i).collect());
+    let n = shown.len();
     let rows = uniform_list(
         "artists-list",
         n,
         cx.processor(move |this: &mut WetOwl, range: std::ops::Range<usize>, window, cx| {
-            if range.end + 40 >= this.lib.artists.items.len() {
+            if range.end + 40 >= n {
                 this.more_artists(cx);
             }
             let g = list::glide(window, "artists", None);
             let active = window.is_window_active();
             let mut out = vec![];
             for i in range {
-                let Some(a) = this.lib.artists.items.get(i).cloned() else { continue };
+                let Some(a) = shown.get(i).and_then(|&k| this.lib.artists.items.get(k)).cloned() else { continue };
                 let art = this.id_cover(a.cover_track_id, 32., 16.);
                 let page = Page::Artist { name: a.name.clone() };
                 let sub = format!("{}{}", count(a.tracks as i64, "song"), if a.albums > 0 { format!(" · {}", count(a.albums as i64, "album")) } else { String::new() });

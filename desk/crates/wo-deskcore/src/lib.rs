@@ -2176,7 +2176,7 @@ impl Desk {
             }
             _ => {}
         }
-        library::fetch_shelf(&self.done_tx, house, shelf, self.shelf_gen);
+        library::fetch_shelf(&self.done_tx, house, shelf, self.shelf_gen, self.library.sort);
     }
 
     /// A stick's records, all of them or a playlist's, in rekordbox's order.
