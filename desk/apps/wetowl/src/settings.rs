@@ -212,7 +212,7 @@ fn listening(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
             "Linked before WetOwl asked what you play there: link again for your top artists and songs",
             link_spotify("Link Again"),
         ),
-        Load::Ok(s) if s.linked => row("audio-x-generic", GREEN, format!("Spotify: {}", s.name.unwrap_or_default()), "What you play there counts for your picks", div()),
+        Load::Ok(s) if s.linked => row("audio-x-generic", GREEN, format!("Spotify: {}", s.name.unwrap_or_default()), "What you play there counts for your picks", link_spotify("Link Again")),
         Load::Ok(_) => row("audio-x-generic", GREEN, "Spotify", "Not linked", link_spotify("Link")),
         Load::Err(e) => row("audio-x-generic", GREY, "Spotify", format!("Not known: {e}"), div()),
         _ => row("audio-x-generic", GREY, "Spotify", "…", div()),
