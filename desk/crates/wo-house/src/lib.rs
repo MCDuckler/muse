@@ -1180,6 +1180,19 @@ impl House {
         Ok(v.get("name").and_then(|n| n.as_str()).unwrap_or(&f.title).to_owned())
     }
 
+    /// Not for me, said of a song (never offered again, held against its artist when the
+    /// lists are made); `undo` takes it back. Whether it now is.
+    pub fn dislike(&self, track: i64, undo: bool) -> Result<bool> {
+        let v = self.post_said("/recommend/dislike", &serde_json::json!({ "track_id": track, "undo": undo }))?;
+        Ok(v["disliked"].as_bool().unwrap_or(!undo))
+    }
+
+    /// The songs said Not For Me, latest first.
+    pub fn dislikes(&self) -> Result<Vec<i64>> {
+        let v: serde_json::Value = self.json("/recommend/dislikes")?;
+        Ok(v["track_ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default())
+    }
+
     /// One record as it is now (GET /tracks/{id}): its state and progress.
     pub fn track(&self, id: i64) -> Result<Track> {
         self.json(&format!("/tracks/{id}"))

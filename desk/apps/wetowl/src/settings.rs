@@ -228,21 +228,11 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
         autoplay = d.autoplay();
         (d.listen_fade(), v.prefs.clone(), d.house().map(|(s, u)| (s.trim_start_matches("https://").to_owned(), u.map(str::to_owned))), v, snap.master_level)
     };
-    let mut col = div()
-        .flex()
-        .flex_col()
-        .gap(px(22.))
-        .px(px(28.))
-        .pt(px(6.))
-        .pb(px(40.))
-        .w_full()
-        .max_w(px(680.))
-        .mx_auto()
-        .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).child("Settings"));
+    let mut col: Vec<(&'static str, Div)> = vec![("", div().text_size(px(26.)).font_weight(FontWeight::BOLD).child("Settings"))];
 
     // playback
     let fade_label = if fade < 0.5 { "Off".to_string() } else { format!("{fade:.0} seconds") };
-    col = col.child(group(
+    sec(&mut col, "Playback", group(
         "Playback",
         vec![
             row(
@@ -287,7 +277,7 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
     // in the background
     #[cfg(target_os = "linux")]
     {
-        col = col.child(group(
+        sec(&mut col, "In the Background", group(
             "In the Background",
             vec![row(
                 "computer",
@@ -308,7 +298,7 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
     let out_label = if prefs.auto { "Automatic".to_string() } else { chosen.clone().unwrap_or_else(|| "System Default".into()) };
     let eq_on = prefs.eq_on;
     let preset = if prefs.eq_preset.is_empty() { "Custom".to_string() } else { prefs.eq_preset.clone() };
-    col = col.child(group(
+    sec(&mut col, "Sound", group(
         "Sound",
         vec![
             row("audio-speakers", BLUE, "Output", audio.why.clone().filter(|_| prefs.auto).unwrap_or_default(), {
@@ -352,7 +342,7 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
     // downloads
     let n = wo_house::offline::index().len();
     let size = crate::downloads::human_bytes(wo_house::offline::size());
-    col = col.child(group(
+    sec(&mut col, "Downloads", group(
         "Downloads",
         vec![row(
             "folder-download",
@@ -402,13 +392,13 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
         }
     }
     if !devs.is_empty() {
-        col = col.child(group("Devices", devs).child(div().px(px(10.)).child(dim("Forgetting a device signs it out of the house.", 11.))));
+        sec(&mut col, "Devices", group("Devices", devs).child(div().px(px(10.)).child(dim("Forgetting a device signs it out of the house.", 11.))));
     }
 
     // listening: the diary kept elsewhere, and what Spotify knows is played there — both
     // feed the house's picks (ListenBrainz's own lists, the taste)
     if house.is_some() {
-        col = col.child(listening(this, window, cx));
+        sec(&mut col, "Listening", listening(this, window, cx));
     }
 
     // account
@@ -427,11 +417,11 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
         ),
         None => row("system-users", GREY, "Not signed in", "Sign in from the booth to reach the house's music", button("st-signin", None, "Open Booth").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Booth, cx)))),
     };
-    col = col.child(group("Account", vec![account]));
+    sec(&mut col, "Account", group("Account", vec![account]));
 
     // appearance
     let rek = theme::mode() == Mode::Rekordbox;
-    col = col.child(group(
+    sec(&mut col, "Appearance", group(
         "Appearance",
         vec![row(
             "weather-clear-night",
@@ -448,7 +438,7 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
     let busy = matches!(state, Some(wo_update::State::Checking | wo_update::State::Fetching(..)));
     let on = state.as_ref().is_some_and(|s| !matches!(s, wo_update::State::Off(_)));
     let said = state.as_ref().map_or_else(|| "updates off".into(), wo_update::State::words);
-    col = col.child(group(
+    sec(&mut col, "About", group(
         "About",
         vec![row(
             "dialog-information",
@@ -504,6 +494,67 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
                 .child(div().flex_1().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(what.to_string()))
         })
         .collect();
-    let col = col.child(group("Keyboard", key_rows));
-    div().id("settings-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col).into_any_element()
+    sec(&mut col, "Keyboard", group("Keyboard", key_rows));
+    // the songs said Not For Me, each to be taken back
+    this.want_not_for_me(cx);
+    let nfm: Vec<Div> = match &this.not_for_me.songs {
+        Some(Ok(songs)) if !songs.is_empty() => songs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| {
+                let (id, title) = (t.id, t.title.clone());
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .px(px(14.))
+                    .py(px(6.))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(format!("{} — {}", t.title, t.artists.join(", "))))
+                    .child(button(SharedString::from(format!("st-nfm-{i}")), None, "Undo").on_click(cx.listener(move |this, _, _, cx| this.not_for_me(id, title.clone(), true, cx))))
+            })
+            .collect(),
+        Some(Err(e)) => vec![div().px(px(14.)).py(px(8.)).child(dim(format!("Could not read them: {e}"), 12.))],
+        _ => vec![div().px(px(14.)).py(px(8.)).child(dim("None: a song's menu › Not For Me keeps it out of stations, mixes and Discover", 12.))],
+    };
+    sec(&mut col, "Not For Me", group("Not For Me", nfm));
+    // each section a child of the scrolled page (the index jumps to it); wide, the index
+    // stands in the room left of the column
+    let handle = this.settings_scroll.clone();
+    let wide = this.win_w - if this.sidebar_shown() { lumen_ui::theme::SIDEBAR_W } else { 0. } >= 1100.;
+    let names: Vec<&'static str> = col.iter().map(|(n, _)| *n).collect();
+    let page = div()
+        .id("settings-page")
+        .size_full()
+        .overflow_y_scroll()
+        .track_scroll(&handle)
+        .pt(px(crate::TOP))
+        .pb(px(40.))
+        .flex()
+        .flex_col()
+        .children(col.into_iter().map(|(_, d)| div().w_full().flex().justify_center().px(px(28.)).pb(px(22.)).child(d.w_full().max_w(px(624.)))));
+    let mut index = div().absolute().top(px(crate::TOP + 52.)).left(px(24.)).w(px(150.)).flex().flex_col().gap(px(2.));
+    for (i, n) in names.iter().enumerate().filter(|(_, n)| !n.is_empty()) {
+        let h = handle.clone();
+        index = index.child(
+            div()
+                .id(("st-index", i))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .text_size(px(12.))
+                .text_color(rgb(pal().text_dim))
+                .cursor_pointer()
+                .hover(|d| d.bg(rgba(pal().hover)).text_color(rgb(pal().text)))
+                .child(n.to_string())
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    h.scroll_to_item(i);
+                    cx.notify();
+                })),
+        );
+    }
+    div().relative().size_full().child(page).when(wide, |d| d.child(index)).into_any_element()
+}
+
+fn sec(col: &mut Vec<(&'static str, Div)>, name: &'static str, d: Div) {
+    col.push((name, d));
 }

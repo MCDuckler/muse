@@ -132,3 +132,48 @@ pub fn view(this: &mut WetOwl, _: &mut Window, cx: &mut Context<WetOwl>) -> AnyE
     }
     div().id("discover").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(div().flex().flex_col().pb(px(40.)).child(head).child(list)).into_any_element()
 }
+
+/// The songs said Not For Me, as Settings lists them (read once when it opens).
+#[derive(Default)]
+pub struct NotForMe {
+    pub songs: Option<Result<Vec<wo_house::Track>, String>>,
+}
+
+impl WetOwl {
+    /// Not for me (or, `undo`, wanted again): told to the house; Discover drops the card.
+    pub fn not_for_me(&mut self, id: i64, title: String, undo: bool, cx: &mut Context<Self>) {
+        if !undo {
+            self.discover.cards.retain(|c| c.track.id != id);
+        }
+        self.ask_house(cx, move |h| h.dislike(id, undo), move |this, r| match r {
+            Ok(_) => {
+                if let Some(Ok(songs)) = this.not_for_me.songs.as_mut() {
+                    if undo {
+                        songs.retain(|t| t.id != id);
+                    }
+                }
+                if !undo {
+                    this.not_for_me.songs = None;
+                }
+                this.toast(if undo { format!("“{title}” may come up again") } else { format!("“{title}” will not be offered again") });
+            }
+            Err(e) => this.toast(format!("Could not: {e}")),
+        });
+    }
+
+    pub fn want_not_for_me(&mut self, cx: &mut Context<Self>) {
+        if self.not_for_me.songs.is_some() {
+            return;
+        }
+        if self.ask_house(
+            cx,
+            |h| {
+                let ids = h.dislikes()?;
+                Ok(ids.into_iter().take(60).filter_map(|id| h.track(id).ok()).collect::<Vec<_>>())
+            },
+            |this, r| this.not_for_me.songs = Some(r),
+        ) {
+            self.not_for_me.songs = Some(Ok(Vec::new()));
+        }
+    }
+}

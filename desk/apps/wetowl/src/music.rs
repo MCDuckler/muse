@@ -54,6 +54,8 @@ pub enum Do {
     JamNext,
     Download,
     RemoveDownload,
+    /// Never offered again (the house's dislike).
+    NotForMe,
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -80,6 +82,10 @@ impl WetOwl {
             Do::RemoveDownload => {
                 drop(d);
                 self.remove_download(rec.id);
+            }
+            Do::NotForMe => {
+                drop(d);
+                self.not_for_me(rec.id, rec.title.clone(), false, cx);
             }
             Do::AddToJam | Do::JamNext => {
                 drop(d);
@@ -183,6 +189,7 @@ impl WetOwl {
             Item::Separator,
             Item::new(if fav { "Remove from Favourites" } else { "Add to Favourites" }, TrackDo(Do::Fav)).enabled(house),
             Item::new("Start Station", TrackDo(Do::Station)).enabled(house),
+            Item::new("Not For Me", TrackDo(Do::NotForMe)).enabled(house),
             Item::new("Go to Album", TrackDo(Do::GoAlbum)).enabled(album),
             Item::new("Go to Artist", TrackDo(Do::GoArtist)).enabled(artist),
             if self.dl.kept(rec_id) { Item::new("Remove Download", TrackDo(Do::RemoveDownload)) } else { Item::new("Download", TrackDo(Do::Download)).enabled(house) },
