@@ -40,6 +40,8 @@ mod equalizer;
 mod search;
 mod queue;
 mod pick;
+mod played;
+mod discover;
 mod nowplaying;
 mod stage;
 mod flow;
@@ -91,6 +93,8 @@ pub enum Page {
     Artist { name: String },
     /// Music: what was played lately.
     Recent,
+    /// Music: songs new to this person, from the lists the house made.
+    Discover,
     /// Music: the record playing, big: its words, up next.
     NowPlaying,
     /// Music: the equalizer.
@@ -112,7 +116,8 @@ impl Page {
             "songs" => Some(Page::Songs),
             "albums" => Some(Page::Albums),
             "artists" => Some(Page::Artists),
-            "recent" => Some(Page::Recent),
+            "recent" | "history" => Some(Page::Recent),
+            "discover" => Some(Page::Discover),
             "now" | "playing" => Some(Page::NowPlaying),
             "eq" | "equalizer" => Some(Page::Equalizer),
             "jam" => Some(Page::Jam),
@@ -135,7 +140,8 @@ impl Page {
             Page::Artists => "Artists".into(),
             Page::Album { name, .. } => name.clone(),
             Page::Artist { name } => name.clone(),
-            Page::Recent => "Recently Played".into(),
+            Page::Recent => "History".into(),
+            Page::Discover => "Discover".into(),
             Page::NowPlaying => "Now Playing".into(),
             Page::Equalizer => "Equalizer".into(),
             Page::Jam => "Jam".into(),
@@ -194,6 +200,8 @@ pub struct WetOwl {
     pub now: nowplaying::NowState,
     pub queue_ui: queue::QueueUi,
     pub pick: pick::Pick,
+    pub played: played::PlayedUi,
+    pub discover: discover::DiscoverUi,
     /// Albums as a Cover Flow (and where it is).
     pub album_flow: album_flow::AlbumFlow,
     pub link: connect::Link,
@@ -258,6 +266,8 @@ impl WetOwl {
             now: nowplaying::NowState::default(),
             queue_ui: Default::default(),
             pick: Default::default(),
+            played: Default::default(),
+            discover: Default::default(),
             album_flow: album_flow::AlbumFlow::new(),
             link: connect::Link::default(),
             dl: downloads::Downloads::new(),
@@ -355,6 +365,9 @@ impl WetOwl {
             self.songs_scroll = UniformListScrollHandle::new();
         }
         self.pick.set.clear();
+        if page == Page::Recent && self.page != Page::Recent {
+            self.played_stale();
+        }
         self.page = page;
         cx.notify();
     }
@@ -376,7 +389,9 @@ impl WetOwl {
             Page::Settings => settings::view(self, snap, window, cx),
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
-            Page::Album { .. } | Page::Artist { .. } | Page::Recent => library::detail(self, snap, window, cx),
+            Page::Recent => played::view(self, window, cx),
+            Page::Discover => discover::view(self, window, cx),
+            Page::Album { .. } | Page::Artist { .. } => library::detail(self, snap, window, cx),
             Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) => music::songs(self, &snap, window, cx).into_any_element(),
             Page::Search(q) => {
                 let q = q.clone();

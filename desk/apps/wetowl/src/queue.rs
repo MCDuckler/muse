@@ -125,7 +125,7 @@ impl WetOwl {
     }
 
     /// The account's queues read again when they are old (for the queue menu).
-    fn want_queues(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn want_queues(&mut self, cx: &mut Context<Self>) {
         if self.queue_ui.others_at.is_some_and(|t| t.elapsed() < Duration::from_secs(30)) {
             return;
         }

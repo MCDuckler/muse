@@ -314,6 +314,72 @@ pub struct SpotifyLink {
 }
 
 /// An album on the house (GET /library/albums).
+#[derive(Clone, Debug)]
+pub struct Played {
+    pub track: Track,
+    /// When (as the house writes it: ISO 8601).
+    pub at: String,
+    pub completed: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct StatsTotals {
+    #[serde(default)]
+    pub plays: i64,
+    #[serde(default)]
+    pub minutes: i64,
+    #[serde(default)]
+    pub tracks: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct StatsSong {
+    pub id: i64,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub plays: i64,
+    #[serde(default)]
+    pub rank: i64,
+    #[serde(default)]
+    pub last_rank: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct StatsName {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub artist: Option<String>,
+    #[serde(default)]
+    pub plays: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Stats {
+    #[serde(default)]
+    pub totals: StatsTotals,
+    #[serde(default)]
+    pub songs: Vec<StatsSong>,
+    #[serde(default)]
+    pub artists: Vec<StatsName>,
+    #[serde(default)]
+    pub albums: Vec<StatsName>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Card {
+    pub track: Track,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub list_name: String,
+    #[serde(default)]
+    pub service: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct AlbumSummary {
     #[serde(default)]
@@ -1402,6 +1468,44 @@ impl House {
     /// What this person played lately, newest first.
     pub fn history(&self) -> Result<Vec<Track>> {
         self.json("/history")
+    }
+
+    /// Every play, newest first, with when (the library's /history, up to 500).
+    pub fn plays(&self, limit: u32) -> Result<Vec<Played>> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(flatten)]
+            track: Track,
+            #[serde(default)]
+            played_at: String,
+            #[serde(default)]
+            completed: bool,
+        }
+        let l: Listing<Raw> = self.json(&format!("/library/history?limit={limit}"))?;
+        Ok(l.items.into_iter().map(|r| Played { track: r.track, at: r.played_at, completed: r.completed }).collect())
+    }
+
+    /// Every play forgotten.
+    pub fn clear_history(&self) -> Result<()> {
+        self.send("DELETE", "/library/history", None).map(|_| ())
+    }
+
+    /// How much of what over `since` (week, month, year, all…).
+    pub fn stats(&self, since: &str, limit: u32) -> Result<Stats> {
+        self.json(&format!("/library/stats?since={since}&limit={limit}"))
+    }
+
+    /// Discover's cards: one song after another from the made lists, each with why.
+    pub fn discover_cards(&self, offset: u32, limit: u32) -> Result<(Vec<Card>, i64)> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(default)]
+            items: Vec<Card>,
+            #[serde(default)]
+            total: i64,
+        }
+        let p: Page = self.json(&format!("/discover/cards?offset={offset}&limit={limit}"))?;
+        Ok((p.items, p.total))
     }
 
     /// A record's words.

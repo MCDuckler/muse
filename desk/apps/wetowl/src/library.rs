@@ -67,6 +67,8 @@ pub struct Lib {
     pub spotify: Load<wo_house::SpotifyLink>,
     pub diary_field: Option<gpui::Entity<lumen_ui::input::TextInput>>,
     pub recent: Load<Vec<Record>>,
+    /// The library's newest records (for Listen Now).
+    pub added: Load<Vec<Record>>,
     /// The hearts: the records' ids, and the playlist that keeps them.
     pub favs: HashSet<i64>,
     pub fav_list: Option<i64>,
@@ -164,6 +166,9 @@ impl WetOwl {
         }
         if self.lib.made.idle() && self.ask_house(cx, |h| h.made_lists(), |this, r| this.lib.made = r.map_or_else(Load::Err, Load::Ok)) {
             self.lib.made = Load::Busy;
+        }
+        if self.lib.added.idle() && self.ask_house(cx, |h| h.tracks("added", 0, 24), |this, r| this.lib.added = r.map(|p| p.items.iter().map(Record::from_house).collect()).map_or_else(Load::Err, Load::Ok)) {
+            self.lib.added = Load::Busy;
         }
         if self.lib.recent.idle() && self.ask_house(cx, |h| h.history(), |this, r| this.lib.recent = r.map(|t| t.iter().map(Record::from_house).collect()).map_or_else(Load::Err, Load::Ok)) {
             self.lib.recent = Load::Busy;
@@ -403,7 +408,21 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                         .child(dim(if p.playing { "NOW PLAYING" } else { "PAUSED" }, 11.).font_weight(FontWeight::BOLD))
                         .child(div().truncate().text_size(px(20.)).font_weight(FontWeight::BOLD).child(p.record.title.clone()))
                         .child(div().truncate().text_size(px(14.)).text_color(rgb(pal().text_dim)).child(p.record.artist.clone()))
-                        .child(dim(format!("{} · {} of {}", p.name, p.at + 1, p.len), 12.)),
+                        .child(dim(format!("{} · {} of {}", p.name, p.at + 1, p.len), 12.))
+                        .when(!p.upcoming.is_empty(), |d| {
+                            let next: Vec<String> = p.upcoming.iter().take(3).map(|(_, r)| r.title.clone()).collect();
+                            d.child(dim(format!("Next: {}", next.join(" · ")), 12.).truncate())
+                        }),
+                )
+                .child(
+                    lumen_ui::controls::round_button("now-hero-play", if p.playing { "media-playback-pause" } else { "media-playback-start" }, 40., 16.).on_click({
+                        let desk = this.desk.clone();
+                        move |_, _, cx| {
+                            cx.stop_propagation();
+                            lock(&desk).list_toggle_play();
+                            cx.refresh_windows();
+                        }
+                    }),
                 )
                 .child(symbol("go-next", 18., pal().text_dim))
                 .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::NowPlaying, cx))),
@@ -443,6 +462,41 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
                 .child(symbol("go-next", 18., pal().text_dim))
                 .on_click(cx.listener(|this, _, _, cx| this.set_posture(crate::Posture::Perform, cx))),
         );
+    }
+    // nothing on: the queue last played, to go on with
+    if snap.player.is_none() && !crate::toolbar::booth_mixing(snap) {
+        this.want_queues(cx);
+        if let Some(q) = this.queue_ui.others.iter().find(|q| q.items > 0).cloned() {
+            let id = q.id;
+            col = col.child(
+                div()
+                    .id("continue-hero")
+                    .flex()
+                    .items_center()
+                    .gap(px(18.))
+                    .p(px(16.))
+                    .rounded(px(16.))
+                    .bg(rgba((pal().accent << 8) | 0x22))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(rgba((pal().accent << 8) | 0x38)))
+                    .child(lumen_ui::controls::round_button("continue-play", "media-playback-start", 48., 20.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.))
+                            .child(dim("CONTINUE LISTENING", 11.).font_weight(FontWeight::BOLD))
+                            .child(div().truncate().text_size(px(20.)).font_weight(FontWeight::BOLD).child(q.name.clone()))
+                            .child(dim(format!("{} · where you left it", count(q.items, "song")), 12.)),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        lock(&this.desk).take_queue(id);
+                        this.set_page(Page::NowPlaying, cx);
+                    })),
+            );
+        }
     }
     // the house's picks
     match this.lib.home.clone() {
@@ -500,6 +554,29 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
             col = col.child(shelf(&format!("made-{li}"), &l.name, (!l.blurb.is_empty()).then(|| l.blurb.clone()), cards));
         }
     }
+    // new in the library
+    if let Some(added) = this.lib.added.ok().cloned()
+        && !added.is_empty()
+    {
+        let mut cards = vec![];
+        for (i, r) in added.iter().take(24).enumerate() {
+            let art = this.rec_cover(r, 156., 8.);
+            let (all, r2) = (added.clone(), r.clone());
+            cards.push(
+                card(("added", i), art, r.title.clone(), r.artist.clone(), 168.)
+                    .on_click(cx.listener(move |this, _, _, cx| this.play_records("Recently Added".into(), all.clone(), i, false, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.record_menu(r2.clone(), None, e.position, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        col = col.child(shelf("shelf-added", "Recently Added", None, cards).child(
+            div().px(px(6.)).flex().child(crate::library::pill("all-added").px(px(12.)).child(div().text_size(px(12.)).child("See all")).on_click(cx.listener(|this, _, _, cx| {
+                lock(&this.desk).set_library_sort("added");
+                crate::prefs::set_word("songs_sort", "added");
+                this.set_page(Page::Songs, cx);
+            }))),
+        ));
+    }
     // played lately
     if let Some(recent) = this.lib.recent.ok().cloned()
         && !recent.is_empty()
@@ -516,7 +593,7 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
             );
         }
         col = col.child(shelf("shelf-recent", "Recently Played", None, cards).child(
-            div().px(px(6.)).child(crate::library::pill("all-recent").px(px(12.)).child(div().text_size(px(12.)).child("See all")).on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Recent, cx)))),
+            div().px(px(6.)).flex().child(crate::library::pill("all-recent").px(px(12.)).child(div().text_size(px(12.)).child("See all")).on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Recent, cx)))),
         ));
     }
     // the playlists

@@ -96,10 +96,11 @@ fn listen(this: &mut WetOwl, playlists: &[wo_house::PlaylistSummary], cx: &mut C
     let mut out: Vec<AnyElement> = vec![
         chrome::sidebar_section("Music", true).into_any_element(),
         item("nav-listen".into(), ic("audio-x-generic"), "Listen Now".into(), Page::ListenNow, cx).into_any_element(),
+        item("nav-discover".into(), ic("starred"), "Discover".into(), Page::Discover, cx).into_any_element(),
         item("nav-songs".into(), ic("library-music"), "Songs".into(), Page::Songs, cx).into_any_element(),
         item("nav-albums".into(), ic("media-optical"), "Albums".into(), Page::Albums, cx).into_any_element(),
         item("nav-artists".into(), ic("microphone"), "Artists".into(), Page::Artists, cx).into_any_element(),
-        item("nav-recent".into(), ic("document-open-recent"), "Recently Played".into(), Page::Recent, cx).into_any_element(),
+        item("nav-recent".into(), ic("document-open-recent"), "History".into(), Page::Recent, cx).into_any_element(),
         item("nav-downloads".into(), ic("folder-download"), "Downloads".into(), Page::Downloads, cx).into_any_element(),
         item("nav-jam".into(), ic("system-users"), if this.link.jam.is_some() { "Jam · live".into() } else { "Jam".into() }, Page::Jam, cx).into_any_element(),
         crate::playlists::section_head(cx).into_any_element(),
