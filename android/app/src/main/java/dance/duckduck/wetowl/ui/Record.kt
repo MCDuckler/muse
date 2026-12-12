@@ -63,11 +63,14 @@ private const val TURN_MS = 1800f
 fun SpinningDisc(t: Track, size: Dp, playing: Boolean, modifier: Modifier = Modifier) {
     val store = LocalStore.current
     var angle by remember { mutableFloatStateOf(0f) }
-    val power by androidx.compose.runtime.rememberUpdatedState(playing)
+    // Held still in Battery Saver or with animations off (see rememberStillness): the
+    // record stays on the deck, only the turning — a redraw every frame — stops.
+    val still = rememberStillness()
+    val power by androidx.compose.runtime.rememberUpdatedState(playing && !still)
     // A motor, as Flutter's deck has: up to 33⅓ in about half a second when switched on,
     // coasting down to a stop when switched off, rather than starting and stopping dead.
     LaunchedEffect(Unit) {
-        var speed = if (playing) 1f else 0f
+        var speed = if (playing && !still) 1f else 0f
         var last = 0L
         while (true) {
             if (!power && speed < 0.004f) {

@@ -61,7 +61,10 @@ fun HouseDownloadsScreen(bottom: PaddingValues) {
     var error by remember { mutableStateOf<String?>(null) }
     var tick by remember { mutableIntStateOf(0) }
     val live by store.fetching.collectAsState()
+    // Every five seconds while it is in front of somebody, and not from a pocket.
+    val inFront = rememberInFront()
     LaunchedEffect(tick) {
+        inFront()
         try { d = store.api.houseDownloads(); error = null } catch (e: ApiError) { error = e.message }
         delay(5000); tick++
     }
