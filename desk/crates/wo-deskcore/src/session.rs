@@ -44,6 +44,9 @@ pub struct Session {
     pub decks: Vec<DeckSession>,
     #[serde(default)]
     pub queue: Vec<Record>,
+    /// The house's queue the list playing in order was kept on (none: the booth mixed).
+    #[serde(default)]
+    pub listen: Option<i64>,
 }
 
 pub fn now_secs() -> u64 {
@@ -81,7 +84,7 @@ impl crate::Desk {
                 DeckSession { record: s.record.clone(), position: self.engine.deck(wo_engine::DeckId::new(d).unwrap()).position(), playing: st.playing, pitch: s.hands.pitch, range: Some(s.hands.range), fader: s.fader, gain: s.gain }
             })
             .collect();
-        Session { at: now_secs(), live, master: self.master, crossfader: self.crossfader, auto: self.auto, decks, queue: self.hand_queue.clone() }
+        Session { at: now_secs(), live, master: self.master, crossfader: self.crossfader, auto: self.auto, decks, queue: self.hand_queue.clone(), listen: self.listen_queue_id() }
     }
 
     /// Each tick: kept every few seconds while a record plays; a while after the last one
@@ -158,6 +161,11 @@ impl crate::Desk {
         self.set_crossfader(s.crossfader);
         self.hand_queue = s.queue.into_iter().filter(|r| can(r)).collect();
         self.set_auto(s.auto);
+        // a list was playing in order: it comes back as the list around the decks
+        if let Some(id) = s.listen {
+            self.resuming_list = true;
+            self.take_queue(id);
+        }
         self.session_live = true;
         self.resumed = Some(if said.is_empty() { "Back in the booth: the records as they were".to_owned() } else { format!("Back in the booth: {}", said.join(" · ")) });
         true

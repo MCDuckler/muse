@@ -171,6 +171,8 @@ pub(crate) enum Done {
     Found { turn: u64, got: Result<(Vec<wo_house::Found>, Vec<(String, String)>), String> },
     /// An opened list's songs, for the shelf's turn.
     FoundList { turn: u64, got: Result<wo_house::FoundList, String> },
+    /// The house's answer about the list playing (listen_queue.rs), for its turn.
+    Queue { turn: u64, answer: crate::listen_queue::Answer },
     /// A song asked for, taken by the house (or why not).
     Got { key: String, got: Result<wo_house::Track, String> },
     /// The songs asked for, as the house has them now.

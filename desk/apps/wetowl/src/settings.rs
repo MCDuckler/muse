@@ -221,9 +221,11 @@ fn listening(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
 }
 
 pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    let autoplay;
     let (fade, prefs, house, audio, level) = {
         let d = lock(&this.desk);
         let v = d.audio_view();
+        autoplay = d.autoplay();
         (d.listen_fade(), v.prefs.clone(), d.house().map(|(s, u)| (s.trim_start_matches("https://").to_owned(), u.map(str::to_owned))), v, snap.master_level)
     };
     let mut col = div()
@@ -250,6 +252,20 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
                 "One song fades into the next; off plays them gapless",
                 pop("st-fade", fade_label, move || {
                     [0u8, 2, 4, 6, 8, 10, 12].into_iter().map(|s| Item::new(if s == 0 { "Off".to_string() } else { format!("{s} seconds") }, SettingPick(Pick::Fade(s))).checked((fade - s as f64).abs() < 0.5)).collect()
+                }),
+            ),
+            row(
+                "media-playlist-repeat",
+                ORANGE,
+                "Autoplay",
+                "When the songs you put on run out, a station from the last one plays on",
+                switch("st-autoplay", autoplay, window, {
+                    let desk = this.desk.clone();
+                    move |on, window, _| {
+                        lock(&desk).set_autoplay(on);
+                        crate::prefs::set_word("autoplay", if on { "on" } else { "off" });
+                        window.refresh();
+                    }
                 }),
             ),
             row(

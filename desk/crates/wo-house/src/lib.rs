@@ -1869,6 +1869,9 @@ pub struct Queue {
     pub window_from: Option<i64>,
     #[serde(default)]
     pub items: Vec<QueueItem>,
+    /// The station the queue plays, when it plays one (its top-ups come from there).
+    #[serde(default)]
+    pub station: Option<StationRef>,
 }
 
 /// A queue in the list (GET /queues): its songs counted, not given.
@@ -1898,6 +1901,13 @@ pub struct QueueItem {
     pub track: Track,
     #[serde(default)]
     pub added_by: Option<String>,
+    /// The row's own name (it keeps it through moves and inserts above it).
+    #[serde(default)]
+    pub item_id: Option<i64>,
+    /// What put it there: `user` (a list, the end), `next` (Play Next), `radio` (a
+    /// station's top-up), ...
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 impl House {
@@ -2001,6 +2011,89 @@ impl House {
     /// Songs put on a queue: at its end, or `next`.
     pub fn queue_add(&self, id: i64, tracks: &[i64], next: bool) -> Result<()> {
         self.send("POST", &format!("/queues/{id}/items"), Some(&serde_json::json!({ "track_ids": tracks, "mode": if next { "next" } else { "end" } }))).map(|_| ())
+    }
+
+    fn queue_answer(&self, method: &str, path: &str, body: Option<&serde_json::Value>) -> Result<Queue> {
+        serde_json::from_value(self.send(method, path, body)?).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// As [`queue_add`](Self::queue_add), the queue as it is after.
+    pub fn queue_add_q(&self, id: i64, tracks: &[i64], next: bool) -> Result<Queue> {
+        self.queue_answer("POST", &format!("/queues/{id}/items"), Some(&serde_json::json!({ "track_ids": tracks, "mode": if next { "next" } else { "end" } })))
+    }
+
+    /// The slice of a long queue around row `around` (the house sends 600 at most).
+    pub fn queue_around(&self, id: i64, around: usize) -> Result<Queue> {
+        self.json(&format!("/queues/{id}?around={around}"))
+    }
+
+    /// A new, empty queue.
+    pub fn queue_create(&self, name: &str) -> Result<Queue> {
+        self.queue_answer("POST", "/queues", Some(&serde_json::json!({ "name": name })))
+    }
+
+    /// The row at `pos` (in the whole queue) taken out.
+    pub fn queue_remove(&self, id: i64, pos: usize) -> Result<Queue> {
+        self.queue_answer("DELETE", &format!("/queues/{id}/items/{pos}"), None)
+    }
+
+    /// The rows at `from` (in the whole queue) moved to land at `to` (counted with them
+    /// taken out, as a drag reports it).
+    pub fn queue_move(&self, id: i64, from: &[usize], to: usize) -> Result<Queue> {
+        self.queue_answer("POST", &format!("/queues/{id}/move"), Some(&serde_json::json!({ "from": from, "to": to })))
+    }
+
+    /// What comes after the cursor shuffled once; `order` the track ids as dealt here
+    /// (honoured when it is what follows the cursor), else the house deals.
+    pub fn queue_shuffle(&self, id: i64, order: Option<&[i64]>) -> Result<Queue> {
+        let body = match order {
+            Some(o) => serde_json::json!({ "order": o }),
+            None => serde_json::json!({}),
+        };
+        self.queue_answer("POST", &format!("/queues/{id}/shuffle"), Some(&body))
+    }
+
+    /// Every row out, or only those of one `origin` (`radio`: a station's top-ups).
+    pub fn queue_clear(&self, id: i64, origin: Option<&str>) -> Result<Queue> {
+        let body = match origin {
+            Some(o) => serde_json::json!({ "origin": o }),
+            None => serde_json::json!({}),
+        };
+        self.queue_answer("POST", &format!("/queues/{id}/clear"), Some(&body))
+    }
+
+    pub fn queue_rename(&self, id: i64, name: &str) -> Result<Queue> {
+        self.queue_answer("PATCH", &format!("/queues/{id}"), Some(&serde_json::json!({ "name": name })))
+    }
+
+    pub fn queue_delete(&self, id: i64) -> Result<()> {
+        self.send("DELETE", &format!("/queues/{id}"), None).map(|_| ())
+    }
+
+    /// A queue kept as a playlist of `name`.
+    pub fn queue_save_as_playlist(&self, id: i64, name: &str) -> Result<Playlist> {
+        serde_json::from_value(self.send("POST", &format!("/queues/{id}/save-as-playlist"), Some(&serde_json::json!({ "name": name })))?).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// The queue's songs fetched to the house before anything else waiting.
+    pub fn queue_prioritise(&self, id: i64) -> Result<()> {
+        self.send("POST", &format!("/queues/{id}/prioritise"), None).map(|_| ())
+    }
+
+    /// More of a station, put on the end of `queue` too (as `radio`): the queue after.
+    pub fn station_extend(&self, station: i64, queue: i64) -> Result<Option<Queue>> {
+        #[derive(Deserialize)]
+        struct Ext {
+            #[serde(default)]
+            queue: Option<Queue>,
+        }
+        let e: Ext = serde_json::from_value(self.send("POST", &format!("/stations/{station}/extend"), Some(&serde_json::json!({ "queue_id": queue })))?).map_err(|e| Error::Net(e.to_string()))?;
+        Ok(e.queue)
+    }
+
+    /// How far a station reaches past the library from here on: 0 only what is here, 1 only new.
+    pub fn station_tune(&self, station: i64, fresh: f64) -> Result<()> {
+        self.send("PATCH", &format!("/stations/{station}"), Some(&serde_json::json!({ "fresh": fresh }))).map(|_| ())
     }
 
     /// The jam this person is in (a heartbeat too), with where its music is.

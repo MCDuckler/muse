@@ -14,6 +14,7 @@ use wo_engine::DeckId;
 use crate::autodj::LogKind;
 use crate::library::Shelf;
 use crate::records::Record;
+use crate::listen_queue::{Bound, Op, Origin, Row};
 use crate::Desk;
 
 /// The crossfade between two records, seconds, until a hand sets it.
@@ -49,6 +50,41 @@ pub(crate) struct Player {
     pub orig: Vec<Record>,
     /// What put it on (a playlist, an album, a station), for the house's listens.
     pub source: Option<crate::listens::Source>,
+    /// Each record's row facts (the house's name for it, what put it there), beside `list`.
+    pub rows: Vec<Row>,
+    /// `rows` as given, while shuffled.
+    pub orig_rows: Vec<Row>,
+    /// The list's turn (an answer from the house for an older list is not this one's).
+    pub turn: u64,
+    /// The house's queue it is kept on (none: here only).
+    pub bound: Option<Bound>,
+}
+
+impl Player {
+    pub(crate) fn new(name: String, list: Vec<Record>, rows: Vec<Row>, at: usize, fade: f64, turn: u64, bound: Option<Bound>) -> Player {
+        let mut p = Player { name, list, at, fade, shuffle: false, repeat: Repeat::Off, orig: Vec::new(), source: None, rows, orig_rows: Vec::new(), turn, bound };
+        p.rows.resize(p.list.len(), Row::default());
+        p
+    }
+
+    /// Where a Play Next goes: after the record playing and the Play Nexts already there.
+    fn next_slot(&self) -> usize {
+        let mut i = self.at + 1;
+        while i < self.list.len() && self.rows.get(i).is_some_and(|r| r.origin == Origin::Next) {
+            i += 1;
+        }
+        i.min(self.list.len())
+    }
+
+    /// The whole list's record ids, where the house has them all and the list is the
+    /// whole queue (else none: the house is told by row instead).
+    fn whole_ids(&self) -> Option<Vec<i64>> {
+        let b = self.bound.as_ref()?;
+        if !b.whole(self.list.len()) {
+            return None;
+        }
+        crate::listen_queue::house_ids(&self.list)
+    }
 }
 
 /// A stable shuffle (xorshift, seeded by the clock): no dependency for a coin.
@@ -100,6 +136,13 @@ pub struct PlayerView {
     /// Not a list: the booth mixing on its own ([Desk::booth_view]). `upcoming` is then the
     /// record waiting on the other deck (index [ON_DECK]) and the hand queue (its indices).
     pub booth: bool,
+    /// What put each of `upcoming` there (Play Next, a station, the list).
+    pub origins: Vec<Origin>,
+    /// The house's queue it is kept on (none: here only), whether it tops up from a
+    /// station, and how long the whole queue is (a long one comes in slices).
+    pub queue: Option<i64>,
+    pub station: bool,
+    pub total: usize,
 }
 
 /// [PlayerView::upcoming]'s index for the record already waiting on the other deck.
@@ -189,7 +232,7 @@ impl Desk {
     /// the next waiting on the other, the Auto DJ on and plain.
     pub fn play_list(&mut self, name: String, list: Vec<Record>, start: usize) {
         let fade = self.player.as_ref().map(|p| p.fade).unwrap_or(self.listen_fade);
-        let mut p = Player { name, list, at: start, fade, shuffle: false, repeat: Repeat::Off, orig: Vec::new(), source: None };
+        let mut p = Player::new(name, list, vec![], start, fade, 0, None);
         let Some(first) = (start..p.list.len()).find(|&j| p.list[j].playable()) else { return };
         p.at = first;
         let n = p.list.len();
@@ -198,6 +241,7 @@ impl Desk {
         self.set.playing = false;
         self.auto = true;
         self.play_at(first);
+        self.bind_list();
     }
 
     /// The list playing in order handed to the Auto DJ: what was still to come of it at the
@@ -441,6 +485,14 @@ impl Desk {
                 v
             },
             booth: false,
+            origins: vec![],
+            queue: p.bound.as_ref().map(|b| b.id).filter(|&i| i > 0),
+            station: p.bound.as_ref().is_some_and(|b| b.station.is_some()),
+            total: p.bound.as_ref().map_or(p.list.len(), |b| b.total.max(p.list.len())),
+        })
+        .map(|mut v| {
+            v.origins = v.upcoming.iter().map(|(i, _)| p.rows.get(*i).map(|r| r.origin).unwrap_or_default()).collect();
+            v
         })
     }
 
@@ -487,6 +539,10 @@ impl Desk {
             upcoming,
             previous: vec![],
             booth: true,
+            origins: vec![],
+            queue: None,
+            station: false,
+            total: 0,
         })
     }
 
@@ -604,19 +660,33 @@ impl Desk {
             return;
         }
         let cur = p.list.get(p.at).cloned();
-        if on {
+        let op = if on {
+            // what has played stays where it is; what comes is dealt (as the house does it)
             p.orig = p.list.clone();
-            let mut rest: Vec<Record> = p.list.iter().enumerate().filter(|(j, _)| *j != p.at).map(|(_, r)| r.clone()).collect();
-            rest = shuffled(rest);
-            p.list = cur.into_iter().chain(rest).collect();
-            p.at = 0;
+            p.orig_rows = p.rows.clone();
+            let cut = (p.at + 1).min(p.list.len());
+            let rest: Vec<(Record, Row)> = p.list[cut..].iter().cloned().zip(p.rows[cut..].iter().cloned()).collect();
+            let (recs, rows): (Vec<Record>, Vec<Row>) = shuffled(rest).into_iter().unzip();
+            p.list.truncate(cut);
+            p.rows.truncate(cut);
+            let order: Vec<i64> = recs.iter().map(|r| r.id).collect();
+            p.list.extend(recs);
+            p.rows.extend(rows);
+            let whole = p.bound.as_ref().is_some_and(|b| b.whole(p.list.len()));
+            Some(Op::Shuffle { order: whole.then_some(order) })
         } else {
             let id = cur.map(|r| r.id);
             p.list = std::mem::take(&mut p.orig);
+            p.rows = std::mem::take(&mut p.orig_rows);
+            p.rows.resize(p.list.len(), Row::default());
             p.at = id.and_then(|id| p.list.iter().position(|r| r.id == id)).unwrap_or(0);
-        }
+            p.whole_ids().map(|ids| Op::Replace { ids, cursor: p.at })
+        };
         p.shuffle = on;
         self.requeue_next();
+        if let Some(op) = op {
+            self.tell(op);
+        }
     }
 
     pub fn list_set_repeat(&mut self, repeat: Repeat) {
@@ -649,12 +719,24 @@ impl Desk {
         let Some(p) = self.player.as_mut() else {
             return self.play_list(rec.title.clone(), vec![rec], 0);
         };
-        let at = p.at + 1;
-        p.list.insert(at.min(p.list.len()), rec.clone());
+        let at = p.next_slot();
+        p.list.insert(at, rec.clone());
+        p.rows.insert(at, Row { item: None, origin: Origin::Next });
         if p.shuffle {
-            p.orig.push(rec);
+            p.orig.push(rec.clone());
+            p.orig_rows.push(Row { item: None, origin: Origin::Next });
         }
         self.requeue_next();
+        self.tell_add(&rec, true);
+    }
+
+    /// The house told of a record added (one it has; else the list stays here from now).
+    fn tell_add(&mut self, rec: &Record, next: bool) {
+        if crate::listen_queue::house_ids(std::slice::from_ref(rec)).is_some() {
+            self.tell(Op::Add { ids: vec![rec.id], next });
+        } else if let Some(p) = self.player.as_mut() {
+            p.bound = None;
+        }
     }
 
     /// The list replaced by `list` (a jam's queue as the house has it now), `at` the one
@@ -664,14 +746,25 @@ impl Desk {
         let same = self.player.as_ref().is_some_and(|p| list.get(at).is_some_and(|r| p.list.get(p.at).is_some_and(|q| q.id == r.id)));
         if !same || at >= list.len() {
             let at = at.min(list.len().saturating_sub(1));
-            return self.play_list(name, list, at);
+            self.play_list(name, list, at);
+            // (a jam's: the house keeps it as the jam's queue, not as this list's)
+            if let Some(p) = self.player.as_mut() {
+                p.bound = None;
+            }
+            return;
         }
+        self.queue_gen += 1;
+        let turn = self.queue_gen;
         if let Some(p) = self.player.as_mut() {
             p.name = name;
+            p.rows = vec![Row::default(); list.len()];
             p.list = list;
             p.at = at;
             p.shuffle = false;
             p.orig.clear();
+            p.orig_rows.clear();
+            p.turn = turn;
+            p.bound = None;
         }
         self.requeue_next();
     }
@@ -681,11 +774,16 @@ impl Desk {
         let Some(p) = self.player.as_mut() else {
             return self.play_list(rec.title.clone(), vec![rec], 0);
         };
+        // before a station's top-up, as the house puts it (its `end` is the very end: the
+        // rows the house's answer brings put it right)
         p.list.push(rec.clone());
+        p.rows.push(Row::default());
         if p.shuffle {
-            p.orig.push(rec);
+            p.orig.push(rec.clone());
+            p.orig_rows.push(Row::default());
         }
         self.requeue_next();
+        self.tell_add(&rec, false);
     }
 
     /// Takes the record at `i` out of the list (not the one playing).
@@ -695,14 +793,108 @@ impl Desk {
             return;
         }
         let id = p.list.remove(i).id;
+        if i < p.rows.len() {
+            p.rows.remove(i);
+        }
         if i < p.at {
             p.at -= 1;
         }
         if p.shuffle {
             if let Some(k) = p.orig.iter().position(|r| r.id == id) {
                 p.orig.remove(k);
+                if k < p.orig_rows.len() {
+                    p.orig_rows.remove(k);
+                }
             }
         }
+        let pos = p.bound.as_ref().map(|b| b.from + i);
+        if let Some(b) = p.bound.as_mut() {
+            b.total = b.total.saturating_sub(1);
+        }
+        self.requeue_next();
+        if let Some(pos) = pos {
+            self.tell(Op::Remove { pos });
+        }
+    }
+
+    /// The record at `from` moved to land at `to` (counted with it taken out, as a drag
+    /// says it). The record playing goes on; it may be moved too.
+    pub fn list_move(&mut self, from: usize, to: usize) {
+        let Some(p) = self.player.as_mut() else { return };
+        if from >= p.list.len() || from == to {
+            return;
+        }
+        let playing = p.at;
+        let r = p.list.remove(from);
+        let row = if from < p.rows.len() { p.rows.remove(from) } else { Row::default() };
+        let to = to.min(p.list.len());
+        p.list.insert(to, r);
+        p.rows.insert(to.min(p.rows.len()), row);
+        p.at = if playing == from {
+            to
+        } else {
+            let mut a = playing;
+            if from < a {
+                a -= 1;
+            }
+            if to <= a {
+                a += 1;
+            }
+            a
+        };
+        // a shuffle's "as given" order is let go of: what the list says is what plays
+        p.shuffle = false;
+        p.orig.clear();
+        p.orig_rows.clear();
+        let off = p.bound.as_ref().map(|b| b.from);
+        self.requeue_next();
+        if let Some(off) = off {
+            self.tell(Op::Move { from: off + from, to: off + to });
+        }
+    }
+
+    /// The rest of the list after the record playing taken off; with `radio`, only the
+    /// rows a station put there.
+    pub fn list_clear(&mut self, radio: bool) {
+        let Some(p) = self.player.as_mut() else { return };
+        let was_whole = p.bound.as_ref().is_some_and(|b| b.whole(p.list.len()));
+        let keep: Vec<bool> = (0..p.list.len()).map(|i| i <= p.at || (radio && p.rows.get(i).is_none_or(|r| r.origin != Origin::Radio))).collect();
+        let mut k = 0;
+        p.list.retain(|_| {
+            k += 1;
+            keep[k - 1]
+        });
+        let mut k = 0;
+        p.rows.retain(|_| {
+            k += 1;
+            keep.get(k - 1).copied().unwrap_or(true)
+        });
+        p.shuffle = false;
+        p.orig.clear();
+        p.orig_rows.clear();
+        let ids = if was_whole { crate::listen_queue::house_ids(&p.list) } else { None };
+        let cursor = p.at;
+        let len = p.list.len();
+        if let Some(b) = p.bound.as_mut() {
+            b.autoplayed = true;
+            if was_whole {
+                b.total = len;
+            }
+        }
+        self.requeue_next();
+        if radio {
+            self.tell(Op::Clear { origin: Some("radio") });
+        } else if let Some(ids) = ids {
+            self.tell(Op::Replace { ids, cursor });
+        } else {
+            // a slice of a long queue: the house's rows after the slice stay; read it again
+            let around = self.whole_row(cursor).unwrap_or(0);
+            self.tell(Op::Read { around });
+        }
+    }
+
+    /// The list's order changed by the house: the record waiting put right.
+    pub(crate) fn list_changed(&mut self) {
         self.requeue_next();
     }
 

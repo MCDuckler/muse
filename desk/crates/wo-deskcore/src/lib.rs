@@ -37,6 +37,7 @@ mod matched;
 mod crate_;
 pub mod plan_view;
 pub mod player;
+pub mod listen_queue;
 pub mod session;
 pub mod set;
 mod fx;
@@ -56,6 +57,7 @@ pub use backdrop::Backdrop;
 pub use covers::Cover;
 pub use prefs::{DeskLayout, Prefs, WaveStyle, XfSide};
 pub use player::{ON_DECK, PlayerView, Repeat, Timeline};
+pub use listen_queue::Origin;
 pub use library::{GRID_VERDICTS, Library, Shelf, ShelfView, StickView, verdict_word};
 pub use records::{Audio, Loudness, Record, Tags};
 pub use show::{MilkFilter, FaveEdit, FaveRow, FavesView, SetEdit, SetRow, SetsView, FinishView, LooksGrid, MilkHand, MilkRow, MilkView, MoveRow, MovesView, OwnRows, RotationRow, RotationView, ScenePage, ShowBoard, ShowEdit, ShowHands, Square, SquareDo, StyleRow, TuneRow, Variants, shot_name, value_name};
@@ -423,6 +425,17 @@ pub struct Desk {
     _pacer: Option<Pacer>,
     /// The house, when signed in; what its workers hand back.
     house: Option<wo_house::House>,
+    /// The thread telling the house about the list playing (listen_queue.rs).
+    queue_tx: Option<mpsc::Sender<listen_queue::Job>>,
+    /// The lists' turns, the one a queue is being read to take up, whether that one comes
+    /// around decks put back by a session.
+    queue_gen: u64,
+    taking: Option<u64>,
+    resuming_list: bool,
+    /// A list run out goes on with a station (Autoplay).
+    autoplay: bool,
+    /// What the house last said about the list, for the window (once).
+    queue_note: Option<String>,
     done_tx: mpsc::Sender<library::Done>,
     done_rx: mpsc::Receiver<library::Done>,
     library: Library,
@@ -628,6 +641,12 @@ impl Desk {
             auto: autoplay,
             _pacer: pacer,
             house: None,
+            queue_tx: None,
+            queue_gen: 0,
+            taking: None,
+            resuming_list: false,
+            autoplay: true,
+            queue_note: None,
             previews: Default::default(),
             beat_fx: Default::default(),
             quantize: false,
@@ -967,6 +986,7 @@ impl Desk {
         } else {
             self.session_tick();
         }
+        self.listen_queue_tick();
         self.stems_tick();
         self.mind_tick();
         self.doubles_tick();
@@ -2091,6 +2111,7 @@ impl Desk {
         wo_house::Session::forget();
         self.stage.set_show_house(None);
         self.house = None;
+        self.queue_tx = None;
         self.stage.set_house(None);
         self.library = Library::default();
         self.parked = Library::default();
@@ -2231,6 +2252,7 @@ impl Desk {
         self.stage.set_show_house(Some(house.clone()));
         self.board.signed_in(house.clone());
         self.house = Some(house);
+        self.queue_signed_in();
         self.open_shelf(Shelf::All);
     }
 
@@ -2262,6 +2284,7 @@ impl Desk {
             Done::Found { turn, got } => self.found_answer(turn, got),
             Done::FoundList { turn, got } => self.found_list_answer(turn, got),
             Done::Got { key, got } => self.got(key, got),
+            Done::Queue { turn, answer } => self.queue_answer(turn, answer),
             Done::States(tracks) => self.states(tracks),
             Done::Took { title, got } => self.took(title, got),
             Done::More { turn, rows } if turn == self.shelf_gen => {

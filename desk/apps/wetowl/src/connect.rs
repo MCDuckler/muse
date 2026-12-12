@@ -186,6 +186,9 @@ impl WetOwl {
                 }
             }
             "queue_changed" => {
+                if let Some(id) = jid(d, "queue_id") {
+                    lock(&self.desk).queue_changed(id, jid(d, "rev"));
+                }
                 if self.link.jam_queue.as_ref().is_some_and(|q| Some(q.id) == jid(d, "queue_id")) {
                     self.refresh_jam(cx);
                 }
@@ -286,7 +289,9 @@ impl WetOwl {
             return;
         }
         self.link.reported = Some((Instant::now(), playing, track, ms));
-        let queue = self.link.jam_queue.as_ref().filter(|_| self.link.host()).map(|q| q.id);
+        // the jam's queue when hosting one, else the list's own queue (another device's
+        // Play Here takes it up from there)
+        let queue = self.link.jam_queue.as_ref().filter(|_| self.link.host()).map(|q| q.id).or(snap.player.as_ref().and_then(|p| p.queue));
         self.ask_house(cx, move |h| h.report_state(playing, track, queue, ms), |_, _| {});
     }
 

@@ -444,6 +444,9 @@ impl Render for WetOwl {
             } else {
                 d.want_stage_pictures(10, 640);
             }
+            if let Some(n) = d.take_queue_note() {
+                self.toasts.push((n, Instant::now()));
+            }
             (d.snapshot(), d.library().playlists.clone())
         };
         self.link_tick(&snap, cx);
@@ -658,6 +661,7 @@ fn main() {
     desk.set_fade_secs(prefs.auto_dj_fade);
     desk.set_tempo_return_secs(prefs.tempo_return_secs);
     desk.set_in_order(prefs.auto_dj_in_order);
+    desk.set_autoplay(crate::prefs::word("autoplay").as_deref() != Some("off"));
     let desk: SharedDesk = Arc::new(Mutex::new(desk));
     // --play-bench (with --autoplay): the bench's records played as a list in order, for
     // screenshots of Music without a house
