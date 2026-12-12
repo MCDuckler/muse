@@ -206,6 +206,81 @@ pub struct Page {
     pub offset: i64,
 }
 
+/// Everybody, as /people gives them.
+#[derive(Clone, Debug, Deserialize)]
+pub struct People {
+    pub you: i64,
+    pub people: Vec<Someone>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Someone {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub avatar_version: Option<String>,
+    #[serde(default)]
+    pub songs: i64,
+    #[serde(default)]
+    pub playlists: i64,
+    #[serde(default)]
+    pub last_seen: Option<String>,
+    #[serde(default)]
+    pub last_listened: Option<String>,
+    #[serde(default)]
+    pub playing: Option<TheirPlaying>,
+    #[serde(default)]
+    pub jam: Option<TheirJam>,
+}
+
+/// What somebody has on: their queue's song, and whether that is now or a while ago.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TheirPlaying {
+    pub track: Track,
+    #[serde(default)]
+    pub queue: Option<String>,
+    #[serde(default)]
+    pub now: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TheirJam {
+    pub code: String,
+    #[serde(default)]
+    pub people: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Person {
+    pub id: i64,
+    pub name: String,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    #[serde(default)]
+    pub since: Option<String>,
+    #[serde(default)]
+    pub songs: i64,
+    #[serde(default)]
+    pub playlists: i64,
+    #[serde(default)]
+    pub played: i64,
+    #[serde(default)]
+    pub jam: Option<TheirJam>,
+    #[serde(default)]
+    pub recent: Vec<Track>,
+}
+
+/// One of somebody's lists, and whether you keep it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TheirPlaylist {
+    #[serde(flatten)]
+    pub list: PlaylistSummary,
+    #[serde(default)]
+    pub saved: bool,
+}
+
 /// A playlist as the house lists them (its records counted, not included).
 #[derive(Clone, Debug, Deserialize)]
 pub struct PlaylistSummary {
@@ -1603,6 +1678,38 @@ impl House {
     /// A folder gone (its playlists back out in the open).
     pub fn delete_folder(&self, id: i64) -> Result<()> {
         self.send("DELETE", &format!("/playlist-folders/{id}"), None).map(|_| ())
+    }
+
+    /// Everybody on the house (you among them), what each has on and any jam they host.
+    pub fn people(&self) -> Result<People> {
+        self.json("/social/people")
+    }
+
+    /// One person: what they have, what they played last.
+    pub fn person(&self, id: i64) -> Result<Person> {
+        self.json(&format!("/social/people/{id}"))
+    }
+
+    /// Their lists (Favourites left out), each with whether you keep it.
+    pub fn their_playlists(&self, id: i64) -> Result<Vec<TheirPlaylist>> {
+        self.json(&format!("/social/people/{id}/playlists"))
+    }
+
+    /// What they keep, newest first.
+    pub fn their_library(&self, id: i64, offset: i64, limit: i64) -> Result<Page> {
+        let v: serde_json::Value = self.json(&format!("/social/people/{id}/library?offset={offset}&limit={limit}"))?;
+        let total = v["total"].as_i64().unwrap_or(0);
+        let items = serde_json::from_value(v["items"].clone()).map_err(|e| Error::Net(e.to_string()))?;
+        Ok(Page { items, total, offset })
+    }
+
+    /// Somebody's list kept in your sidebar (a save, not a copy), or let go.
+    pub fn save_playlist(&self, id: i64, keep: bool) -> Result<()> {
+        if keep {
+            self.post_said(&format!("/playlists/{id}/save"), &serde_json::json!({})).map(|_| ())
+        } else {
+            self.send("DELETE", &format!("/playlists/{id}/save"), None).map(|_| ())
+        }
     }
 
     /// A playlist filed in a folder, or out of any (None).

@@ -42,6 +42,7 @@ mod queue;
 mod pick;
 mod played;
 mod discover;
+mod people;
 mod sleep;
 mod nowplaying;
 mod stage;
@@ -104,6 +105,10 @@ pub enum Page {
     Equalizer,
     /// Music: listening together.
     Jam,
+    /// Music: everybody on the house.
+    People,
+    /// Music: one person's page.
+    Person { id: i64, name: String },
     /// Music: the songs kept on this computer.
     Downloads,
     /// Music: its settings.
@@ -124,6 +129,7 @@ impl Page {
             "now" | "playing" => Some(Page::NowPlaying),
             "eq" | "equalizer" => Some(Page::Equalizer),
             "jam" => Some(Page::Jam),
+            "people" => Some(Page::People),
             "downloads" => Some(Page::Downloads),
             "settings" => Some(Page::Settings),
             "booth" | "perform" => Some(Page::Booth),
@@ -149,6 +155,8 @@ impl Page {
             Page::NowPlaying => "Now Playing".into(),
             Page::Equalizer => "Equalizer".into(),
             Page::Jam => "Jam".into(),
+            Page::People => "People".into(),
+            Page::Person { name, .. } => name.clone(),
             Page::Downloads => "Downloads".into(),
             Page::Settings => "Settings".into(),
             Page::Booth => "Booth".into(),
@@ -206,6 +214,7 @@ pub struct WetOwl {
     pub pick: pick::Pick,
     pub played: played::PlayedUi,
     pub discover: discover::DiscoverUi,
+    pub people: people::PeopleUi,
     pub shelves: playlists::Shelves,
     pub dl_house: downloads::HouseQueue,
     pub sleep: Option<sleep::Sleep>,
@@ -275,6 +284,7 @@ impl WetOwl {
             pick: Default::default(),
             played: Default::default(),
             discover: Default::default(),
+            people: Default::default(),
             shelves: Default::default(),
             dl_house: Default::default(),
             sleep: None,
@@ -380,6 +390,9 @@ impl WetOwl {
         if page == Page::Recent && self.page != Page::Recent {
             self.played_stale();
         }
+        if matches!(page, Page::Person { .. }) && page != self.page {
+            self.person_stale();
+        }
         self.page = page;
         cx.notify();
     }
@@ -403,6 +416,11 @@ impl WetOwl {
             Page::Artists => library::artists(self, window, cx),
             Page::Recent => played::view(self, window, cx),
             Page::Discover => discover::view(self, window, cx),
+            Page::People => people::view(self, window, cx),
+            Page::Person { id, .. } => {
+                let id = *id;
+                people::person(self, id, snap, window, cx)
+            }
             Page::Album { .. } | Page::Artist { .. } => library::detail(self, snap, window, cx),
             Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Smart { .. } => music::songs(self, &snap, window, cx).into_any_element(),
             Page::Search(q) => {

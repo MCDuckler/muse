@@ -103,6 +103,7 @@ fn listen(this: &mut WetOwl, playlists: &[wo_house::PlaylistSummary], cx: &mut C
         item("nav-recent".into(), ic("document-open-recent"), "History".into(), Page::Recent, cx).into_any_element(),
         item("nav-downloads".into(), ic("folder-download"), "Downloads".into(), Page::Downloads, cx).into_any_element(),
         item("nav-jam".into(), ic("system-users"), if this.link.jam.is_some() { "Jam · live".into() } else { "Jam".into() }, Page::Jam, cx).into_any_element(),
+        item("nav-people".into(), ic("system-users"), "People".into(), Page::People, cx).into_any_element(),
         crate::playlists::section_head(cx).into_any_element(),
     ];
     this.want_shelves(cx);
