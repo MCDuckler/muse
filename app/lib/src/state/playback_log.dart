@@ -25,6 +25,31 @@ class PlaybackLog {
 
   static List<String> get lines => List.unmodifiable(_lines);
 
+  /// How many notes had been made when the log was last sent up. Null before the first
+  /// send of a run, which carries everything — the lines kept from last time included,
+  /// since "it stopped while nobody was looking" is usually in those.
+  static int? _sentAt;
+
+  /// What to send up now: the lines since the last send, with [context] before them so
+  /// a report still reads on its own. Empty when nothing new has been written: coming
+  /// back to the app with nothing to say used to send the same 240 lines again.
+  static List<String> get unsent {
+    final at = _sentAt;
+    if (at == null) return lines;
+    final fresh = _noted - at;
+    if (fresh <= 0) return const [];
+    final from = (_lines.length - fresh - context).clamp(0, _lines.length);
+    return List.unmodifiable(_lines.sublist(from));
+  }
+
+  static const context = 12;
+
+  /// Where the log is now, to hand to [markSent] once what [unsent] gave has arrived.
+  static int get mark => _noted;
+
+  /// The lines up to [at] arrived.
+  static void markSent(int at) => _sentAt = at;
+
   static Future<void> load() async {
     if (_loaded) return;
     _loaded = true;

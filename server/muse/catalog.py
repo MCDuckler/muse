@@ -137,6 +137,9 @@ def public(t: dict) -> dict:
         "gain_db": t["gain_db"],
         "loudness_lufs": t["loudness_lufs"],
         "bytes": t.get("bytes"),
+        # Which file the stream is, so a phone that kept the bytes it streamed knows
+        # whether they are still this song's (the audio can be replaced).
+        "audio_version": (t.get("sha256") or "")[:12] or None,
         "provider_id": t.get("provider_id"),
         "stream_url": f"/tracks/{t['id']}/stream" if t.get("path") else None,
     }

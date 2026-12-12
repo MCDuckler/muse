@@ -1,5 +1,7 @@
 package dev.muse.muse
 
+import android.content.Context
+import android.net.ConnectivityManager
 import android.webkit.CookieManager
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -181,6 +183,19 @@ class MainActivity : AudioServiceActivity() {
                     "set" -> {
                         Keepalive.set(applicationContext, call.argument<Boolean>("on") == true)
                         result.success(null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+        // Whether the connection costs money: mobile data, a hotspot, a Wi-Fi the person
+        // marked as metered. The system's own answer, not a guess from interface names.
+        MethodChannel(engine.dartExecutor.binaryMessenger, "muse/network")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "metered" -> {
+                        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                            as? ConnectivityManager
+                        result.success(cm?.isActiveNetworkMetered ?: false)
                     }
                     else -> result.notImplemented()
                 }

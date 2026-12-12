@@ -347,11 +347,46 @@ class OfflineStore extends ChangeNotifier {
     unawaited(_work());
   }
 
+  /// Asked before each song is fetched: true holds the rest back until it says
+  /// otherwise — "Download over Wi-Fi only" on mobile data (NetworkCost.holdDownloads,
+  /// after asking the system again). Null: never held.
+  Future<bool> Function()? holdNow;
+
+  /// Songs are waiting for Wi-Fi rather than downloading.
+  bool get waitingForWifi => _waitingForWifi;
+  bool _waitingForWifi = false;
+  Timer? _wifiAgain;
+
+  /// Look again now: the connection, or the setting, may have changed.
+  void tryAgain() {
+    if (!_gone && _queue.isNotEmpty) unawaited(_work());
+  }
+
+  bool _gone = false;
+
   Future<void> _work() async {
     if (_working || _home == null) return;
     _working = true;
     try {
       while (_queue.isNotEmpty) {
+        // A song kept for the flight can wait for the house's Wi-Fi; a data plan
+        // cannot have it back. Held, asked again every half minute, and let go the
+        // moment the answer changes.
+        final hold = holdNow;
+        if (hold != null && await hold()) {
+          if (!_waitingForWifi) {
+            _waitingForWifi = true;
+            notifyListeners();
+          }
+          _wifiAgain?.cancel();
+          _wifiAgain = Timer(const Duration(seconds: 30), tryAgain);
+          break;
+        }
+        if (_waitingForWifi) {
+          _waitingForWifi = false;
+          _wifiAgain?.cancel();
+          notifyListeners();
+        }
         final track = _queue.removeAt(0);
         _current = track;
         _progress = 0;
@@ -498,7 +533,16 @@ class OfflineStore extends ChangeNotifier {
   /// is worse than either answer.
   void stopWaiting() {
     _queue.clear();
+    _wifiAgain?.cancel();
+    _waitingForWifi = false;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _gone = true;
+    _wifiAgain?.cancel();
+    super.dispose();
   }
 }
 
