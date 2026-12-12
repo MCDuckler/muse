@@ -136,6 +136,75 @@ def search_albums(query: str, limit: int = 6) -> list[dict]:
     return out
 
 
+def search_playlists(query: str, limit: int = 6) -> list[dict]:
+    """Other people's playlists, so a search can be answered with a whole list.
+
+    Community playlists first — what people made — then YouTube Music's own featured
+    ones, which are the charts and mood lists. Both are public: opening one needs no
+    sign-in, and neither does keeping a copy of it.
+    """
+    out, seen = [], set()
+    for which in ("community_playlists", "featured_playlists"):
+        if len(out) >= limit:
+            break
+        try:
+            res = _ask(lambda c, w=which: c.search(query, filter=w, limit=limit))
+        except Unavailable:
+            if out:
+                break
+            raise
+        for r in res or []:
+            pid = playlist_id(r.get("browseId") or r.get("playlistId") or "")
+            if not pid or pid in seen:
+                continue
+            seen.add(pid)
+            author = r.get("author")
+            if isinstance(author, list):
+                author = ", ".join(a.get("name", "") for a in author if a.get("name"))
+            elif isinstance(author, dict):
+                author = author.get("name")
+            count = r.get("itemCount")
+            out.append({
+                "playlist_id": pid,
+                "title": r.get("title") or pid,
+                "author": author or None,
+                "count": int(count) if str(count or "").isdigit() else None,
+                "thumbnail": thumbnail_url(r),
+            })
+    return out[:limit]
+
+
+def playlist_preview(remote_id: str, limit: int = 2000) -> dict:
+    """One public playlist, whole, in one request: its name, who made it, its picture
+    and its songs — for looking at before keeping a copy."""
+    pid = playlist_id(remote_id)
+    try:
+        data = _ask(lambda c: c.get_playlist(pid, limit=limit)) or {}
+    except Unavailable:
+        raise
+    except Exception as e:                        # noqa: BLE001
+        raise Unavailable(f"YouTube Music would not open that playlist: {e}") from e
+    author = data.get("author")
+    if isinstance(author, dict):
+        author = author.get("name")
+    elif isinstance(author, list):
+        author = ", ".join(a.get("name", "") for a in author if a.get("name"))
+    tracks = []
+    for raw in data.get("tracks") or []:
+        t = _playlist_track(raw)
+        if t:
+            tracks.append({**t, "image": cover_for(raw, t["video_id"])})
+    return {
+        "remote_id": pid,
+        "name": (data.get("title") or "").strip() or pid,
+        "owner": author or None,
+        "image": thumbnail_url(data, 544),
+        "count": data.get("trackCount"),
+        "url": f"https://music.youtube.com/playlist?list={pid}",
+        "tracks": tracks,
+    }
+
+
 def search_artists(query: str, limit: int = 4) -> list[dict]:
     res = _ask(lambda c: c.search(query, filter="artists", limit=limit))
     out = []

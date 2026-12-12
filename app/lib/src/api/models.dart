@@ -1360,6 +1360,8 @@ class Found {
     this.album,
     this.url,
     this.year,
+    this.provider,
+    this.playlistId,
   });
 
   /// song, album or artist.
@@ -1396,7 +1398,15 @@ class Found {
   final String? url;
   final String? year;
 
+  /// For somebody else's playlist: the service a copy of it is kept from — YouTube
+  /// Music's playlists are YouTube's — and the copy, once there is one.
+  final String? provider;
+  final int? playlistId;
+
   bool get isSong => kind == 'song';
+
+  /// A playlist on another service rather than one of the library's own.
+  bool get isRemotePlaylist => kind == 'playlist' && place != 'library';
 
   /// Something that plays: a song, or an ordinary YouTube video kept as its sound.
   bool get plays => kind == 'song' || kind == 'video';
@@ -1421,7 +1431,65 @@ class Found {
         album: j['album'] as String?,
         url: j['url'] as String?,
         year: j['year']?.toString(),
+        provider: j['provider'] as String?,
+        playlistId: (j['playlist_id'] as num?)?.toInt(),
       );
+}
+
+/// Somebody else's playlist, opened: its songs, and whether a copy of it is already
+/// in the library.
+class FoundPlaylist {
+  const FoundPlaylist({
+    required this.provider,
+    required this.remoteId,
+    required this.name,
+    this.owner,
+    this.image,
+    this.coverUrl,
+    this.url,
+    this.savedId,
+    this.savedAt,
+    this.tracks = const [],
+  });
+
+  final String provider;
+  final String remoteId;
+  final String name;
+  final String? owner;
+
+  /// The picture as the other service serves it, for the copy to keep.
+  final String? image;
+
+  /// The same picture through this server, for drawing.
+  final String? coverUrl;
+  final String? url;
+
+  /// The copy in the library, when there is one, and when it was last read again.
+  final int? savedId;
+  final DateTime? savedAt;
+  final List<Found> tracks;
+
+  bool get isSaved => savedId != null;
+
+  factory FoundPlaylist.fromJson(Map<String, dynamic> j) {
+    final saved = j['saved'] as Map<String, dynamic>?;
+    return FoundPlaylist(
+      provider: j['provider'] as String? ?? 'youtube',
+      remoteId: '${j['remote_id']}',
+      name: j['name'] as String? ?? '',
+      owner: j['owner'] as String?,
+      image: j['image'] as String?,
+      coverUrl: j['cover_url'] as String?,
+      url: j['url'] as String?,
+      savedId: (saved?['id'] as num?)?.toInt(),
+      savedAt: saved?['last_synced_at'] is String
+          ? DateTime.tryParse(saved!['last_synced_at'] as String)
+          : null,
+      tracks: ((j['tracks'] ?? const []) as List)
+          .map((e) => Found.fromJson(e as Map<String, dynamic>))
+          .toList(),
+    );
+  }
 }
 
 /// A record somebody found, opened: what is on it, before any of it is added.

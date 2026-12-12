@@ -18,7 +18,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote
 
-from . import catalog, db, sources, spotify, ytm
+from . import catalog, db, linked, sources, spotify, ytm
 
 log = logging.getLogger("muse.search")
 
@@ -316,6 +316,66 @@ def _ytm_albums(q: str, limit: int) -> list[dict]:
     return out
 
 
+def _remote_playlist_hit(place: str, provider: str, p: dict, saved: dict) -> dict:
+    """Somebody else's playlist, as a row: opened, it is read; saved, it is a copy of
+    yours that can be refreshed from where it came from."""
+    count = p.get("count")
+    bits = [p.get("author"), f"{count} songs" if count else None]
+    return {
+        "kind": "playlist", "place": place, "id": p["remote_id"],
+        "title": p["title"],
+        "subtitle": " · ".join(b for b in ("Album" if p.get("is_album") else "Playlist",
+                                           *bits) if b),
+        "cover_url": _art(p.get("thumbnail")),
+        "tracks": count,
+        # Which linked service mirrors it — YouTube Music's playlists are YouTube's.
+        "provider": provider,
+        "known": p["remote_id"] in saved,
+        "playlist_id": saved.get(p["remote_id"]),
+    }
+
+
+def _saved_remote(user_id: int, provider: str) -> dict[str, int]:
+    return {r["remote_id"]: r["id"] for r in db.all_(
+        "select remote_id, id from playlists where owner_id=%s and kind=%s "
+        "and remote_id is not null", (user_id, provider))}
+
+
+def _ytm_playlists(user_id: int, q: str, limit: int) -> list[dict]:
+    saved = _saved_remote(user_id, "youtube")
+    return [_remote_playlist_hit("ytmusic", "youtube",
+                                 {**p, "remote_id": p["playlist_id"]}, saved)
+            for p in ytm.search_playlists(q, limit=limit)]
+
+
+def _soundcloud_playlists(user_id: int, q: str, limit: int) -> list[dict]:
+    saved = _saved_remote(user_id, "soundcloud")
+    return [_remote_playlist_hit("soundcloud", "soundcloud", p, saved)
+            for p in linked.search_soundcloud_playlists(q, limit=limit)]
+
+
+_SC_SET = re.compile(r"soundcloud\.com/[^/\s]+/sets/[^/\s?#]+")
+_YT_LIST = re.compile(r"(?:youtube\.com|youtu\.be)/\S*[?&]list=([A-Za-z0-9_-]{10,})")
+
+
+def _pasted_playlist(user_id: int, q: str) -> list[dict]:
+    """A playlist link, answered with that playlist and nothing else."""
+    if m := _YT_LIST.search(q):
+        p = ytm.playlist_preview(m.group(1), limit=1)
+        return [_remote_playlist_hit("ytmusic", "youtube", {
+            "remote_id": p["remote_id"], "title": p["name"], "author": p["owner"],
+            "count": p["count"], "thumbnail": p["image"]},
+            _saved_remote(user_id, "youtube"))]
+    if m := _SC_SET.search(q):
+        remote = linked.public_remote_id("soundcloud", "https://" + m.group(0))
+        p = linked.preview("soundcloud", remote)
+        return [_remote_playlist_hit("soundcloud", "soundcloud", {
+            "remote_id": remote, "title": p["name"], "author": p["owner"],
+            "count": p["count"], "thumbnail": p["image"]},
+            _saved_remote(user_id, "soundcloud"))]
+    return []
+
+
 def _ytm_artists(q: str, limit: int) -> list[dict]:
     return [{
         "kind": "artist", "place": "ytmusic", "id": r["browse_id"],
@@ -513,6 +573,12 @@ def everything(cfg, user_id: int, q: str, *, where: str = "all", kind: str = "al
 
     # A link is not a question. Somebody who pastes one wants that video, not whatever
     # a search for the text of its address turns up.
+    if (_YT_LIST.search(q) and not ytm.video_id_in(q)) or _SC_SET.search(q):
+        hit, error = _safely(lambda: _pasted_playlist(user_id, q))
+        place = "soundcloud" if _SC_SET.search(q) else "youtube"
+        return {"items": hit,
+                "notes": {place: error} if error else
+                         ({} if hit else {place: "That link did not lead to a playlist"})}
     if ytm.video_id_in(q):
         hit, error = _safely(lambda: [h for h in [_pasted(q)] if h])
         return {"items": hit,
@@ -543,6 +609,12 @@ def everything(cfg, user_id: int, q: str, *, where: str = "all", kind: str = "al
             jobs["ytmusic:album"] = lambda: _ytm_albums(q, 5)
         if "artist" in kinds:
             jobs["ytmusic:artist"] = lambda: _ytm_artists(q, 3)
+        if "playlist" in kinds:
+            jobs["ytmusic:playlist"] = lambda: _ytm_playlists(
+                user_id, q, each if kind == "playlist" else 4)
+    if "soundcloud" in places and "playlist" in kinds:
+        jobs["soundcloud:playlist"] = lambda: _soundcloud_playlists(
+            user_id, q, min(each, 10) if kind == "playlist" else 3)
     if "youtube" in places and "video" in kinds:
         # A handful beside everything else; the screen, when they are what was asked for.
         jobs["youtube:video"] = lambda: _yt_videos(

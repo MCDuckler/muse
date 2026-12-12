@@ -70,6 +70,9 @@ sudo apt install ffmpeg        # Debian, Ubuntu
 POST /auth/login            user, password, device  -> bearer token (rate limited)
 GET  /me
 GET  /search?q=             local catalog + YouTube Music, remote hits flagged `known`
+GET  /linked/{youtube|soundcloud}/playlist?remote_id=   a found playlist, read but not kept
+POST /linked/{provider}/sync         save a copy (public lists need no linked account)
+POST /linked/playlists/{id}/resync   read a saved copy again from its original
 POST /tracks/resolve        {query|video_id} -> 200 if cached, 202 if newly queued
 GET  /tracks/{id}
 GET  /tracks/{id}/stream    Range, ETag, immutable
