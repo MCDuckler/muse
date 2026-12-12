@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lyrics
@@ -70,6 +71,7 @@ import dance.duckduck.wetowl.core.Track
 import dance.duckduck.wetowl.core.addFound
 import dance.duckduck.wetowl.core.foundAlbum
 import dance.duckduck.wetowl.core.searchEverything
+import dance.duckduck.wetowl.core.takeFound
 import dance.duckduck.wetowl.ui.theme.RoundButton
 import dance.duckduck.wetowl.ui.theme.well
 import kotlinx.coroutines.delay
@@ -233,10 +235,13 @@ private fun FoundRow(f: Found, onTaken: (Track) -> Unit = {}, onUsed: () -> Unit
         when (f.kind) {
             "artist" -> go.artist(f.title)
             "label" -> go.open("bandcamp?url=${Uri.encode(f.id)}&name=${Uri.encode(f.title)}")
-            "playlist" -> f.id.toIntOrNull()?.let(go::playlist)
+            // One of yours opens as itself; somebody else's opens to be looked at, with a
+            // copy of it a tap away.
+            "playlist" -> if (f.place == "library") f.id.toIntOrNull()?.let(go::playlist)
+                else go.open("found-album?place=${f.place}&id=${Uri.encode(f.id)}&kind=playlist")
             "folder" -> f.id.toIntOrNull()?.let { go.open("folder/$it") }
             "album" -> if (f.place == "library") go.album(f.title, f.subtitle)
-                else go.open("found-album?place=${f.place}&id=${Uri.encode(f.id)}")
+                else go.open("found-album?place=${f.place}&id=${Uri.encode(f.id)}&kind=album")
             else -> playFound(store, f)
         }
     }.padding(horizontal = 18.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -278,16 +283,19 @@ private fun FoundRow(f: Found, onTaken: (Track) -> Unit = {}, onUsed: () -> Unit
     menuFor?.let { SongSheet(it, onDismiss = { menuFor = null }) }
 }
 
-/** A record found somewhere else, opened: what is on it, to play or take in whole. */
+/** Where a whole list can be kept as a copy that follows the original. */
+private val KEEPABLE = setOf("ytmusic", "soundcloud", "bandcamp")
+
+/** A record or a playlist found somewhere else, opened: what is on it, to play, take in, or keep a copy of. */
 @Composable
-fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues) {
+fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues, kind: String = "album") {
     val store = LocalStore.current
     var a by remember { mutableStateOf<FoundAlbum?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var taking by remember { mutableStateOf(false) }
     LaunchedEffect(place, id, attempt) {
-        try { a = store.api.foundAlbum(place, id); error = null } catch (e: ApiError) { error = e.message }
+        try { a = store.api.foundAlbum(place, id, kind); error = null } catch (e: ApiError) { error = e.message }
     }
     val al = a
     Box(Modifier.fillMaxSize()) {
@@ -306,7 +314,7 @@ fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues) {
                 item {
                     CollectionHead(store.api.absolute(al.coverUrl), al.title,
                         listOfNotNull(al.artist, al.year, "${al.tracks.size} songs", PLACE_NAMES[place]).joinToString(" · "),
-                        kicker = "Record",
+                        kicker = if (kind == "playlist") "Playlist" else "Record",
                         onPlay = { taking = true; store.launch { try { store.play(takeAll(), 0, al.title) } finally { taking = false } } },
                         onShuffle = { taking = true; store.launch { try { store.play(takeAll().shuffled(), 0, al.title) } finally { taking = false } } },
                         playEnabled = !taking && al.tracks.isNotEmpty(),
@@ -317,6 +325,20 @@ fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues) {
                                     try {
                                         val got = takeAll()
                                         store.playback.notes.tryEmit("Taking in ${got.size} songs from ${al.title}")
+                                    } finally { taking = false }
+                                }
+                            }, size = 52.dp, enabled = !taking)
+                            // A copy among your playlists that follows the original: "Sync
+                            // now" in its menu reads it again from there. Pressed again
+                            // here, it refreshes the copy you have rather than making another.
+                            if (place in KEEPABLE) RoundButton(Icons.Rounded.LibraryAdd, "Save a copy to your playlists", {
+                                taking = true
+                                store.launch {
+                                    try {
+                                        store.api.takeFound(place, id, kind, al.title.ifBlank { null })
+                                        store.playback.notes.tryEmit("Saving “${al.title}” to your playlists — it follows the original")
+                                        delay(4000)
+                                        store.refreshPlaylists()
                                     } finally { taking = false }
                                 }
                             }, size = 52.dp, enabled = !taking)

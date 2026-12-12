@@ -151,9 +151,21 @@ suspend fun Api.searchEverything(q: String, where: String, kind: String, lyrics:
     return o.arr("items").objects(Found::from).distinctBy { Triple(it.kind, it.place, it.id) } to notes
 }
 
-suspend fun Api.foundAlbum(place: String, id: String): FoundAlbum {
-    val o = obj("GET", "/search/album", mapOf("place" to place, "id" to id))
+suspend fun Api.foundAlbum(place: String, id: String, kind: String = "album"): FoundAlbum {
+    val o = obj("GET", "/search/album", mapOf("place" to place, "id" to id, "kind" to kind))
     return FoundAlbum(o.str("title") ?: "", o.str("artist"), o.str("year"), o.str("cover_url"), o.arr("tracks").objects(Found::from).distinctBy { Triple(it.kind, it.place, it.id) })
+}
+
+/**
+ * A whole list found somewhere else — a YouTube Music playlist, a SoundCloud set, a record —
+ * kept as a playlist of yours. It is a copy that follows the original: syncing it later reads
+ * it again from there. Taking one you already have refreshes that copy rather than making a
+ * second. The house does it in the background; the list shows up in a moment.
+ */
+suspend fun Api.takeFound(place: String, id: String, kind: String, title: String?) {
+    raw("POST", "/search/take", json = buildJsonObject {
+        put("place", place); put("id", id); put("kind", kind); title?.let { put("title", it) }
+    })
 }
 
 /** One row of a search taken into the house, wherever it was found. */

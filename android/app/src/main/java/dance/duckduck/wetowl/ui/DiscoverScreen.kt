@@ -114,9 +114,10 @@ fun DiscoverScreen(bottom: PaddingValues) {
     LaunchedEffect(attempt, tick) {
         try { page = store.api.discover(); error = null } catch (e: ApiError) { error = e.message }
     }
-    // Lists still being made: asked again until they are.
+    // Lists still being made: asked again until they are — while somebody is looking.
+    val inFront = rememberInFront()
     LaunchedEffect(page?.building) {
-        if (page?.building == true) { delay(8000); attempt++ }
+        if (page?.building == true) { delay(8000); inFront(); attempt++ }
     }
     // What was in view counts as seen — said once the page has been open a moment.
     LaunchedEffect(page?.feed) {

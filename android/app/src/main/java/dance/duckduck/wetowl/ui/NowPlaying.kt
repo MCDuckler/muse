@@ -392,8 +392,12 @@ fun WaveBar(trackId: Int, value: Float, loading: Boolean, modifier: Modifier = M
     val look by store.prefs.liveChoice("np_seekbar", "wave").collectAsState()
     val peaks = shapes[trackId]
     // The squiggle's wave travels while the music plays and flattens out when it stops.
-    val swell by animateFloatAsState(if (playing && look == "squiggle") 1f else 0f, androidx.compose.animation.core.tween(400), label = "swell")
-    val phase = if (look == "squiggle") androidx.compose.animation.core.rememberInfiniteTransition(label = "squiggle")
+    // Paused (flat, once it has settled), in Battery Saver or with animations off it does not
+    // run at all: a wave nobody can see move was still a redraw every frame.
+    val still = rememberStillness()
+    val waving = playing && look == "squiggle" && !still
+    val swell by animateFloatAsState(if (waving) 1f else 0f, androidx.compose.animation.core.tween(400), label = "swell")
+    val phase = if (look == "squiggle" && (waving || swell > 0f)) androidx.compose.animation.core.rememberInfiniteTransition(label = "squiggle")
         .animateFloat(0f, (2 * Math.PI).toFloat(), androidx.compose.animation.core.infiniteRepeatable(
             // Slow: a wave a little over three seconds long, under the music rather than racing it.
             androidx.compose.animation.core.tween(3400, easing = androidx.compose.animation.core.LinearEasing)), label = "phase")

@@ -28,6 +28,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Who is signed in, and what the app holds about them between screens. */
@@ -62,7 +65,8 @@ class Store(context: Context, val api: Api = Api(cacheDir = java.io.File(context
     val eq by lazy { dance.duckduck.wetowl.player.Eq(prefs) }
 
     val playback: Playback by lazy {
-        Playback(context, api, offline.dataSource, isKept = offline::hasWhole, saverNow = ::saverNow) { id -> prefs.activeQueue = id }.also { p ->
+        Playback(context, api, offline.dataSource, isKept = offline::hasWhole, saverNow = ::saverNow,
+            onPhone = { id -> id in offline.onPhone.value }) { id -> prefs.activeQueue = id }.also { p ->
             // The tone controls follow the player's sound wherever it goes.
             p.exo.addListener(object : androidx.media3.common.Player.Listener {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) = eq.attach(audioSessionId)
@@ -222,6 +226,7 @@ class Store(context: Context, val api: Api = Api(cacheDir = java.io.File(context
     }
 
     fun signOut() {
+        eventsWatch?.cancel()
         events.stop()
         doorWatch?.cancel()
         door?.signedIn(false)
@@ -236,9 +241,37 @@ class Store(context: Context, val api: Api = Api(cacheDir = java.io.File(context
         queues.value = emptyList()
     }
 
+    private var eventsWatch: kotlinx.coroutines.Job? = null
+
+    /**
+     * The event stream, held open while somebody is looking or something is playing.
+     *
+     * It used to stay open for as long as the app was signed in: a phone in a pocket,
+     * nothing playing, kept a connection up with a keepalive every twenty seconds and
+     * reconnected it every time the phone's sleep dropped it — the radio woken over and
+     * over for news nobody would see. A minute after the app goes out of sight with
+     * nothing playing it closes, like the door (door/Door.kt); coming back opens it, and
+     * [Events.connected] reads again whatever changed meanwhile.
+     */
+    private fun watchEvents() {
+        eventsWatch?.cancel()
+        if (Build.FINGERPRINT == "robolectric") { events.start(); return }
+        val front = androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.currentStateFlow
+            .map { it.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) }
+        val sounding = playback.now.map { it.playing || it.buffering }
+        eventsWatch = scope.launch {
+            kotlinx.coroutines.flow.combine(front, sounding) { f, p -> f || p }
+                .distinctUntilChanged()
+                .collectLatest { wanted ->
+                    if (wanted) events.start()
+                    else { kotlinx.coroutines.delay(60_000); events.stop() }
+                }
+        }
+    }
+
     /** After signing in, and on every launch signed in: everything the first screens need. */
     fun start() {
-        events.start()
+        watchEvents()
         updateWatch?.cancel()
         updateWatch = scope.launch {
             while (true) {

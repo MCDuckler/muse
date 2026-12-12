@@ -296,10 +296,12 @@ internal fun Shell() {
                 composable("bandcamp-record?url={url}", listOf(
                     navArgument("url") { type = NavType.StringType; defaultValue = "" },
                 )) { BandcampRecordScreen(it.arguments?.getString("url") ?: "", bottom) }
-                composable("found-album?place={place}&id={id}", listOf(
+                composable("found-album?place={place}&id={id}&kind={kind}", listOf(
                     navArgument("place") { type = NavType.StringType; defaultValue = "" },
                     navArgument("id") { type = NavType.StringType; defaultValue = "" },
-                )) { FoundAlbumScreen(it.arguments?.getString("place") ?: "", it.arguments?.getString("id") ?: "", bottom) }
+                    navArgument("kind") { type = NavType.StringType; defaultValue = "album" },
+                )) { FoundAlbumScreen(it.arguments?.getString("place") ?: "", it.arguments?.getString("id") ?: "", bottom,
+                    kind = it.arguments?.getString("kind") ?: "album") }
                 composable("stats") { StatsScreen(bottom) }
                 composable("notforme") { NotForMeScreen(bottom) }
                 composable("artist?name={name}&act={act}", listOf(
