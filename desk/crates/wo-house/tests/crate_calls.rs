@@ -94,3 +94,26 @@ fn a_listen_goes_to_the_house_as_its_route_takes_it() {
     assert_eq!(a[1].2, json!({"track_id": 12, "ms_played": 190000, "completed": true, "started_at": 1765500000.5}),
                "nothing said is left out, not sent as null");
 }
+
+#[test]
+fn the_diary_spotify_and_made_lists_as_the_routes_take_them() {
+    let (server, asked) = fake(vec![
+        ("GET", "/scrobbling", json!({"listenbrainz": {"connected": true, "name": "joe_lb", "sent": 12, "owed": 3, "last_sent": null, "error": null}})),
+        ("PUT", "/scrobbling/listenbrainz", json!({"listenbrainz": {"connected": true, "name": "joe_lb", "sent": 0, "owed": 40}, "history": 40})),
+        ("GET", "/spotify/account", json!({"configured": true, "reason": null, "account": {"display_name": "Joe", "needs_relink": true, "missing_scopes": ["user-top-read"]}})),
+        ("GET", "/spotify/authorize", json!({"url": "https://accounts.spotify.com/authorize?x=1"})),
+        ("GET", "/discover/lists", json!({"items": [{"slug": "lb:weekly-exploration", "name": "Weekly Exploration", "blurb": "b", "tracks": [track(5, "Five")]}], "building": false})),
+    ]);
+    let h = House::new(Session { server, token: "t".into(), user: None });
+    let d = h.diary().unwrap();
+    assert_eq!((d.connected, d.name.as_deref(), d.sent, d.owed), (true, Some("joe_lb"), 12, 3));
+    let (d, history) = h.connect_diary("tok").unwrap();
+    assert_eq!((d.owed, history), (40, 40));
+    let sp = h.spotify().unwrap();
+    assert!(sp.linked && sp.needs_relink && sp.name.as_deref() == Some("Joe"));
+    assert!(h.spotify_authorize().unwrap().starts_with("https://accounts.spotify.com/"));
+    let lists = h.made_lists().unwrap();
+    assert_eq!((lists[0].slug.as_str(), lists[0].tracks[0].id), ("lb:weekly-exploration", 5));
+    let a = asked.lock().unwrap();
+    assert_eq!((a[1].0.as_str(), a[1].1.as_str(), a[1].2.clone()), ("PUT", "/scrobbling/listenbrainz", json!({"token": "tok"})));
+}

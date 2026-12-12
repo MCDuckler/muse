@@ -60,6 +60,12 @@ impl<T> Paged<T> {
 #[derive(Default)]
 pub struct Lib {
     pub home: Load<Vec<PickSection>>,
+    /// The lists the house made overnight (this week's finds, the mixes, ListenBrainz's).
+    pub made: Load<Vec<wo_house::MadeList>>,
+    /// The listening diary and the Spotify link, for the settings.
+    pub diary: Load<wo_house::Diary>,
+    pub spotify: Load<wo_house::SpotifyLink>,
+    pub diary_field: Option<gpui::Entity<lumen_ui::input::TextInput>>,
     pub recent: Load<Vec<Record>>,
     /// The hearts: the records' ids, and the playlist that keeps them.
     pub favs: HashSet<i64>,
@@ -153,6 +159,9 @@ impl WetOwl {
     fn want_home(&mut self, cx: &mut Context<Self>) {
         if self.lib.home.idle() && self.ask_house(cx, |h| h.home(), |this, r| this.lib.home = r.map_or_else(Load::Err, Load::Ok)) {
             self.lib.home = Load::Busy;
+        }
+        if self.lib.made.idle() && self.ask_house(cx, |h| h.made_lists(), |this, r| this.lib.made = r.map_or_else(Load::Err, Load::Ok)) {
+            self.lib.made = Load::Busy;
         }
         if self.lib.recent.idle() && self.ask_house(cx, |h| h.history(), |this, r| this.lib.recent = r.map(|t| t.iter().map(Record::from_house).collect()).map_or_else(Load::Err, Load::Ok)) {
             self.lib.recent = Load::Busy;
@@ -459,6 +468,30 @@ pub fn listen_now(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) 
         }
         Load::Busy | Load::Idle => col = col.child(dim("The house is picking…", 13.)),
         Load::Err(e) => col = col.child(dim(format!("No picks: {e}"), 13.)),
+    }
+    // the lists the house made overnight: each a shelf, played as that list
+    if let Load::Ok(made) = this.lib.made.clone() {
+        for (li, l) in made.iter().enumerate() {
+            let recs: Vec<Record> = l.tracks.iter().map(Record::from_house).collect();
+            if recs.is_empty() {
+                continue;
+            }
+            let mut cards = vec![];
+            for (i, r) in recs.iter().take(24).enumerate() {
+                let art = this.rec_cover(r, 156., 8.);
+                let (name, all, slug, r2) = (l.name.clone(), recs.clone(), l.slug.clone(), r.clone());
+                cards.push(
+                    card(SharedString::from(format!("made-{li}-{i}")), art, r.title.clone(), r.artist.clone(), 168.)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.play_from_source(name.clone(), all.clone(), i, false, Source::new("made_list", Some(&slug)));
+                            cx.notify();
+                        }))
+                        .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.record_menu(r2.clone(), None, e.position, window, cx)))
+                        .into_any_element(),
+                );
+            }
+            col = col.child(shelf(&format!("made-{li}"), &l.name, (!l.blurb.is_empty()).then(|| l.blurb.clone()), cards));
+        }
     }
     // played lately
     if let Some(recent) = this.lib.recent.ok().cloned()

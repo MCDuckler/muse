@@ -270,6 +270,49 @@ pub struct PickSection {
     pub items: Vec<Pick>,
 }
 
+/// A list the house made for this person overnight (GET /discover/lists): this week's
+/// finds, a daily mix, the radar, ListenBrainz's lists (`lb:…`) and the rest.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct MadeList {
+    pub slug: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub blurb: String,
+    #[serde(default)]
+    pub tracks: Vec<Track>,
+}
+
+/// Where the listening diary stands (GET /scrobbling): ListenBrainz connected, as whom,
+/// and how many listens went or wait.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Diary {
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub sent: i64,
+    #[serde(default)]
+    pub owed: i64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// The Spotify link (GET /spotify/account): whom, and whether it was made before Spotify
+/// was asked what somebody plays there (then only linking again asks).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct SpotifyLink {
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub linked: bool,
+    #[serde(default)]
+    pub needs_relink: bool,
+}
+
 /// An album on the house (GET /library/albums).
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct AlbumSummary {
@@ -1251,6 +1294,69 @@ impl House {
             sections: Vec<PickSection>,
         }
         Ok(self.json::<H>("/recommend/home")?.sections)
+    }
+
+    /// The lists the house made for this person, in its order.
+    pub fn made_lists(&self) -> Result<Vec<MadeList>> {
+        #[derive(Deserialize)]
+        struct L {
+            #[serde(default)]
+            items: Vec<MadeList>,
+        }
+        Ok(self.json::<L>("/discover/lists")?.items)
+    }
+
+    /// Where the listening diary stands.
+    pub fn diary(&self) -> Result<Diary> {
+        #[derive(Deserialize)]
+        struct S {
+            #[serde(default)]
+            listenbrainz: Diary,
+        }
+        Ok(self.json::<S>("/scrobbling")?.listenbrainz)
+    }
+
+    /// Connects ListenBrainz with a user token (listenbrainz.org/settings): checked by the
+    /// house first. What was played here before goes to it too; the count of those comes back.
+    pub fn connect_diary(&self, token: &str) -> Result<(Diary, i64)> {
+        let mut r = self
+            .agent
+            .put(format!("{}/scrobbling/listenbrainz", self.session.server))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Authorization", &format!("Bearer {}", self.session.token))
+            .send_json(serde_json::json!({ "token": token }))?;
+        let status = r.status().as_u16();
+        let v: serde_json::Value = r.body_mut().read_json().unwrap_or(serde_json::Value::Null);
+        if status >= 300 {
+            let why = v.get("detail").and_then(|d| d.as_str()).map(str::to_owned).unwrap_or_else(|| format!("the house said {status}"));
+            return Err(Error::Said(status, why));
+        }
+        let d: Diary = serde_json::from_value(v.get("listenbrainz").cloned().unwrap_or_default()).map_err(|e| Error::Net(e.to_string()))?;
+        Ok((d, v.get("history").and_then(|h| h.as_i64()).unwrap_or(0)))
+    }
+
+    pub fn disconnect_diary(&self) -> Result<()> {
+        self.send("DELETE", "/scrobbling/listenbrainz", None).map(|_| ())
+    }
+
+    /// The Spotify link as it stands.
+    pub fn spotify(&self) -> Result<SpotifyLink> {
+        let v: serde_json::Value = self.json("/spotify/account")?;
+        let acc = v.get("account").filter(|a| !a.is_null());
+        Ok(SpotifyLink {
+            configured: v.get("configured").and_then(|c| c.as_bool()).unwrap_or(false),
+            name: acc.and_then(|a| a.get("display_name")).and_then(|n| n.as_str()).map(str::to_owned),
+            linked: acc.is_some(),
+            needs_relink: acc.and_then(|a| a.get("needs_relink")).and_then(|n| n.as_bool()).unwrap_or(false),
+        })
+    }
+
+    /// Where to send the browser to link Spotify (again).
+    pub fn spotify_authorize(&self) -> Result<String> {
+        let v: serde_json::Value = self.json("/spotify/authorize")?;
+        v.get("url").and_then(|u| u.as_str()).map(str::to_owned).ok_or_else(|| Error::Net("no link came back".into()))
     }
 
     /// The albums, `sort` name/artist/added/year; `q` narrows them.

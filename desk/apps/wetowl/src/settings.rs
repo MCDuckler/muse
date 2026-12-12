@@ -113,6 +113,113 @@ const GREY: u32 = 0x8e8e93;
 const TEAL: u32 = 0x30b0c7;
 const INDIGO: u32 = 0x5856d6;
 
+impl WetOwl {
+    /// The token typed into the settings, sent to the house to connect ListenBrainz.
+    fn connect_diary(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.lib.diary_field.clone() else { return };
+        let token = field.read(cx).text().trim().to_owned();
+        if token.is_empty() {
+            return;
+        }
+        self.toast("Connecting ListenBrainz…");
+        self.ask_house_cx(cx, move |h| h.connect_diary(&token), move |this, r, cx| match r {
+            Ok((d, history)) => {
+                field.update(cx, |f, cx| f.set_text("", cx));
+                this.toast(if history > 0 { format!("ListenBrainz connected: {history} earlier listens on their way") } else { "ListenBrainz connected".to_string() });
+                this.lib.diary = Load::Ok(d);
+            }
+            Err(e) => this.toast(format!("Not connected: {e}")),
+        });
+    }
+}
+
+/// The Listening group: ListenBrainz (a token pasted in, or who it writes for and how far
+/// it has got) and Spotify (linked, or linked before it was asked what is played there).
+fn listening(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> Div {
+    if this.lib.diary.idle() && this.ask_house(cx, |h| h.diary(), |this, r| this.lib.diary = r.map_or_else(Load::Err, Load::Ok)) {
+        this.lib.diary = Load::Busy;
+    }
+    if this.lib.spotify.idle() && this.ask_house(cx, |h| h.spotify(), |this, r| this.lib.spotify = r.map_or_else(Load::Err, Load::Ok)) {
+        this.lib.spotify = Load::Busy;
+    }
+    let field = match this.lib.diary_field.clone() {
+        Some(f) => f,
+        None => {
+            let f = cx.new(|cx| lumen_ui::input::TextInput::new("", "Paste your user token", cx).secret());
+            cx.subscribe_in(&f, window, |this: &mut WetOwl, _, ev: &lumen_ui::input::InputEvent, _, cx| {
+                if matches!(ev, lumen_ui::input::InputEvent::Submit) {
+                    this.connect_diary(cx);
+                }
+                cx.notify();
+            })
+            .detach();
+            this.lib.diary_field = Some(f.clone());
+            f
+        }
+    };
+    let lb = match this.lib.diary.clone() {
+        Load::Ok(d) if d.connected => {
+            let hint = match (&d.error, d.owed) {
+                (Some(e), _) => format!("{} sent · not sending: {e}", d.sent),
+                (None, 0) => format!("{} listens sent", d.sent),
+                (None, n) => format!("{} sent · {n} on their way", d.sent),
+            };
+            row(
+                "media-record",
+                ORANGE,
+                format!("ListenBrainz: {}", d.name.unwrap_or_else(|| "connected".into())),
+                hint,
+                button("st-lb-off", None, "Disconnect").on_click(cx.listener(|this, _, _, cx| {
+                    this.ask_house(cx, |h| h.disconnect_diary(), |this, r| match r {
+                        Ok(()) => this.lib.diary = Load::Idle,
+                        Err(e) => this.toast(format!("Not disconnected: {e}")),
+                    });
+                })),
+            )
+        }
+        Load::Err(e) => row("media-record", GREY, "ListenBrainz", format!("Not known: {e}"), div()),
+        _ => row(
+            "media-record",
+            ORANGE,
+            "ListenBrainz",
+            "A diary of what you play; weekly lists from it",
+            div()
+                .flex()
+                .gap(px(8.))
+                .child(div().w(px(220.)).h(px(28.)).child(field))
+                .child(button("st-lb-on", None, "Connect").on_click(cx.listener(|this, _, _, cx| this.connect_diary(cx))))
+                .child(button("st-lb-get", None, "Get Token").on_click(|_, _, cx| cx.open_url("https://listenbrainz.org/settings/"))),
+        ),
+    };
+    let link_spotify = |label: &'static str| {
+        button(SharedString::from(format!("st-sp-{label}")), None, label).on_click(cx.listener(|this, _, _, cx| {
+            this.ask_house_cx(cx, |h| h.spotify_authorize(), |this, r, cx| match r {
+                Ok(url) => {
+                    cx.open_url(&url);
+                    this.toast("Finish in the browser, then come back".to_string());
+                    this.lib.spotify = Load::Idle;
+                }
+                Err(e) => this.toast(format!("No link: {e}")),
+            });
+        }))
+    };
+    let sp = match this.lib.spotify.clone() {
+        Load::Ok(s) if !s.configured => row("audio-x-generic", GREY, "Spotify", "The house has no Spotify app set up", div()),
+        Load::Ok(s) if s.linked && s.needs_relink => row(
+            "audio-x-generic",
+            GREEN,
+            format!("Spotify: {}", s.name.unwrap_or_default()),
+            "Linked before WetOwl asked what you play there: link again for your top artists and songs",
+            link_spotify("Link Again"),
+        ),
+        Load::Ok(s) if s.linked => row("audio-x-generic", GREEN, format!("Spotify: {}", s.name.unwrap_or_default()), "What you play there counts for your picks", div()),
+        Load::Ok(_) => row("audio-x-generic", GREEN, "Spotify", "Not linked", link_spotify("Link")),
+        Load::Err(e) => row("audio-x-generic", GREY, "Spotify", format!("Not known: {e}"), div()),
+        _ => row("audio-x-generic", GREY, "Spotify", "…", div()),
+    };
+    group("Listening", vec![lb, sp])
+}
+
 pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     let (fade, prefs, house, audio, level) = {
         let d = lock(&this.desk);
@@ -280,6 +387,12 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
     }
     if !devs.is_empty() {
         col = col.child(group("Devices", devs).child(div().px(px(10.)).child(dim("Forgetting a device signs it out of the house.", 11.))));
+    }
+
+    // listening: the diary kept elsewhere, and what Spotify knows is played there — both
+    // feed the house's picks (ListenBrainz's own lists, the taste)
+    if house.is_some() {
+        col = col.child(listening(this, window, cx));
     }
 
     // account
