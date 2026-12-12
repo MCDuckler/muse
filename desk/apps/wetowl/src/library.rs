@@ -662,7 +662,7 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
     }
     // the tiles stretch to fill the row (the sidebar, the window's insets and the row's
     // padding taken off)
-    let w = window.viewport_size().width.as_f32() - lumen_ui::theme::SIDEBAR_W - 3. * lumen_ui::theme::INSET - 44.;
+    let w = window.viewport_size().width.as_f32() - if this.sidebar_shown() { lumen_ui::theme::SIDEBAR_W } else { 0. } - 3. * lumen_ui::theme::INSET - 44.;
     let cols = (((w + 12.) / (TILE + 12.)) as usize).max(1);
     let tile = ((w - 12. * (cols as f32 - 1.)) / cols as f32).max(120.);
     let rows = this.lib.albums.items.len().div_ceil(cols);

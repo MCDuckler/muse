@@ -233,7 +233,8 @@ pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
         .flex_none()
         .items_center()
         .gap(px(10.))
-        .child(
+        // narrow: the volume goes (the system's own is there), the page keeps its room
+        .when(this.win_w >= 1000., |d| d.child(
             div()
                 .flex()
                 .items_center()
@@ -244,7 +245,7 @@ pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
                     window.refresh();
                 }))
                 .child(symbol("audio-volume-high", 13., pal().text_dim)),
-        )
+        ))
         .child(
             capsule("tb-side")
                 .child(capsule_button("tb-lyrics", "lyrics", true, on_now && this.now_panel() && side == crate::nowplaying::Side::Lyrics).tooltip(tip("Lyrics")).on_click(cx.listener(|this, _, _, cx| this.show_now(crate::nowplaying::Side::Lyrics, cx))))

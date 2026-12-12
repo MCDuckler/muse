@@ -251,11 +251,11 @@ impl WetOwl {
         self.set_posture(self.posture, cx);
     }
 
-    /// Whether the sidebar shows: hidden by hand, or (performing, by default) when the
-    /// window is too narrow for it beside the decks.
+    /// Whether the sidebar shows: hidden by hand, or by default when the window is too
+    /// narrow for it (beside the decks, or beside a page of music).
     pub fn sidebar_shown(&self) -> bool {
         match self.posture {
-            Posture::Listen => self.side_hand[0].unwrap_or(true),
+            Posture::Listen => self.side_hand[0].unwrap_or(self.win_w >= LISTEN_SIDEBAR_MIN),
             Posture::Perform => self.side_hand[1].unwrap_or(self.win_w >= PERFORM_SIDEBAR_MIN),
         }
     }
@@ -272,6 +272,10 @@ impl WetOwl {
         lock(&self.desk).crate_library().shelf.clone()
     }
 }
+
+/// The window's width under which the music hides the sidebar by default (the toolbar's
+/// button still shows it).
+pub const LISTEN_SIDEBAR_MIN: f32 = 1000.;
 
 /// The window's width under which the booth hides the sidebar by default.
 pub const PERFORM_SIDEBAR_MIN: f32 = 1440.;
