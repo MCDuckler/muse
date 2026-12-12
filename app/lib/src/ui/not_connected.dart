@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../api/connection.dart';
 import '../state/app_state.dart';
 import 'motion.dart';
+import 'in_view.dart';
 
 /// One line, when the server cannot be reached.
 ///
@@ -64,7 +65,8 @@ class _NotConnectedState extends State<NotConnected> {
   }
 
   Future<void> _ask() async {
-    if (_inFlight || !mounted) return;
+    // Out of sight there is nobody to tell; the next tick after coming back asks.
+    if (_inFlight || !mounted || !appInView()) return;
     final app = context.read<AppState>();
     if (app.user == null) return;       // nothing to check with, and nothing to show
     _inFlight = true;

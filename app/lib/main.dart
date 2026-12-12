@@ -24,6 +24,7 @@ import 'src/state/frame_watch.dart';
 import 'src/state/playback_log.dart';
 import 'src/state/car.dart';
 import 'src/state/player.dart';
+import 'src/state/power_saving.dart';
 import 'src/ui/search_page.dart' show searchWanted;
 import 'src/ui/command_palette.dart';
 import 'src/ui/home_page.dart';
@@ -232,6 +233,7 @@ Future<void> main([List<String> args = const []]) async {
       PlaybackLog.note('BACKGROUND AUDIO FAILED TO START: $e');
     }
   }
+  PowerSaving.start();
   runApp(const MuseApp());
 }
 
@@ -290,7 +292,8 @@ class MuseApp extends StatelessWidget {
         // Rows also sit closer together where there is a mouse: the extra height in
         // a list is room for a fingertip, and on a desk it is half a screen of
         // nothing.
-        builder: (context, child) => AppShortcuts(
+        builder: (context, child) => PowerSavingScope(
+          child: AppShortcuts(
           child: _AnyTap(
             child: Theme(
               // The very same theme object each time — see MuseTheme._built.
@@ -299,6 +302,7 @@ class MuseApp extends StatelessWidget {
                   : Theme.of(context),
               child: ReactionLayer(child: child ?? const SizedBox()),
             ),
+          ),
           ),
         ),
         home: const _Root(),

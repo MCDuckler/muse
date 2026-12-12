@@ -125,7 +125,10 @@ class PlayerService {
   /// How often the play position is written back while audio is playing. This used to
   /// be a debounce re-armed on every position tick, which meant it never fired at all
   /// during playback — closing the tab mid-song simply lost your place.
-  static const cursorInterval = Duration(seconds: 10);
+  ///
+  /// Thirty seconds, not ten: each write is a request and a radio wake-up, and a
+  /// pause or a skip writes the place straight away anyway.
+  static const cursorInterval = Duration(seconds: 30);
 
   /// Counts as a real listen rather than a skip.
   static const _completedFraction = 0.9;
@@ -162,7 +165,25 @@ class PlayerService {
   /// could never be observed, and the check that was meant to catch a background stop
   /// could never fire. This is the other half: what the person asked for, which only
   /// the person changes.
-  bool _wantPlaying = false;
+  bool get _wantPlaying => _wanted;
+  set _wantPlaying(bool on) {
+    _wanted = on;
+    _armTheWatchdog();
+  }
+  bool _wanted = false;
+
+  /// The stall watchdog runs only while music is wanted: with nothing asked for there
+  /// is nothing for it to find, and a timer every five seconds is the phone woken up
+  /// every five seconds for nothing.
+  void _armTheWatchdog() {
+    if (_wanted && !_disposed && _initialised) {
+      _watchdog ??= Timer.periodic(watchInterval, (_) => checkForStall());
+    } else {
+      _watchdog?.cancel();
+      _watchdog = null;
+    }
+  }
+  bool _initialised = false;
 
   /// Something else has the speaker — a call, a spoken direction. Not a fault, and not
   /// ours to undo: the session tells us when it is over.
@@ -387,7 +408,8 @@ class PlayerService {
     _cursorTimer = Timer.periodic(cursorInterval, (_) {
       if (_player.playing) _saveCursor();
     });
-    _watchdog = Timer.periodic(watchInterval, (_) => checkForStall());
+    _initialised = true;
+    _armTheWatchdog();
     unawaited(_listenToTheSession());
   }
 
@@ -415,7 +437,7 @@ class PlayerService {
     // song unstarted.
     if (!s.playing && s.processingState != ProcessingState.ready) return;
     _wantPlaying = s.playing;
-    unawaited(Keepalive.set(s.playing));
+    _holdTheRadio(s.playing);
     if (s.playing) {
       _revivals = 0;                    // a fresh start deserves fresh attempts
     } else {
@@ -1145,7 +1167,7 @@ class PlayerService {
     // Asked for, so nothing is interrupting us any more — and the watchdog is allowed
     // to do its job again even if the "interruption over" event never arrived.
     _interrupted = false;
-    unawaited(Keepalive.set(true));
+    _holdTheRadio(true);
     // And what came of it: a few seconds after the first play is the moment the
     // notification should be up, the service in the foreground and the session alive.
     // Asking only on the way out of the app means the answer always arrives after the
@@ -1195,7 +1217,7 @@ class PlayerService {
     _handedOverAt = null;
     _askingForItBack?.cancel();
     _askingForItBack = null;
-    unawaited(Keepalive.set(false));
+    _holdTheRadio(false);
     if (!_player.playing) return;
     try {
       await _player.pause();
@@ -1224,7 +1246,7 @@ class PlayerService {
     try {
       if (_player.playing) {
         _wantPlaying = false;
-        unawaited(Keepalive.set(false));
+        _holdTheRadio(false);
         await _player.pause();
         _saveCursor();
       } else if (finished) {
@@ -1341,7 +1363,7 @@ class PlayerService {
     _recordListen();
     finished = true;
     _wantPlaying = false;              // the queue ran out; nothing to revive
-    unawaited(Keepalive.set(false));
+    _holdTheRadio(false);
     await _halt();
     _emit(force: true);
   }
@@ -1455,6 +1477,22 @@ class PlayerService {
   Future<void> _keyFor(Track track) async {
     if (offlinePath?.call(track.id) != null) return;
     await api.ensureStreamKey();
+  }
+
+  /// Whether the radio lock is wanted (music asked for) and which track it was last
+  /// worked out for.
+  bool _radioWanted = false;
+  int? _radioFor;
+
+  /// Keep the Wi-Fi awake while a stream is playing — and only then. A song kept on
+  /// the device needs no network at all, and a Wi-Fi lock held for it is the radio
+  /// kept up for nothing. Re-checked whenever the song changes, see [_emit].
+  void _holdTheRadio(bool playing) {
+    _radioWanted = playing;
+    final track = current;
+    _radioFor = track?.id;
+    final streaming = track != null && offlinePath?.call(track.id) == null;
+    unawaited(Keepalive.set(playing && streaming));
   }
 
   /// One track, as something the audio engine can play.
@@ -1973,6 +2011,8 @@ class PlayerService {
     }
     // Sound is coming out, so whatever permission was missing is not missing now.
     if (_player.playing) needsGesture = false;
+    // A new song may be a kept one, or a streamed one after a kept one.
+    if (_radioWanted && current?.id != _radioFor) _holdTheRadio(true);
     _watchForTheEndOfTheSound();
     last = PlayerSnapshot(
       current: current,

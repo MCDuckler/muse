@@ -78,14 +78,16 @@ class _SpectrumState extends State<Spectrum> with SingleTickerProviderStateMixin
     _feed?.cancel();
     _feed = null;
     _levels = const [];
+    _wake();                         // let the bars fall back to rest
   }
   List<double> _levels = const [];
 
   /// How many bands are drawn, whatever the platform sends.
   ///
-  /// Android folds its FFT into sixty-four, which across a phone is about two pixels a
-  /// bar — too fine to read as anything but flicker. Neighbouring bands are averaged
-  /// down to this many, which is wide enough to see a bass note arrive.
+  /// Sixty-four across a phone is about two pixels a bar — too fine to read as anything
+  /// but flicker; this many is wide enough to see a bass note arrive. Android now folds
+  /// its FFT into exactly this many itself (Spectrum.kt), so the averaging below is a
+  /// pass-through there and only does work for a platform that sends more.
   static const _bands = 24;
 
   /// The readings, folded to [_bands] and smoothed sideways so one loud bin does not
@@ -129,14 +131,25 @@ class _SpectrumState extends State<Spectrum> with SingleTickerProviderStateMixin
   void initState() {
     super.initState();
     _lifecycle;                     // built lazily; touching it starts it listening
-    _ease = createTicker((_) => _settle())..start();
+    _ease = createTicker((_) => _settle());
     _listen();
+  }
+
+  /// Run the easing only while there is something to ease. It used to run from the
+  /// moment the bars were on screen until they left it — through a pause, and with the
+  /// visualiser switched off — asking for a frame sixty or more times a second to draw
+  /// a row of zeros. It starts when a reading arrives and stops once everything has
+  /// settled at rest.
+  void _wake() {
+    final ease = _ease;
+    if (ease != null && !ease.isActive && mounted) ease.start();
   }
 
   @override
   void didUpdateWidget(Spectrum old) {
     super.didUpdateWidget(old);
     if (old.sessionId != widget.sessionId) _listen();
+    if (old.playing != widget.playing) _wake();
   }
 
   Future<void> _listen() async {
@@ -150,6 +163,9 @@ class _SpectrumState extends State<Spectrum> with SingleTickerProviderStateMixin
         .listen((data) {
       if (data is List) {
         _levels = [for (final v in data) (v as num).toDouble()];
+        // Paused, the readings keep coming (silence, twenty times a second) and are
+        // nothing to draw: the bars have already fallen.
+        if (widget.playing) _wake();
       }
     }, onError: (_) {
       // No visualiser on this device, or the permission was taken away. Nothing to
@@ -161,7 +177,10 @@ class _SpectrumState extends State<Spectrum> with SingleTickerProviderStateMixin
   void _settle() {
     if (!mounted) return;
     final target = widget.playing ? _folded() : const <double>[];
-    if (target.isEmpty && _shown.every((v) => v < 0.005)) return;
+    if (target.isEmpty && _shown.every((v) => v < 0.005)) {
+      _ease?.stop();                 // at rest: nothing to draw until the next reading
+      return;
+    }
     final length = target.isEmpty ? _shown.length : target.length;
     final next = List<double>.filled(length, 0);
     for (var i = 0; i < length; i++) {

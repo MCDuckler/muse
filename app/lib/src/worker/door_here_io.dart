@@ -86,6 +86,9 @@ class DoorHere extends ChangeNotifier {
   String? _turnedAway;
   bool _gone = false;
 
+  /// Whether this door watches the network itself (rather than being handed changes).
+  bool _sniffs = false;
+
   Future<void> _init(
       {ExitTunnel? tunnel, String? now, Stream<String>? changes}) async {
     final prefs = await SharedPreferences.getInstance();
@@ -112,8 +115,14 @@ class DoorHere extends ChangeNotifier {
     if (tunnel == null) unawaited(_keepDir().then(DoorPuller.tidy).catchError((_) {}));
     this.tunnel.addListener(_tunnelChanged);
     network = now ?? await sniffNetwork();
+    _sniffs = changes == null;
     _net = (changes ??
-            Stream<void>.periodic(const Duration(seconds: 30)).asyncMap((_) => sniffNetwork()))
+            // Only while the door is open: the answer is for the server's hello, and
+            // a closed door says nothing to anybody. Opening it looks afresh — see
+            // _consider.
+            Stream<void>.periodic(const Duration(seconds: 30))
+                .where((_) => this.tunnel.wanted)
+                .asyncMap((_) => sniffNetwork()))
         .listen((n) {
       if (n == network) return;
       network = n;
@@ -241,7 +250,18 @@ class DoorHere extends ChangeNotifier {
       _shutting?.cancel();
       _shutting = null;
       final refused = tunnel.state == ExitState.refused && _turnedAway == _token;
-      if (!tunnel.wanted && !refused) unawaited(tunnel.start());
+      if (!tunnel.wanted && !refused) {
+        // The network was not watched while the door was shut; look before saying hello.
+        if (_sniffs) {
+          unawaited(sniffNetwork().then((n) {
+            if (_gone || n == network) return;
+            network = n;
+            tunnel.sayHello();
+            notifyListeners();
+          }));
+        }
+        unawaited(tunnel.start());
+      }
       return;
     }
     if (tunnel.wanted && _shutting == null) {

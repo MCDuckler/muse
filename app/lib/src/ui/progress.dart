@@ -1,5 +1,6 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 
 /// Where playback has got to, between the moments the engine says so.
 ///
@@ -15,8 +16,12 @@ import 'package:flutter/scheduler.dart';
 /// to is taken as the engine rounding rather than as playback moving backwards, so the
 /// bar never goes back on itself while a song is playing forwards.
 ///
-/// The ticker only runs while something is playing, and only this small subtree rebuilds
-/// with it.
+/// The clock only runs while something is playing, and only this small subtree rebuilds
+/// with it. It is a ten-a-second timer rather than a ticker: a ticker asks the engine
+/// for a frame at the display's own rate — sixty or a hundred and twenty times a
+/// second, for as long as the music plays, on every screen with the player bar — even
+/// on the frames where nothing is redrawn. That was the phone kept busy for a bar that
+/// moves a pixel a second.
 class SmoothPosition extends StatefulWidget {
   const SmoothPosition({
     super.key,
@@ -40,9 +45,8 @@ class SmoothPosition extends StatefulWidget {
   State<SmoothPosition> createState() => _SmoothPositionState();
 }
 
-class _SmoothPositionState extends State<SmoothPosition>
-    with SingleTickerProviderStateMixin {
-  late final Ticker _ticker = createTicker(_tick);
+class _SmoothPositionState extends State<SmoothPosition> {
+  late final _ticker = TenASecond(_tick);
 
   /// The last fix, and when it arrived by this device's clock.
   late Duration _base = widget.position;
@@ -89,13 +93,16 @@ class _SmoothPositionState extends State<SmoothPosition>
     }
   }
 
-  void _tick(Duration _) {
+  void _tick() {
+    // Under another screen, as a ticker would be: nothing to draw.
+    if (!mounted || !TickerMode.valuesOf(context).enabled) return;
     final elapsed = DateTime.now().difference(_baseAt) * widget.speed;
     var at = _base + elapsed;
     if (widget.duration > Duration.zero && at > widget.duration) {
       at = widget.duration;
     }
-    // Ten times a second, not sixty.
+    // Ten times a second, not sixty — and see the class note for why it is not even
+    // asked sixty times a second any more.
     //
     // What this drives is a bar a few hundred pixels wide across a four-minute song:
     // one pixel of it is most of a second, so sixty updates a second redraw the same
@@ -108,7 +115,7 @@ class _SmoothPositionState extends State<SmoothPosition>
 
   @override
   void dispose() {
-    _ticker.dispose();
+    _ticker.stop();
     super.dispose();
   }
 
@@ -116,4 +123,26 @@ class _SmoothPositionState extends State<SmoothPosition>
   Widget build(BuildContext context) => RepaintBoundary(
         child: widget.builder(context, widget.playing ? _shown : widget.position),
       );
+}
+
+/// A clock that calls [onTick] ten times a second while it is started.
+///
+/// For things that only have to look like they are moving continuously — a progress
+/// bar, a countdown — where a [Ticker]'s frame on every vsync is the phone woken up to
+/// the display's refresh rate for something nobody can tell apart from this.
+class TenASecond {
+  TenASecond(this.onTick, {this.every = const Duration(milliseconds: 100)});
+
+  final VoidCallback onTick;
+  final Duration every;
+  Timer? _timer;
+
+  bool get isActive => _timer != null;
+
+  void start() => _timer ??= Timer.periodic(every, (_) => onTick());
+
+  void stop() {
+    _timer?.cancel();
+    _timer = null;
+  }
 }

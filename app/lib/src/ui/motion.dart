@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../state/power_saving.dart';
+
 /// How long things take, and how they get there.
 ///
 /// Three durations and three curves for the whole app. Not because more would be
@@ -38,8 +40,13 @@ class Motion {
 /// usually because movement makes them ill. Decorative motion checks this and does
 /// nothing; motion that carries meaning — a sheet coming up, which says where it came
 /// from — stays, which is what the platform itself does.
+///
+/// Battery Saver asks for the same thing for a different reason: the decorative motion
+/// on the player keeps the screen redrawing at its full rate for as long as a song
+/// plays, and that is the first thing worth giving up when the phone is short of power.
 bool stillness(BuildContext context) =>
-    MediaQuery.maybeOf(context)?.disableAnimations ?? false;
+    (MediaQuery.maybeOf(context)?.disableAnimations ?? false) ||
+    PowerSavingScope.of(context);
 
 /// A duration that respects that: zero when the phone has asked for stillness.
 Duration moving(BuildContext context, Duration wanted) =>

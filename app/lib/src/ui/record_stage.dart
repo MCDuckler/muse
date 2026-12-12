@@ -16,6 +16,7 @@ import '../state/art_cache.dart';
 import '../state/sleeve_board.dart';
 import 'baked.dart';
 import 'mirror_ball.dart' show RoomLight, RoomLightScope;
+import 'motion.dart';
 import 'sleeve_art.dart';
 import 'sleeve_ink.dart';
 import 'stage/arm_geometry.dart';
@@ -327,7 +328,14 @@ class _RecordStageState extends State<RecordStage> with TickerProviderStateMixin
     _spin.value = (_spin.value + _speed * dt) % 1024;
   }
 
+  /// The phone has asked for stillness — "remove animations", or Battery Saver (see
+  /// motion.dart). The record stays on the deck and the arm still says playing or
+  /// not; only the turning stops, which is the part that redraws the screen
+  /// continuously for as long as the song lasts.
+  bool _still = false;
+
   void _power(bool on) {
+    on = on && !_still;
     _powered = on;
     if (on && !_motor.isActive) {
       _lastTick = Duration.zero;
@@ -502,6 +510,17 @@ class _RecordStageState extends State<RecordStage> with TickerProviderStateMixin
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final still = stillness(context);
+    if (still != _still) {
+      _still = still;
+      if (still) {
+        _speed = 0;                   // stopped, not coasting: coasting is motion too
+        _powered = false;
+        _motor.stop();
+      } else if (widget.playing && !(_arriving?.isCompleted == false)) {
+        _power(true);
+      }
+    }
     _warmSleeves();
     // The pens sit under the record and the record sits on the stage; the board is the
     // one thing both of them hold, so it is where the way back is kept.
