@@ -283,7 +283,6 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
                     cx.notify();
                 })),
         );
-    let mut col = div().flex().flex_col().pb(px(40.)).child(head).child(stats_card(this, window, cx));
     if plays.is_empty() {
         return crate::library::empty_state(
             "document-open-recent",
@@ -292,6 +291,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
             Some(crate::library::big_button("empty-listen", "audio-x-generic", "Listen Now", true).on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::ListenNow, cx)))),
         );
     }
+    let col = div().flex().flex_col().pb(px(40.)).child(head).child(stats_card(this, window, cx));
     let playing = lock(&this.desk).player().map(|p| p.record.id);
     let mut last_day = None;
     let mut list = div().px(px(16.)).flex().flex_col();

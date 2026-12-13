@@ -218,6 +218,9 @@ pub struct WetOwl {
     pub not_for_me: discover::NotForMe,
     pub settings_scroll: gpui::ScrollHandle,
     pub eq_open: bool,
+    /// A playlist's filter field, and what it holds (lowercase).
+    pub list_filter: Option<gpui::Entity<lumen_ui::input::TextInput>>,
+    pub filter_q: String,
     pub shelves: playlists::Shelves,
     pub dl_house: downloads::HouseQueue,
     pub sleep: Option<sleep::Sleep>,
@@ -291,6 +294,8 @@ impl WetOwl {
             not_for_me: Default::default(),
             settings_scroll: gpui::ScrollHandle::new(),
             eq_open: false,
+            list_filter: None,
+            filter_q: String::new(),
             shelves: Default::default(),
             dl_house: Default::default(),
             sleep: None,
@@ -393,6 +398,13 @@ impl WetOwl {
             self.songs_scroll = UniformListScrollHandle::new();
         }
         self.pick.set.clear();
+        // a new list: its filter empty
+        if page != self.page {
+            self.filter_q.clear();
+            if let Some(f) = &self.list_filter {
+                f.update(cx, |f, cx| f.set_text("", cx));
+            }
+        }
         if page == Page::Recent && self.page != Page::Recent {
             self.played_stale();
         }
