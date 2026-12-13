@@ -50,6 +50,16 @@ class EnrichWorker:
             jobs.reap()
         except Exception as e:                        # noqa: BLE001
             log.warning("could not tidy the job table: %s", e)
+        try:
+            done = enrich.rename_placeholders(limit=200)
+            for n in done["named"]:
+                if self.publish:
+                    self.publish("track_updated", {"track_id": n["id"]})
+            if done["named"]:
+                log.info("named %d of %d records still called by their id",
+                         len(done["named"]), done["looked_at"])
+        except Exception as e:                        # noqa: BLE001
+            log.warning("could not name records called by their id: %s", e)
 
     def _run(self) -> None:
         while not self._stop.is_set():
