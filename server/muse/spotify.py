@@ -123,10 +123,11 @@ def exchange_code(cfg, user_id: int, code: str) -> dict:
 def _store(user_id: int, payload: dict, profile: dict | None = None) -> None:
     db.run(
         """insert into provider_accounts(user_id, provider, display_name, account_id,
-                                         access_token, refresh_token, expires_at)
-           values(%s,'spotify',%s,%s,%s,%s, now() + (%s || ' seconds')::interval)
+                                         access_token, refresh_token, expires_at, scope)
+           values(%s,'spotify',%s,%s,%s,%s, now() + (%s || ' seconds')::interval, %s)
            on conflict (user_id, provider) do update
              set access_token=excluded.access_token,
+                 scope=coalesce(excluded.scope, provider_accounts.scope),
                  refresh_token=coalesce(excluded.refresh_token,
                                         provider_accounts.refresh_token),
                  expires_at=excluded.expires_at,
@@ -138,17 +139,36 @@ def _store(user_id: int, payload: dict, profile: dict | None = None) -> None:
          (profile or {}).get("id"),
          payload["access_token"],
          payload.get("refresh_token"),
-         int(payload.get("expires_in", 3600))),
+         int(payload.get("expires_in", 3600)),
+         payload.get("scope")),
     )
 
 
+def missing_scopes(granted: str | None) -> list[str] | None:
+    """What of SCOPES a link was not granted; None while that is not known (a link from
+    before the grant was kept, until its next token refresh says)."""
+    if granted is None:
+        return None
+    have = set(granted.split())
+    return [s for s in SCOPES.split() if s not in have]
+
+
 def account(user_id: int) -> dict | None:
-    return db.one(
-        """select display_name, account_id, linked_at,
+    row = db.one(
+        """select display_name, account_id, linked_at, scope,
                   expires_at < now() as expired
              from provider_accounts where user_id=%s and provider='spotify'""",
         (user_id,),
     )
+    if not row:
+        return None
+    out = dict(row)
+    missing = missing_scopes(out.pop("scope"))
+    out["missing_scopes"] = missing
+    # Linked before Spotify was asked what somebody plays there: only linking again asks.
+    # A link whose grant was never kept is one of those too: every link made since keeps it.
+    out["needs_relink"] = missing is None or bool(missing)
+    return out
 
 
 def unlink(user_id: int) -> None:

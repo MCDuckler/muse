@@ -8,6 +8,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg libchrom
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+# Discogs-EffNet for soundprints (soundprint.py; CC BY-NC-SA 4.0, MTG/Essentia), checked.
+RUN mkdir -p /opt/models && python -c "import urllib.request, hashlib; \
+u='https://essentia.upf.edu/models/feature-extractors/discogs-effnet/discogs-effnet-bsdynamic-1.onnx'; \
+p='/opt/models/discogs-effnet-bsdynamic-1.onnx'; urllib.request.urlretrieve(u, p); \
+h=hashlib.sha256(open(p,'rb').read()).hexdigest(); \
+assert h=='a280825b334797cf677939db8cd5762c0392aedd0ca6415dbc1cd083f045e43c', h"
 COPY muse ./muse
 ENV MUSE_CONFIG=/config/muse.toml
 # Two malloc arenas, not one per thread: every request thread that read a record kept

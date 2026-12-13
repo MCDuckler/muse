@@ -16,13 +16,19 @@ questions at once and adds the answers up:
 
   lists     the house's own hand-made playlists: songs that share lists belong
             together. Mirrored libraries of thousands say nothing, so a list counts
-            for less the longer it is and not at all past LIST_MOST.
+            for less the longer it is (one over the root of its length: a mixed bag of
+            three hundred says a sixth of what a tight list of ten does) and not at all
+            past LIST_MOST.
   sessions  what was played around a song, by anybody here, within a sitting —
             as long as it was listened to rather than skipped past.
   radio     what YouTube Music plays after it (radio_edges): asked for once a week
             a seed, kept, and so a map of what goes with what that grows by itself.
   sound     how alike two records sound (traits.sound), for what has been analysed.
   artist    the same act, a little.
+  kin       the songs here by acts that go with the seed's acts, as Deezer's listeners
+            know it (kin.py): reaches the whole library, not only what was played.
+  alike     the songs ListenBrainz's listeners play in one sitting with the seed, by
+            MusicBrainz id (kin.py song_kin, mbids.py), those of them that are here.
 
 and then the person (taste): what they finish (up), skip in the first half minute
 (down), heart (well up), have played in the last day and a half (not again yet), and
@@ -51,16 +57,23 @@ import unicodedata
 import zoneinfo
 from dataclasses import dataclass, field
 
-from . import brainz, catalog, db, match, search, traits, ytm
+from . import brainz, catalog, db, kin, match, search, soundprint, traits, ytm
 
 # How much each question counts for when it has a good answer. Fitted on the house's
 # own lists (2026-09-29): a fifth of each hand-made playlist hidden, the rest as seeds,
 # how many of the hidden ones come back in ten. These weights found 249 of 720; the
 # artist-overlap query this replaced found 199, and sound on its own mostly noise.
-WEIGHTS = {"lists": 1.0, "sessions": 0.6, "radio": 0.5, "sound": 0.2, "artist": 1.0}
+WEIGHTS = {"lists": 1.0, "sessions": 0.6, "radio": 0.5, "sound": 0.4, "artist": 1.0,
+           "kin": 0.4, "alike": 0.5}
+# Acts asked about over the network in one answer, when a seed's are not known yet.
+KIN_ASK = 2
 
 # A playlist longer than this is a library, not a choice.
 LIST_MOST = 800
+# Lists that say nothing about what goes together: a station is this engine's own
+# answer (counting it fed every station's picks back into the next one), and the
+# favourites are everything somebody loves at once (they count, as taste: HEART).
+NOT_TOGETHER = ("station", "favourites")
 
 # Listens further apart than this are different sittings; neighbours further than
 # this many songs away are not neighbours.
@@ -69,6 +82,10 @@ REACH = 3
 
 # A listen shorter than this that did not finish is a skip.
 SKIP_MS = 30_000
+
+# Listens from the booth: a record on a deck there plays as long as the mix wants it, so
+# a short one is a DJ's choice of where to cut, not a "not this" — neither up nor down.
+BOOTH_SOURCES = ("booth", "autodj")
 
 # How long an asked-for watch playlist is good for, and how many seeds may be asked
 # about over the network in one answer — each is a request to YouTube Music.
@@ -83,6 +100,10 @@ TASTE_HALF_LIFE = 45
 
 MOST = 40
 PER_ARTIST = 2
+# Of what is offered as new to somebody, the share kept for songs not in the house at
+# all: those come with one answer each (a related act's song, a song played alongside
+# elsewhere) and would otherwise always lose to what a housemate fetched.
+OUTSIDE_SHARE = 1 / 3
 
 
 # ------------------------------------------------------------------- the person
@@ -208,7 +229,7 @@ def taste(user_id: int) -> Taste:
 
     # Listens: heard through up, skipped in the first half minute down, all fading.
     for r in db.all_(
-            """select track_id, completed, ms_played, started_at,
+            """select track_id, completed, ms_played, started_at, source,
                       extract(epoch from now() - started_at) / 86400 as days
                  from listens
                 where user_id = %s and started_at > now() - interval '400 days'""",
@@ -217,6 +238,8 @@ def taste(user_id: int) -> Taste:
         ms = r["ms_played"] or 0
         if r["completed"] or ms >= 90_000:
             v = 1.0
+        elif ms < SKIP_MS and r["source"] in BOOTH_SOURCES:
+            continue
         elif ms < SKIP_MS:
             v = -1.2
         else:
@@ -475,17 +498,20 @@ def _add(hits: Hits, cand, signal: str, value: float, seed: int) -> None:
 def _from_lists(seeds: dict[int, float], hits: Hits) -> None:
     rows = db.all_(
         """with sized as (
-               select playlist_id, count(*) n from playlist_items group by 1
+               select i.playlist_id, count(*) n from playlist_items i
+                 join playlists p on p.id = i.playlist_id
+                where p.kind <> all(%s)
+                group by 1
            )
            select a.track_id as seed, b.track_id as cand,
-                  sum(1.0 / ln(2 + s.n)) as w
+                  sum(1.0 / sqrt(s.n)) as w
              from playlist_items a
              join sized s on s.playlist_id = a.playlist_id and s.n <= %s
              join playlist_items b on b.playlist_id = a.playlist_id
                                   and b.track_id <> a.track_id
             where a.track_id = any(%s)
             group by 1, 2""",
-        (LIST_MOST, list(seeds)))
+        (list(NOT_TOGETHER), LIST_MOST, list(seeds)))
     for r in rows:
         _add(hits, r["cand"], "lists", float(r["w"]) * seeds[r["seed"]], r["seed"])
 
@@ -625,12 +651,24 @@ def forget_sound() -> None:
 
 
 def _from_sound(seeds: dict[int, float], hits: Hits, top: int = 60) -> None:
+    """The records that sound like a seed: by its soundprint (soundprint.py) when it has
+    one, by the older sound row (traits) when it has not yet."""
     import numpy as np
+    rest = {}
+    for seed, weight in seeds.items():
+        near = soundprint.nearest(seed, top)
+        if not near:
+            rest[seed] = weight
+            continue
+        for cand, sim in near:
+            v = soundprint.alike01(sim)
+            if v > 0:
+                _add(hits, cand, "sound", v * weight, seed)
     ids, m = _sound_matrix()
-    if m is None:
+    if m is None or not rest:
         return
     at = {t: i for i, t in enumerate(ids)}
-    for seed, weight in seeds.items():
+    for seed, weight in rest.items():
         i = at.get(seed)
         if i is None:
             continue
@@ -663,6 +701,43 @@ def _from_artist(seeds: dict[int, float], rows: dict[int, dict], hits: Hits) -> 
                    default=None)
         if best:
             _add(hits, r["id"], "artist", best[0], best[1])
+
+
+def _seed_acts(seeds: dict[int, float], rows: dict[int, dict]) -> dict[str, float]:
+    acts: dict[str, float] = {}
+    for s, w in seeds.items():
+        for a in ((rows.get(s) or {}).get("artists") or [])[:2]:
+            if a and a.lower() not in NOT_AN_ACT:
+                acts[a] = acts.get(a, 0.0) + w
+    return acts
+
+
+def _from_kin(seeds: dict[int, float], rows: dict[int, dict], hits: Hits,
+              remote: dict[str, dict] | None = None) -> None:
+    """The songs here by acts that go with the seeds' acts, and — into [remote] — the
+    best known songs of related acts with nothing here. Named after the seed whose act
+    it came from most."""
+    acts = _seed_acts(seeds, rows)
+    near = kin.related(acts)
+    if not near:
+        return
+    seed_of: dict[str, int] = {}
+    for s in sorted(seeds, key=lambda s: -seeds[s]):
+        for a in (rows.get(s) or {}).get("artists") or []:
+            seed_of.setdefault(a, s)
+    if remote is not None:
+        for act, meta, w in kin.new_kin(near):
+            remote.setdefault(meta["video_id"], meta)
+            _add(hits, f"v:{meta['video_id']}", "kin", w,
+                 seed_of.get(act, next(iter(seeds))))
+    for r in db.all_(
+            """select t.id, t.artists from tracks t
+                where exists (select 1 from unnest(t.artists) a where lower(trim(a)) = any(%s))
+                  and t.state <> 'failed'""", (list(near),)):
+        best = max((near[a.strip().lower()] for a in r["artists"] or []
+                    if a.strip().lower() in near), default=None, key=lambda x: x[0])
+        if best:
+            _add(hits, r["id"], "kin", best[0], seed_of.get(best[1], next(iter(seeds))))
 
 
 # ------------------------------------------------------------------ the answer
@@ -720,6 +795,11 @@ def _phrase(signal: str, seed: dict | None, row: dict, taste_word: str | None) -
         return f"YouTube Music plays it after {name}"
     if signal == "sound":
         return f"sounds like {name}"
+    if signal == "alike":
+        return f"played with {name} on ListenBrainz"
+    if signal == "kin":
+        theirs = ((seed or {}).get("artists") or [""])[0]
+        return f"goes with {theirs}" if theirs else "goes with this"
     if signal == "artist":
         theirs = {a.lower() for a in (seed or {}).get("artists") or []}
         shared = [a for a in row.get("artists") or [] if a.lower() in theirs]
@@ -750,6 +830,8 @@ def recommend(user_id: int, seeds: dict[int, float], *, limit: int = 12,
 
     if network:
         ask_radio([v for v in _videos_of(seeds).values()])
+        kin.ask(list(_seed_acts(seeds, seed_rows)), budget=KIN_ASK)
+        kin.ask_songs_for(sorted(seeds, key=lambda s: -seeds[s]), most=kin.SONG_BATCH)
 
     hits: Hits = {}
     remote: dict[str, dict] = {}
@@ -758,6 +840,12 @@ def recommend(user_id: int, seeds: dict[int, float], *, limit: int = 12,
     _from_radio(seeds, hits, remote)
     _from_sound(seeds, hits)
     _from_artist(seeds, seed_rows, hits)
+    _from_kin(seeds, seed_rows, hits, remote)
+    for seed, cand, v in kin.song_neighbours(seeds):
+        _add(hits, cand, "alike", v, seed)
+    for seed, meta, v in kin.new_alike(seeds):
+        remote.setdefault(meta["video_id"], meta)
+        _add(hits, f"v:{meta['video_id']}", "alike", v, seed)
 
     against: Hits = {}
     if avoid:
@@ -892,15 +980,18 @@ def recommend(user_id: int, seeds: dict[int, float], *, limit: int = 12,
     if only == "library":
         pools = [[p for p in scored if p.where == "library"]]
         wants = [limit]
-    elif only == "new":
-        pools = [[p for p in scored if p.where != "library"]]
-        wants = [limit]
     else:
-        f = max(0.0, min(1.0, fresh))
-        n_new = round(limit * f)
-        pools = [[p for p in scored if p.where == "library"],
-                 [p for p in scored if p.where != "library"]]
-        wants = [limit - n_new, n_new]
+        if only == "new":
+            n_new = limit
+            pools, wants = [], []
+        else:
+            n_new = round(limit * max(0.0, min(1.0, fresh)))
+            pools = [[p for p in scored if p.where == "library"]]
+            wants = [limit - n_new]
+        outside = [p for p in scored if not isinstance(p.key, int)]
+        n_out = min(len(outside), round(n_new * OUTSIDE_SHARE))
+        pools += [outside, [p for p in scored if p.where != "library" and isinstance(p.key, int)]]
+        wants += [n_out, n_new - n_out]
 
     out: list[Pick] = []
     per_artist: dict[str, int] = {}
@@ -925,16 +1016,63 @@ def recommend(user_id: int, seeds: dict[int, float], *, limit: int = 12,
                 continue
             if take(p):
                 got += 1
+    # The new share short in one of its two pools (nothing from outside, or nothing a
+    # housemate fetched): the other of the two fills it first.
+    if only != "library":
+        have_new = sum(p.where != "library" for p in out)
+        for p in sorted([p for p in leftovers if p.where != "library"], key=lambda p: -p.score):
+            if have_new >= n_new or len(out) >= limit:
+                break
+            if take(p):
+                have_new += 1
+                leftovers.remove(p)
     # One pool short (nothing new to be had, or a library too small): the other fills
     # in — unless it was asked for only the one.
     if only is None and not 0 < fresh < 1:
-        leftovers = []
+        leftovers = [p for p in leftovers if p.where != "library"] if fresh >= 1 else \
+                    [p for p in leftovers if p.where == "library"]
     for p in sorted(leftovers, key=lambda p: -p.score):
         if len(out) >= limit:
             break
         take(p)
     out.sort(key=lambda p: -p.score)
     return out[:limit]
+
+
+IMPRESSIONS_KEEP_DAYS = 180
+
+
+def log_impressions(user_id: int, surface: str, picks) -> None:
+    """Write down what [surface] put in front of somebody, in order: Picks, track ids or
+    track rows. Never a reason for an answer to fail."""
+    rows = []
+    for rank, p in enumerate(picks):
+        if isinstance(p, Pick):
+            tid = p.key if isinstance(p.key, int) else None
+            vid = None if tid else str(p.key)[2:]
+            rows.append((user_id, surface[:64], tid, vid, rank, p.where, p.lead,
+                         round(float(p.score), 4)))
+        elif isinstance(p, int):
+            rows.append((user_id, surface[:64], p, None, rank, None, None, None))
+        elif isinstance(p, dict) and p.get("id"):
+            rows.append((user_id, surface[:64], int(p["id"]), None, rank, None, None, None))
+    if not rows:
+        return
+    try:
+        with db.pool().connection() as c:
+            c.cursor().executemany(
+                """insert into rec_impressions(user_id, surface, track_id, video_id, rank,
+                                               kind, lead, score)
+                   values(%s,%s,%s,%s,%s,%s,%s,%s)""", rows)
+    except Exception:  # noqa: BLE001 — the log is for later; the answer is for now
+        pass
+
+
+def prune_impressions() -> int:
+    with db.pool().connection() as c:
+        cur = c.execute("delete from rec_impressions where at < now() - %s * interval '1 day'",
+                        (IMPRESSIONS_KEEP_DAYS,))
+        return cur.rowcount or 0
 
 
 def search_norm(title: str) -> str:

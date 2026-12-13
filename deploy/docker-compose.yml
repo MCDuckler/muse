@@ -39,6 +39,8 @@ services:
       # --exclude away from being deleted the next time the web app goes out — which is
       # exactly how the iPhone download disappeared an hour after it was published.
       - ./downloads:/dl:ro
+      # Static sites that are not WetOwl (the 50 2273 locomotive website prototypes).
+      - /opt/dampflok:/dampflok:ro
     depends_on: [api]
     restart: unless-stopped
 

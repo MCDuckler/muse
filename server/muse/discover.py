@@ -590,6 +590,7 @@ def _save(user_id: int, slug: str, name: str, blurb: str, ids: list[int],
     no = {r["track_id"] for r in db.all_(
         "select track_id from track_dislikes where user_id=%s", (user_id,))}
     ids = [i for i in ids if i not in no]
+    recommend.log_impressions(user_id, f"list:{slug}", ids)
     db.run(
         """insert into made_lists(user_id, slug, name, blurb, track_ids, ordinal, meta, built_at)
            values(%s,%s,%s,%s,%s,%s,%s,now())
@@ -939,6 +940,97 @@ def build_house(user_id: int, tas: recommend.Taste, *, network: bool = True) -> 
     return ids
 
 
+# ------------------------------------------------------------------ ListenBrainz's own
+# The lists ListenBrainz makes for somebody out of their diary there and everybody else's
+# (troi): a week's exploration of what people who play what they play also play, a week's
+# and a day's jams of their own. The house knows five people; ListenBrainz knows
+# thousands. Only for somebody who keeps their diary there (scrobble.py).
+LB_LISTS = {
+    "weekly-exploration": ("Weekly Exploration", 5,
+                           "ListenBrainz's finds for you this week: what people who play "
+                           "what you play also play."),
+    "weekly-jams": ("Weekly Jams", 6, "ListenBrainz's jams for you this week, out of your diary."),
+    "daily-jams": ("Daily Jams", 7, "ListenBrainz's jams for today: yours, not heard lately."),
+}
+LB_LIST_MOST = 30
+# A list ListenBrainz made is the same list until it makes the next: its songs, found
+# here or fetched, are kept against its id for this long.
+LB_RESOLVED_TTL = 14 * 86400
+
+
+def _lb_get(path: str, **params) -> dict | None:
+    import httpx
+    r = httpx.get(f"{brainz.LB}{path}", params=params or None, timeout=brainz.TIMEOUT,
+                  headers={"User-Agent": brainz.UA})
+    if r.status_code in (204, 404):
+        return None
+    r.raise_for_status()
+    return r.json()
+
+
+def _lb_newest(name: str) -> dict[str, dict]:
+    """The newest list of each kind ListenBrainz made for [name]: kind -> {id, title}."""
+    body = _lb_get(f"/user/{name}/playlists/createdfor", count=25) or {}
+    out: dict[str, dict] = {}
+    for entry in body.get("playlists") or []:
+        pl = entry.get("playlist") or {}
+        ext = (pl.get("extension") or {}).get("https://musicbrainz.org/doc/jspf#playlist") or {}
+        kind = ((ext.get("additional_metadata") or {}).get("algorithm_metadata") or {}) \
+            .get("source_patch")
+        ident = (pl.get("identifier") or "").rstrip("/").rsplit("/", 1)[-1]
+        if kind in LB_LISTS and ident and kind not in out:     # newest first
+            out[kind] = {"id": ident, "title": pl.get("title") or ""}
+    return out
+
+
+def _lb_tracks(playlist_id: str) -> list[dict]:
+    """A list's songs as ListenBrainz names them: title, creator, album."""
+    body = _lb_get(f"/playlist/{playlist_id}") or {}
+    out = []
+    for t in (body.get("playlist") or {}).get("track") or []:
+        if t.get("title"):
+            out.append({"title": t["title"], "artist": t.get("creator"),
+                        "album": t.get("album")})
+    return out
+
+
+def build_listenbrainz(user_id: int, tas: recommend.Taste) -> list[str]:
+    """ListenBrainz's lists for this person, as lists here: each song found in the house
+    or fetched (by name, as a radar's are). Nothing waved away or said no to."""
+    row = db.one("select listenbrainz_name from users where id=%s", (user_id,))
+    name = (row or {}).get("listenbrainz_name")
+    if not name:
+        db.run("delete from made_lists where user_id=%s and slug like 'lb:%%'", (user_id,))
+        return []
+    newest = _lb_newest(name)
+    slugs = []
+    for kind, found in newest.items():
+        title, ordinal, blurb = LB_LISTS[kind]
+        key = f"lb-resolved:{found['id']}"
+        ids = brainz._cached(key, LB_RESOLVED_TTL)
+        if ids is None:
+            ids = []
+            for t in _lb_tracks(found["id"]):
+                got = resolve_song(t["title"], t["artist"], album=t["album"])
+                if got and got["state"] != "failed" and got["id"] not in ids:
+                    ids.append(got["id"])
+                if len(ids) >= LB_LIST_MOST:
+                    break
+            brainz._store(key, ids)
+        ids = [i for i in ids if f"t:{i}" not in tas.dismissed]
+        if not ids:
+            continue
+        slug = f"lb:{kind}"
+        _save(user_id, slug, title, blurb, ids, ordinal,
+              {"why": {str(i): "ListenBrainz picked it for you" for i in ids},
+               "listenbrainz": found["id"]})
+        slugs.append(slug)
+    # A kind ListenBrainz no longer makes for them goes.
+    db.run("delete from made_lists where user_id=%s and slug like 'lb:%%' "
+           "and not (slug = any(%s))", (user_id, slugs))
+    return slugs
+
+
 def build_for(user_id: int, *, network: bool = True, force: bool = False) -> dict:
     """Every list for one person. The weekly one only once a week unless forced;
     the rest every time, since they are a morning's work at most."""
@@ -960,6 +1052,7 @@ def build_for(user_id: int, *, network: bool = True, force: bool = False) -> dic
     for name, fn in (("daily", lambda: build_daily_mixes(user_id, tas, network=network)),
                      ("radar", lambda: build_radar(user_id, network=network)),
                      ("trending", lambda: build_trending(user_id, tas) if network else []),
+                     ("listenbrainz", lambda: build_listenbrainz(user_id, tas) if network else []),
                      ("repeat", lambda: build_repeat(user_id)),
                      ("again", lambda: build_again(user_id, tas)),
                      ("house", lambda: build_house(user_id, tas, network=network)),
@@ -1018,6 +1111,18 @@ def poll() -> dict:
             refresh_genre(g)
         except Exception as e:  # noqa: BLE001
             log.info("genre %s: %s", g, e)
+    try:
+        from . import kin, mbids
+        kin.backfill()
+        mbids.backfill()
+        kin.songs_backfill()
+        kin.prepare_new()
+    except Exception as e:  # noqa: BLE001
+        log.info("kin backfill: %s", e)
+    try:
+        recommend.prune_impressions()
+    except Exception as e:  # noqa: BLE001
+        log.info("could not prune impressions: %s", e)
     users = db.all_("select id from users order by id")
     done = 0
     for u in users:
@@ -1100,8 +1205,9 @@ def cards(user_id: int, offset: int = 0, limit: int = 20,
     # The radar first, then the finds; then what is trending in each followed genre,
     # a song from each in turn so no one genre takes the whole stretch; then the mixes.
     trend = [slug for slug in by_slug if slug.startswith("trend:")]
-    order: list[list[str]] = [["radar"], [WEEKLY_SLUG], trend,
-                              ["daily:1", "daily:2", "daily:3", "daily:4"], ["house"], ["again"]]
+    order: list[list[str]] = [["radar"], [WEEKLY_SLUG], ["lb:weekly-exploration"], trend,
+                              ["daily:1", "daily:2", "daily:3", "daily:4", "lb:weekly-jams",
+                               "lb:daily-jams"], ["house"], ["again"]]
     picked: list[tuple[int, str, str]] = []
     seen: set[int] = set()
     for group in order:
@@ -1150,6 +1256,8 @@ def _card_why(slug: str, entry: dict) -> str:
     kind = slug.split(":")[0]
     if kind == "trend":
         return "trending in " + slug.partition(":")[2]
+    if kind == "lb":
+        return "ListenBrainz picked it for you"
     return {"radar": "new from somebody you follow", "weekly": "new to you this week",
             "daily": "from " + (entry.get("name") or "a daily mix"),
             "house": "what the house is playing", "again": "one you wore out and forgot"}.get(kind, "")

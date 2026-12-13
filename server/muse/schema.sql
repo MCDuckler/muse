@@ -1000,3 +1000,111 @@ alter table queues add column if not exists station_id int references stations(i
 alter table tracks add column if not exists true_peak_db real;
 alter table tracks add column if not exists loudness_at timestamptz;
 alter table tracks add column if not exists loudness_version int;
+
+-- Where a listen came from (2026-12-12): which surface put the song on — a station, a
+-- made list, a playlist, the booth — and which one of them, and where in it. Null for
+-- the clients from before, which said nothing. What lets a recommendation be judged by
+-- whether it was played through rather than by what a hidden fifth of a list recovers.
+alter table listens add column if not exists source text;
+alter table listens add column if not exists source_id text;
+alter table listens add column if not exists pos int;
+create index if not exists listens_source on listens(source, started_at desc) where source is not null;
+
+-- What a recommendation surface put in front of somebody, and in what place: the other
+-- half of "was it played". A song is a track here or, not here yet, a YouTube Music id.
+-- Kept half a year (discover.poll prunes).
+create table if not exists rec_impressions (
+  id        bigserial primary key,
+  user_id   int not null references users(id) on delete cascade,
+  surface   text not null,
+  track_id  int references tracks(id) on delete cascade,
+  video_id  text,
+  rank      int not null,
+  kind      text,
+  lead      text,
+  score     real,
+  at        timestamptz not null default now()
+);
+create index if not exists rec_impressions_user on rec_impressions(user_id, at desc);
+create index if not exists rec_impressions_track on rec_impressions(user_id, track_id);
+
+-- What Spotify granted a link (2026-12-12): a link made before the listening scopes were
+-- asked for (user-top-read, user-read-recently-played) answers 403 to them, and only
+-- linking again fixes it — so the app can say so (spotify.account's needs_relink).
+alter table provider_accounts add column if not exists scope text;
+
+-- Acts that go with acts, as other services know it (kin.py, 2026-12-12): Deezer's
+-- related artists first. Keyed by lower-cased name, as tracks.artists are matched.
+-- `score` falls with the rank the service gave; `other_name` is the name as it wrote it.
+create table if not exists artist_kin (
+  artist     text not null,
+  other      text not null,
+  source     text not null,
+  score      real not null,
+  other_name text,
+  seen_at    timestamptz not null default now(),
+  primary key (artist, other, source)
+);
+create index if not exists artist_kin_other on artist_kin(other);
+
+-- Which acts a service was asked about, and whether it knew them: what is not asked
+-- again for a while, found or not.
+create table if not exists kin_asked (
+  artist   text not null,
+  source   text not null,
+  found    boolean not null,
+  asked_at timestamptz not null default now(),
+  primary key (artist, source)
+);
+
+-- MusicBrainz recording ids for the catalog (mbids.py, 2026-12-12): asked of
+-- ListenBrainz's metadata lookup by artist and title, in batches; which songs were
+-- asked, found or not, so they are not asked again for a while.
+create index if not exists tracks_mbid on tracks(mbid) where mbid is not null;
+create table if not exists mbid_asked (
+  track_id int primary key references tracks(id) on delete cascade,
+  found    boolean not null,
+  asked_at timestamptz not null default now()
+);
+
+-- Songs that go with songs, as ListenBrainz's listeners play them in one sitting
+-- (kin.py, similar recordings). `mbid` is the other song's recording; `track_id` the
+-- song here it is, when it is here; `meta` enough to name it when it is not.
+create table if not exists song_kin (
+  seed     int not null references tracks(id) on delete cascade,
+  mbid     text not null,
+  track_id int references tracks(id) on delete set null,
+  score    real not null,
+  meta     jsonb not null default '{}',
+  primary key (seed, mbid)
+);
+create index if not exists song_kin_track on song_kin(track_id) where track_id is not null;
+create table if not exists song_kin_asked (
+  track_id int primary key references tracks(id) on delete cascade,
+  found    boolean not null,
+  asked_at timestamptz not null default now()
+);
+
+-- Songs named by other services, found on YouTube Music (kin.py, 2026-12-13): what a
+-- name resolves to, so a song not here yet can be offered and fetched when played.
+-- `key` is folded artist|title; `video_id` null = looked for, not found.
+create table if not exists yt_names (
+  key      text primary key,
+  video_id text,
+  meta     jsonb not null default '{}',
+  asked_at timestamptz not null default now()
+);
+alter table song_kin add column if not exists name_key text;
+create index if not exists song_kin_name on song_kin(name_key) where track_id is null;
+alter table artist_kin add column if not exists other_ref text;
+
+-- How a record sounds (soundprint.py, 2026-12-13): Discogs-EffNet's 1280 numbers,
+-- averaged over the record, as float16 bytes; null when it would not decode. `styles`
+-- the five Discogs styles it hears most, with their scores.
+create table if not exists soundprints (
+  track_id int primary key references tracks(id) on delete cascade,
+  model    text not null,
+  print    bytea,
+  styles   jsonb not null default '[]',
+  made_at  timestamptz not null default now()
+);

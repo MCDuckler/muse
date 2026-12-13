@@ -26,7 +26,10 @@ def connect(body: dict = Body(...), user: dict = Depends(current_user)):
         raise HTTPException(400, str(e)) from e
     db.run("update users set listenbrainz_token=%s, listenbrainz_name=%s where id=%s",
            (token, name, user["id"]))
-    return scrobble.standing(user["id"])
+    # What was played here before it was connected goes too: ListenBrainz's own picks for
+    # somebody (discover.build_listenbrainz) are only as good as the diary it has.
+    history = scrobble.connected(user["id"])
+    return {**scrobble.standing(user["id"]), "history": history}
 
 
 @router.delete("/listenbrainz")

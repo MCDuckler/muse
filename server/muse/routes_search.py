@@ -313,6 +313,7 @@ def similar(tracks: str, limit: int = 12, user: dict = Depends(current_user)):
         raise HTTPException(400, "tracks: a few track ids, comma-separated")
     picks = recommend.recommend(user["id"], {i: 1.0 for i in ids}, limit=max(1, min(limit, 40)),
                                 only="new", exclude=set(ids))
+    recommend.log_impressions(user["id"], "similar", picks)
     seeds = db.all_("select id, title from tracks where id = any(%s)", (ids,))
     named = {s["id"]: {"id": s["id"], "title": s["title"]} for s in seeds}
     out = []

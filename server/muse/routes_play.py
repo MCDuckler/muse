@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import pathlib
+import re
+import time
 import subprocess
 
 import httpx
@@ -256,6 +258,43 @@ def lyrics(track_id: int, response: Response, refresh: bool = False,
             "source": source, "cached": False}
 
 
+# What put a song on, as a client names it: a word (station, made_list, playlist, album,
+# artist, queue, search, booth, autodj, jam, ...). Anything else is kept as nothing rather
+# than refused: a listen is worth more than its label.
+_SOURCE = re.compile(r"^[a-z][a-z_]{0,23}$")
+
+
+def listen_source(body: dict) -> tuple[str | None, str | None, int | None]:
+    """A listen's [source], [source_id] (which station, list, ...) and [position] in it."""
+    source = str(body.get("source") or "").strip().lower() or None
+    if source and not _SOURCE.match(source):
+        source = None
+    sid = body.get("source_id")
+    sid = (str(sid).strip()[:64] or None) if sid is not None and source else None
+    try:
+        pos = int(body["position"]) if body.get("position") is not None else None
+    except (TypeError, ValueError):
+        pos = None
+    if pos is not None and not 0 <= pos < 1_000_000:
+        pos = None
+    return source, sid, pos
+
+
+# How far back a client may say a listen began: one kept while offline and sent later.
+STARTED_MOST_DAYS = 30
+
+
+def listen_started(body: dict) -> float | None:
+    """When the listen began, as the client says it (Unix seconds), where that is believable;
+    else None, and it is now — what every client from before gets."""
+    try:
+        at = float(body["started_at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    now = time.time()
+    return at if now - STARTED_MOST_DAYS * 86400 <= at <= now + 300 else None
+
+
 @router.post("/listens", status_code=201)
 def record_listen(body: dict = Body(...), user: dict = Depends(current_user)):
     """One row per play attempt. `completed` is the client's call, not a guess from ms."""
@@ -264,10 +303,14 @@ def record_listen(body: dict = Body(...), user: dict = Depends(current_user)):
     if not track:
         raise HTTPException(404, "no such track")
     ms_played, completed = int(body.get("ms_played", 0)), bool(body.get("completed", False))
+    source, source_id, pos = listen_source(body)
+    at = listen_started(body)
     row = db.one(
-        """insert into listens(user_id,track_id,ms_played,completed)
-           values(%s,%s,%s,%s) returning id, started_at""",
-        (user["id"], track_id, ms_played, completed),
+        """insert into listens(user_id,track_id,ms_played,completed,source,source_id,pos,
+                               started_at)
+           values(%s,%s,%s,%s,%s,%s,%s, coalesce(to_timestamp(%s), now()))
+           returning id, started_at""",
+        (user["id"], track_id, ms_played, completed, source, source_id, pos, at),
     )
     # Into a listening diary elsewhere, if this person keeps one. After the listen is
     # written and off to one side: see scrobble.after_a_listen.

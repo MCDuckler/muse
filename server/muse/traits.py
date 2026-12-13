@@ -14,7 +14,7 @@ import json
 import math
 import re
 
-from . import catalog, db
+from . import catalog, db, soundprint
 
 # How far the automix pulls a record's tempo (Booth.bridgeReach in the app).
 REACH = 0.16
@@ -154,6 +154,17 @@ def cosine(a, b) -> float | None:
     return dot / (na * nb) if na > 0 and nb > 0 else None
 
 
+def _print_similarity(a: dict, b: dict) -> float | None:
+    ia = a.get("track_id") or a.get("id")
+    ib = b.get("track_id") or b.get("id")
+    if not ia or not ib:
+        return None
+    try:
+        return soundprint.similarity(int(ia), int(ib))
+    except Exception:  # noqa: BLE001 — the booth's answer never waits on this
+        return None
+
+
 def sound_alike(sim: float) -> float:
     """The cosine of two sound rows on a 0 to 1 scale that tells records apart."""
     return min(1.0, max(0.0, (sim - 0.75) / 0.2))
@@ -187,7 +198,18 @@ def judge(a: dict, b: dict, wanted_step: float = 0.0) -> tuple[float, list[str]]
     if ea is not None and eb is not None:
         step = eb - ea
         score += 0.2 * max(0.0, 1 - abs(step - wanted_step) / 0.3)
-    sim = cosine(a.get("sound"), b.get("sound"))
+    sim = _print_similarity(a, b)
+    if sim is not None:
+        # Both have a soundprint (soundprint.py): it hears more than the sound row.
+        alike = soundprint.alike01(sim)
+        score += 0.2 * alike
+        if alike > 0.75:
+            words.append("sounds alike")
+        elif alike <= 0.0:
+            words.append("a different sound")
+        sim = None
+    else:
+        sim = cosine(a.get("sound"), b.get("sound"))
     if sim is not None:
         # Measured over a library of five thousand: the median pair sits at 0.85, the
         # top tenth from 0.94, the bottom tenth under 0.6 — so 0.75 to 0.95 is the

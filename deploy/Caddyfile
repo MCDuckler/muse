@@ -177,3 +177,77 @@ ntfy.89-58-49-140.nip.io {
 		flush_interval -1
 	}
 }
+
+# Photoshopper3000 remote access (repo photo-edit, deploy/remote). The app runs at home
+# and dials in over a reverse SSH tunnel (user p3ktunnel → 172.18.0.1:8793). p3k-gate
+# (systemd, 172.18.0.1:8794) checks every request before anything crosses the tunnel.
+p3k.89-58-49-140.nip.io {
+	encode zstd gzip
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+
+	# Sign-in and sign-out pages.
+	handle /_gate/* {
+		reverse_proxy 172.18.0.1:8794
+	}
+
+	# Pairing hands out the LAN token and trusts loopback, which is where every
+	# tunnelled request appears to come from. Never from outside.
+	handle /api/pair/* {
+		respond 404
+	}
+
+	handle {
+		forward_auth 172.18.0.1:8794 {
+			uri /_gate/verify
+		}
+		reverse_proxy 172.18.0.1:8793 {
+			# The gate's credentials stop here; the home server never sees them.
+			header_up -Authorization
+			header_up -Cookie
+		}
+	}
+
+	# Nothing listening on the tunnel port: the home server is asleep or offline.
+	handle_errors 502 503 504 {
+		header Cache-Control no-store
+		respond "Photoshopper is offline: the home server is asleep or its tunnel is down." 502
+	}
+}
+
+# Public file drop (systemd `filedrop`, /opt/filedrop, files in /var/lib/filedrop/files).
+# Anyone can list, download and add files; nothing can be deleted or replaced over HTTP.
+files.89-58-49-140.nip.io {
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		X-Robots-Tag "noindex, nofollow"
+		-Server
+	}
+	reverse_proxy 172.18.0.1:8795 {
+		flush_interval -1
+		request_buffers 0
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}
+
+shots.89-58-49-140.nip.io {
+	header X-Robots-Tag noindex
+	handle /b0ba960f97c3bcb4/* {
+		root * /dampflok/cta-shots
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}
