@@ -41,6 +41,7 @@ mod search;
 mod queue;
 mod pick;
 mod played;
+mod details;
 mod discover;
 mod people;
 mod sleep;
@@ -223,6 +224,8 @@ pub struct WetOwl {
     pub filter_q: String,
     /// Suggestions under playlists put away (for this run).
     pub suggest_hidden: bool,
+    /// The Edit Details sheet, open.
+    pub edit_sheet: Option<details::EditSheet>,
     pub shelves: playlists::Shelves,
     pub dl_house: downloads::HouseQueue,
     pub sleep: Option<sleep::Sleep>,
@@ -299,6 +302,7 @@ impl WetOwl {
             list_filter: None,
             filter_q: String::new(),
             suggest_hidden: false,
+            edit_sheet: None,
             shelves: Default::default(),
             dl_house: Default::default(),
             sleep: None,
@@ -629,6 +633,7 @@ impl Render for WetOwl {
             .children(layers)
             .children(overlays::view(self, window, cx))
             .children(playlists::prompt_view(self, cx))
+            .children(details::view(self, cx))
             .children(connect::devices_view(self, &snap, cx))
             .children(equalizer::popover(self, window, cx))
             .child({

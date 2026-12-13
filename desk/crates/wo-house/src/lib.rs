@@ -1803,6 +1803,13 @@ impl House {
         Ok(Page { items, total, offset })
     }
 
+    /// A song's tags put right by hand (PATCH /tracks/{id}): the fields given change, the
+    /// rest stay. The song as it now is.
+    pub fn edit_track(&self, id: i64, fields: &serde_json::Value) -> Result<Track> {
+        let v = self.send("PATCH", &format!("/tracks/{id}"), Some(fields))?;
+        serde_json::from_value(v).map_err(|e| Error::Net(e.to_string()))
+    }
+
     /// Songs from your own library that would sit well in playlist `id`.
     pub fn suggested(&self, id: i64, limit: u32) -> Result<Vec<Track>> {
         let v: serde_json::Value = self.json(&format!("/playlists/{id}/suggested?limit={limit}"))?;

@@ -57,6 +57,8 @@ pub enum Do {
     RemoveDownload,
     /// Never offered again (the house's dislike).
     NotForMe,
+    /// Its title, artists, album, year put right.
+    EditDetails,
 }
 
 #[derive(Clone, PartialEq, gpui::Action)]
@@ -64,7 +66,7 @@ pub enum Do {
 pub struct TrackDo(pub Do);
 
 impl WetOwl {
-    pub fn on_track_do(&mut self, a: &TrackDo, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn on_track_do(&mut self, a: &TrackDo, window: &mut Window, cx: &mut Context<Self>) {
         let Some((i, rec)) = self.menu_target.clone() else { return };
         let mut d = lock(&self.desk);
         match a.0 {
@@ -87,6 +89,10 @@ impl WetOwl {
             Do::NotForMe => {
                 drop(d);
                 self.not_for_me(rec.id, rec.title.clone(), false, cx);
+            }
+            Do::EditDetails => {
+                drop(d);
+                self.open_edit_details(&rec, window, cx);
             }
             Do::AddToJam | Do::JamNext => {
                 drop(d);
@@ -191,6 +197,7 @@ impl WetOwl {
             Item::new(if fav { "Remove from Favourites" } else { "Add to Favourites" }, TrackDo(Do::Fav)).enabled(house),
             Item::new("Start Station", TrackDo(Do::Station)).enabled(house),
             Item::new("Not For Me", TrackDo(Do::NotForMe)).enabled(house),
+            Item::new("Edit Details…", TrackDo(Do::EditDetails)).enabled(house),
             Item::new("Go to Album", TrackDo(Do::GoAlbum)).enabled(album),
             Item::new("Go to Artist", TrackDo(Do::GoArtist)).enabled(artist),
             if self.dl.kept(rec_id) { Item::new("Remove Download", TrackDo(Do::RemoveDownload)) } else { Item::new("Download", TrackDo(Do::Download)).enabled(house) },
