@@ -44,6 +44,7 @@ mod played;
 mod details;
 mod discover;
 mod people;
+mod services;
 mod sleep;
 mod nowplaying;
 mod stage;
@@ -110,6 +111,8 @@ pub enum Page {
     People,
     /// Music: one person's page.
     Person { id: i64, name: String },
+    /// Settings: the other services music is kept on, and their playlists.
+    Services,
     /// Music: the songs kept on this computer.
     Downloads,
     /// Music: its settings.
@@ -131,6 +134,7 @@ impl Page {
             "eq" | "equalizer" => Some(Page::Equalizer),
             "jam" => Some(Page::Jam),
             "people" => Some(Page::People),
+            "services" => Some(Page::Services),
             "downloads" => Some(Page::Downloads),
             "settings" => Some(Page::Settings),
             "booth" | "perform" => Some(Page::Booth),
@@ -157,6 +161,7 @@ impl Page {
             Page::Equalizer => "Equalizer".into(),
             Page::Jam => "Jam".into(),
             Page::People => "People".into(),
+            Page::Services => "Services".into(),
             Page::Person { name, .. } => name.clone(),
             Page::Downloads => "Downloads".into(),
             Page::Settings => "Settings".into(),
@@ -226,6 +231,7 @@ pub struct WetOwl {
     pub suggest_hidden: bool,
     /// The Edit Details sheet, open.
     pub edit_sheet: Option<details::EditSheet>,
+    pub services: services::ServicesUi,
     pub shelves: playlists::Shelves,
     pub dl_house: downloads::HouseQueue,
     pub sleep: Option<sleep::Sleep>,
@@ -303,6 +309,7 @@ impl WetOwl {
             filter_q: String::new(),
             suggest_hidden: false,
             edit_sheet: None,
+            services: Default::default(),
             shelves: Default::default(),
             dl_house: Default::default(),
             sleep: None,
@@ -442,6 +449,7 @@ impl WetOwl {
             Page::Recent => played::view(self, window, cx),
             Page::Discover => discover::view(self, window, cx),
             Page::People => people::view(self, window, cx),
+            Page::Services => services::view(self, window, cx),
             Page::Person { id, .. } => {
                 let id = *id;
                 people::person(self, id, snap, window, cx)

@@ -280,6 +280,54 @@ pub struct Beside {
     pub songs: i64,
 }
 
+/// A service a profile can be linked from (Deezer, SoundCloud, Bandcamp, YouTube Music).
+#[derive(Clone, Debug, Deserialize)]
+pub struct Service {
+    pub provider: String,
+    pub label: String,
+    #[serde(default)]
+    pub hint: String,
+    /// "name" (a profile's name or link), "code" or "paste" (a sign-in: the phone app).
+    #[serde(default)]
+    pub sign_in: String,
+    #[serde(default)]
+    pub linked: Option<ServiceAccount>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ServiceAccount {
+    #[serde(default)]
+    pub handle: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+/// A playlist on a linked service, and its mirror here if it has one.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RemoteList {
+    pub remote_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub count: Option<i64>,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub mirror: Option<Mirror>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Mirror {
+    pub playlist_id: i64,
+    /// Its songs here (the linked services say items, Spotify tracks).
+    #[serde(default, alias = "tracks")]
+    pub items: i64,
+    /// Spotify's songs not found yet.
+    #[serde(default)]
+    pub unmatched: i64,
+    #[serde(default)]
+    pub last_synced_at: Option<String>,
+}
+
 /// Everybody, as /people gives them.
 #[derive(Clone, Debug, Deserialize)]
 pub struct People {
@@ -1808,6 +1856,35 @@ impl House {
     pub fn edit_track(&self, id: i64, fields: &serde_json::Value) -> Result<Track> {
         let v = self.send("PATCH", &format!("/tracks/{id}"), Some(fields))?;
         serde_json::from_value(v).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// Every service a profile can be linked from, linked or not (/linked).
+    pub fn services(&self) -> Result<Vec<Service>> {
+        let v: serde_json::Value = self.json("/linked")?;
+        serde_json::from_value(v["accounts"].clone()).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// A service linked by the name on its profile (or the profile's link).
+    pub fn link_service(&self, provider: &str, handle: &str) -> Result<()> {
+        self.post_said(&format!("/linked/{provider}"), &serde_json::json!({ "handle": handle })).map(|_| ())
+    }
+
+    pub fn unlink_service(&self, provider: &str) -> Result<()> {
+        self.send("DELETE", &format!("/linked/{provider}"), None).map(|_| ())
+    }
+
+    /// A linked service's playlists (Spotify's: provider "spotify"), each with its mirror
+    /// here if there is one.
+    pub fn remote_lists(&self, provider: &str) -> Result<Vec<RemoteList>> {
+        let path = if provider == "spotify" { "/spotify/playlists".to_string() } else { format!("/linked/{provider}/playlists") };
+        let v: serde_json::Value = self.get_said(&path)?;
+        serde_json::from_value(v["items"].clone()).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// A remote playlist mirrored here (or brought up to date): queued on the house.
+    pub fn mirror_list(&self, provider: &str, remote_id: &str, name: &str) -> Result<()> {
+        let path = if provider == "spotify" { "/spotify/sync".to_string() } else { format!("/linked/{provider}/sync") };
+        self.post_said(&path, &serde_json::json!({ "remote_id": remote_id, "name": name })).map(|_| ())
     }
 
     /// Songs from your own library that would sit well in playlist `id`.

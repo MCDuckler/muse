@@ -217,7 +217,14 @@ fn listening(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
         Load::Err(e) => row("audio-x-generic", GREY, "Spotify", format!("Not known: {e}"), div()),
         _ => row("audio-x-generic", GREY, "Spotify", "…", div()),
     };
-    group("Listening", vec![lb, sp])
+    let more = row(
+        "network-server",
+        TEAL,
+        "Other services",
+        "Deezer, SoundCloud, Bandcamp, YouTube Music: link a profile, mirror its playlists",
+        button("st-services", None, "Services…").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Services, cx))),
+    );
+    group("Listening", vec![lb, sp, more])
 }
 
 pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
