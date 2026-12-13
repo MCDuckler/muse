@@ -39,6 +39,8 @@ class Api(
     @Volatile var base: String = DEFAULT_SERVER,
     @Volatile var token: String? = null,
     client: OkHttpClient? = null,
+    /** Where the house's answers that may be kept (peaks, lyrics) are kept. None: nothing is. */
+    cacheDir: java.io.File? = null,
 ) {
     /** Called on a 401 for anything but signing in: the token is gone. */
     @Volatile var onUnauthorized: (() -> Unit)? = null
@@ -56,6 +58,21 @@ class Api(
             } else chain.proceed(r)
         }
         .build()
+
+    /**
+     * The same client, for the house's answers only, with a cache on disk: what the house
+     * says may be kept (a song's peaks, its pulse, its lyrics) is asked for once, not on
+     * every visit to Now playing. Not for songs, covers or updates — a song is a year's
+     * Cache-Control, and would push everything else out; those have caches of their own.
+     */
+    private val answers: OkHttpClient =
+        if (cacheDir == null) http else http.newBuilder().cache(okhttp3.Cache(cacheDir, HTTP_CACHE_BYTES)).build()
+
+    /** Everything the house's answers keep on this phone, let go. */
+    fun clearAnswers() { runCatching { answers.cache?.evictAll() } }
+
+    /** How much the kept answers take up. */
+    fun answersBytes(): Long = runCatching { answers.cache?.size() ?: 0L }.getOrDefault(0L)
 
     fun url(path: String, query: Map<String, String?> = emptyMap()): HttpUrl {
         val b = (base + path).toHttpUrlOrNull()?.newBuilder()
@@ -86,7 +103,10 @@ class Api(
 
     fun coverUrl(p: Playlist): String? = p.coverUrl?.let { url(it, mapOf("v" to p.coverVersion)).toString() }
 
-    fun streamUrl(t: Track): String? = t.streamUrl?.let { absolute(it) }
+    /** The song's address; [saver]: the house's lighter copy, for a data plan. */
+    fun streamUrl(t: Track, saver: Boolean = false): String? = t.streamUrl?.let { absolute(it) }?.let {
+        if (!saver) it else it + (if ('?' in it) "&" else "?") + "q=saver"
+    }
 
     // ------------------------------------------------------------------ plumbing
     suspend fun raw(
@@ -106,7 +126,7 @@ class Api(
         }
         val req = Request.Builder().url(url(path, query)).method(method, body).build()
         val res = try {
-            http.newCall(req).execute()
+            answers.newCall(req).execute()
         } catch (e: UnknownHostException) {
             throw ApiError(0, "Can't reach the house")
         } catch (e: SocketTimeoutException) {
@@ -342,6 +362,8 @@ class Api(
 
     companion object {
         const val DEFAULT_SERVER = "https://89-58-49-140.nip.io"
+        /** The house's answers kept on the phone: peaks and lyrics are small, this is plenty. */
+        const val HTTP_CACHE_BYTES = 48L * 1024 * 1024
         val JSON = Json { ignoreUnknownKeys = true; isLenient = true }
         private val JSON_TYPE = "application/json".toMediaType()
 

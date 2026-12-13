@@ -150,6 +150,9 @@ def public(t: dict) -> dict:
         # How far it can be turned up before it clips (dBFS), where the box measured it.
         "true_peak_db": t.get("true_peak_db"),
         "bytes": t.get("bytes"),
+        # Which file the stream is, so a phone that kept the bytes it streamed knows
+        # whether they are still this song's (the audio can be replaced).
+        "audio_version": (t.get("sha256") or "")[:12] or None,
         "provider_id": t.get("provider_id"),
         "stream_url": f"/tracks/{t['id']}/stream" if t.get("path") else None,
     }

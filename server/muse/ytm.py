@@ -107,10 +107,14 @@ def video(video_id: str) -> dict | None:
     d = (data or {}).get("videoDetails") or {}
     if not d.get("videoId"):
         return None
+    if not (d.get("title") or "").strip():
+        # A video id is not a name. Answering with it made song() believe YouTube had
+        # named the record, and the record kept its id for a title for good.
+        return None
     secs = d.get("lengthSeconds")
     return {
         "video_id": d["videoId"],
-        "title": d.get("title") or video_id,
+        "title": d["title"],
         "artists": [d["author"]] if d.get("author") else [],
         "album": None,
         "duration_ms": int(secs) * 1000 if secs and str(secs).isdigit() else None,
@@ -221,23 +225,68 @@ def album_tracks(browse_id: str) -> dict:
     }
 
 
+def oembed(video_id: str) -> dict | None:
+    """A video's title and channel from YouTube's public oEmbed endpoint.
+
+    The player API answers this server's datacenter address with "Sign in to confirm
+    you're not a bot" for plenty of videos, and a search filed by songs never finds a
+    plain upload, so both of song()'s ways in can come back empty for a video anybody
+    can watch. oEmbed is a different door that the address is not turned away from.
+    A "<artist> - Topic" channel is YouTube's own page for an artist: the artist is the
+    name before the dash.
+    """
+    if not _VIDEO_ID.match(video_id or ""):
+        return None
+    import httpx
+
+    try:
+        r = httpx.get("https://www.youtube.com/oembed",
+                      params={"format": "json",
+                              "url": f"https://www.youtube.com/watch?v={video_id}"},
+                      timeout=10, follow_redirects=True)
+        if r.status_code != 200:
+            return None
+        d = r.json()
+    except (httpx.HTTPError, ValueError):
+        return None
+    title = (d.get("title") or "").strip() if isinstance(d, dict) else ""
+    if not title or title == video_id:
+        return None
+    author = (d.get("author_name") or "").strip()
+    if author.endswith(" - Topic"):
+        author = author[: -len(" - Topic")].strip()
+    return {"video_id": video_id, "title": title, "artists": [author] if author else [],
+            "album": None, "duration_ms": None,
+            "raw": {"thumbnails": [{"url": d["thumbnail_url"]}] if d.get("thumbnail_url") else []}}
+
+
 def song(video_id: str) -> dict | None:
     """What YouTube Music calls this video: a song, with its artists and album, or —
     where it is not filed as a song (a label's upload, a live set, a bootleg) — the
     video's own title and channel, which is all it says about itself. None only when
     YouTube says nothing at all. (It used to answer None for every video that is not a
-    song, and the record was then named by its id, for good.)"""
-    res = _ask(lambda c: c.search(video_id, filter="songs", limit=1))
+    song, and the record was then named by its id, for good.)
+
+    Raises Unavailable only when YouTube Music refused and oEmbed had nothing either."""
+    refused: Unavailable | None = None
+    try:
+        res = _ask(lambda c: c.search(video_id, filter="songs", limit=1))
+    except Unavailable as e:
+        refused, res = e, []
     for r in res:
         if r.get("videoId") == video_id:
             return _flatten(r)
     try:
         v = video(video_id)
-    except Unavailable:
-        v = None
+    except Unavailable as e:
+        refused, v = refused or e, None
     if v and v.get("title"):
         return {"video_id": video_id, "title": v["title"], "artists": v.get("artists") or [],
                 "album": None, "duration_ms": v.get("duration_ms"), "raw": v.get("raw") or {}}
+    if o := oembed(video_id):
+        return o
+    if refused:
+        raise refused
     return None
 
 

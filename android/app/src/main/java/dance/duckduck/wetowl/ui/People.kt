@@ -81,9 +81,12 @@ fun PeopleScreen(bottom: PaddingValues) {
     var attempt by remember { mutableIntStateOf(0) }
     var jamOpen by remember { mutableStateOf(false) }
     val nods by store.nods.collectAsState()
-    // Read again every half minute while it is on screen: it is a page about now.
+    // Read again every half minute while it is on screen: it is a page about now. Only
+    // while the app is in front: see rememberInFront.
+    val inFront = rememberInFront()
     LaunchedEffect(attempt) {
         while (true) {
+            inFront()
             try { list = store.api.people(); error = null } catch (e: ApiError) { if (list == null) error = e.message }
             runCatching { jams = store.api.runningJams() }
             delay(30_000)

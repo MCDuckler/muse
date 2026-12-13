@@ -458,12 +458,23 @@ fun SourceTag(name: String) {
 
 /** On a mirrored list's page: that it follows a list elsewhere, so changes are made there. */
 @Composable
-private fun MirrorNote(p: Playlist) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun MirrorNote(p: Playlist, onSynced: () -> Unit = {}) {
+    val store = LocalStore.current
+    Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Rounded.CloudSync, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(8.dp))
-        Text("Mirrored from ${p.mirrorOf} · changes made there show up here",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Mirrored from ${p.mirrorOf} · sync to take in what changed there",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f))
+        // A copy of somebody else's list follows the original; this reads it again from there.
+        if (p.ownerName == null) TextButton(onClick = {
+            store.launch {
+                store.api.pullPlaylist(p.id)
+                notes(store, "Syncing ${p.shownName} — the changes arrive in a moment")
+                kotlinx.coroutines.delay(5000)
+                onSynced()
+            }
+        }) { Text("Sync now") }
     }
 }
 
@@ -662,6 +673,18 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
     LaunchedEffect(id, attempt) {
         try { p = store.api.playlist(id); error = null } catch (e: ApiError) { error = e.message }
     }
+    // Songs arriving in the house show on the list as they arrive: a song fetched turns
+    // ready, one that failed says so. A copy of somebody else's list is still filling up
+    // while its songs come in, so it hears every song's news, not only its own. At most a
+    // reload every few seconds, however many arrive at once.
+    var reloadDue by remember { mutableStateOf(false) }
+    HouseNews(id, watching = { p?.tracks?.map { it.id }?.toSet() ?: emptySet() }, any = p?.isMirror == true) {
+        if (reloadDue) return@HouseNews
+        reloadDue = true
+        store.launch {
+            try { kotlinx.coroutines.delay(3000); runCatching { p = store.api.playlist(id) } } finally { reloadDue = false }
+        }
+    }
     LaunchedEffect(id, p?.canEdit) {
         if (p?.canEdit == true && p?.isFavourites == false) runCatching { suggested = store.api.suggestedFor(id) }
     }
@@ -730,7 +753,7 @@ fun PlaylistScreen(id: Int, bottom: PaddingValues) {
                                 }, size = 52.dp)
                             }} else null)
                     }
-                    if (list.isMirror) item { MirrorNote(list) }
+                    if (list.isMirror) item { MirrorNote(list, onSynced = { attempt++ }) }
                     if (list.stationId != null) item {
                         var fresh by remember(list.stationFresh) { mutableStateOf(list.stationFresh ?: 0.5f) }
                         Column(Modifier.padding(horizontal = 24.dp)) {

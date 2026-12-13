@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.LibraryAdd
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lyrics
@@ -70,6 +71,8 @@ import dance.duckduck.wetowl.core.Track
 import dance.duckduck.wetowl.core.addFound
 import dance.duckduck.wetowl.core.foundAlbum
 import dance.duckduck.wetowl.core.searchEverything
+import dance.duckduck.wetowl.core.takeFound
+import dance.duckduck.wetowl.core.int
 import dance.duckduck.wetowl.ui.theme.RoundButton
 import dance.duckduck.wetowl.ui.theme.well
 import kotlinx.coroutines.delay
@@ -233,10 +236,13 @@ private fun FoundRow(f: Found, onTaken: (Track) -> Unit = {}, onUsed: () -> Unit
         when (f.kind) {
             "artist" -> go.artist(f.title)
             "label" -> go.open("bandcamp?url=${Uri.encode(f.id)}&name=${Uri.encode(f.title)}")
-            "playlist" -> f.id.toIntOrNull()?.let(go::playlist)
+            // One of yours opens as itself; somebody else's opens to be looked at, with a
+            // copy of it a tap away.
+            "playlist" -> if (f.place == "library") f.id.toIntOrNull()?.let(go::playlist)
+                else go.open("found-album?place=${f.place}&id=${Uri.encode(f.id)}&kind=playlist")
             "folder" -> f.id.toIntOrNull()?.let { go.open("folder/$it") }
             "album" -> if (f.place == "library") go.album(f.title, f.subtitle)
-                else go.open("found-album?place=${f.place}&id=${Uri.encode(f.id)}")
+                else go.open("found-album?place=${f.place}&id=${Uri.encode(f.id)}&kind=album")
             else -> playFound(store, f)
         }
     }.padding(horizontal = 18.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -278,16 +284,55 @@ private fun FoundRow(f: Found, onTaken: (Track) -> Unit = {}, onUsed: () -> Unit
     menuFor?.let { SongSheet(it, onDismiss = { menuFor = null }) }
 }
 
-/** A record found somewhere else, opened: what is on it, to play or take in whole. */
+/**
+ * Songs on a list arriving in the house — fetched, failed, renamed — as they happen, so the
+ * list can show it the way a record's page does instead of standing still until it is
+ * opened again. [watching] says which songs the list holds; [any] hears every song's news
+ * (a copy still filling up holds songs it does not know the ids of yet).
+ */
 @Composable
-fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues) {
+internal fun HouseNews(key: Any?, watching: () -> Set<Int>, any: Boolean = false, onNews: (Int) -> Unit) {
+    val store = LocalStore.current
+    LaunchedEffect(key) {
+        store.others.collect { e ->
+            if (e.name != "track_ready" && e.name != "track_failed" && e.name != "track_updated") return@collect
+            val tid = e.data.int("track_id") ?: e.data.int("id") ?: return@collect
+            if (any || tid in watching()) runCatching { onNews(tid) }
+        }
+    }
+}
+
+/** How much of a found list the house has: "12 of 30 here · 3 fetching". */
+private fun houseLine(rows: List<Found>): String? {
+    val songs = rows.filter { it.plays }
+    val here = songs.mapNotNull { it.track }
+    if (here.isEmpty()) return null
+    val ready = here.count { it.isReady }
+    val coming = here.count { !it.isReady && !it.isFailed }
+    return listOfNotNull(if (ready == songs.size) "all here" else "$ready of ${songs.size} here",
+        coming.takeIf { it > 0 }?.let { "$it fetching" }).joinToString(" · ")
+}
+
+/** Where a whole list can be kept as a copy that follows the original. */
+private val KEEPABLE = setOf("ytmusic", "soundcloud", "bandcamp")
+
+/** A record or a playlist found somewhere else, opened: what is on it, to play, take in, or keep a copy of. */
+@Composable
+fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues, kind: String = "album") {
     val store = LocalStore.current
     var a by remember { mutableStateOf<FoundAlbum?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var attempt by remember { mutableIntStateOf(0) }
     var taking by remember { mutableStateOf(false) }
     LaunchedEffect(place, id, attempt) {
-        try { a = store.api.foundAlbum(place, id); error = null } catch (e: ApiError) { error = e.message }
+        try { a = store.api.foundAlbum(place, id, kind); error = null } catch (e: ApiError) { error = e.message }
+    }
+    // A song here that the house fetches, or fails to, changes its row there and then.
+    HouseNews(place to id, watching = { a?.tracks?.mapNotNull { it.track?.id }?.toSet() ?: emptySet() }) { tid ->
+        store.launch {
+            val fresh = runCatching { store.api.track(tid) }.getOrNull() ?: return@launch
+            a = a?.let { cur -> cur.copy(tracks = cur.tracks.map { if (it.track?.id == tid) it.copy(track = fresh, known = true) else it }) }
+        }
     }
     val al = a
     Box(Modifier.fillMaxSize()) {
@@ -305,8 +350,9 @@ fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues) {
             LazyColumn(contentPadding = bottom) {
                 item {
                     CollectionHead(store.api.absolute(al.coverUrl), al.title,
-                        listOfNotNull(al.artist, al.year, "${al.tracks.size} songs", PLACE_NAMES[place]).joinToString(" · "),
-                        kicker = "Record",
+                        listOfNotNull(al.artist, al.year, "${al.tracks.size} songs", houseLine(al.tracks),
+                            PLACE_NAMES[place]).joinToString(" · "),
+                        kicker = if (kind == "playlist") "Playlist" else "Record",
                         onPlay = { taking = true; store.launch { try { store.play(takeAll(), 0, al.title) } finally { taking = false } } },
                         onShuffle = { taking = true; store.launch { try { store.play(takeAll().shuffled(), 0, al.title) } finally { taking = false } } },
                         playEnabled = !taking && al.tracks.isNotEmpty(),
@@ -318,6 +364,26 @@ fun FoundAlbumScreen(place: String, id: String, bottom: PaddingValues) {
                                         val got = takeAll()
                                         store.playback.notes.tryEmit("Taking in ${got.size} songs from ${al.title}")
                                     } finally { taking = false }
+                                }
+                            }, size = 52.dp, enabled = !taking)
+                            // A copy among your playlists that follows the original: "Sync
+                            // now" in its menu reads it again from there. Pressed again
+                            // here, it refreshes the copy you have rather than making another.
+                            if (place in KEEPABLE) RoundButton(Icons.Rounded.LibraryAdd, "Save a copy to your playlists", {
+                                taking = true
+                                store.launch {
+                                    try {
+                                        store.api.takeFound(place, id, kind, al.title.ifBlank { null })
+                                        store.playback.notes.tryEmit("Saving “${al.title}” to your playlists — it follows the original")
+                                    } finally { taking = false }
+                                    // The copy is made in the background: its songs reach the
+                                    // house over the next while, and each row here turns into the
+                                    // house's own (fetching, then ready) as it does.
+                                    for (wait in listOf(4L, 10L, 20L, 40L)) {
+                                        delay(wait * 1000)
+                                        runCatching { a = store.api.foundAlbum(place, id, kind) }
+                                    }
+                                    store.refreshPlaylists()
                                 }
                             }, size = 52.dp, enabled = !taking)
                         })

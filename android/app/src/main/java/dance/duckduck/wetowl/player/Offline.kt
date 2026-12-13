@@ -7,13 +7,18 @@ import android.net.Uri
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadRequest
+import androidx.media3.exoplayer.scheduler.Requirements
 import dance.duckduck.wetowl.core.Api
+import dance.duckduck.wetowl.core.DataPrefs
+import dance.duckduck.wetowl.core.Prefs
 import dance.duckduck.wetowl.core.Track
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,12 +43,38 @@ data class KeptList(val key: String, val name: String, val tracks: List<Track>)
 fun cacheKey(trackId: Int) = "track-$trackId"
 
 /**
+ * The key a streamed song is kept under: the song, which file it is, and which copy (the
+ * whole song or the house's lighter one). The address can't be the key — a stream key in
+ * it changes every session. Null where nothing tells this file from the next one the song
+ * might get (an older house): then it is not kept, rather than kept wrong.
+ */
+fun streamKey(t: Track, saver: Boolean): String? {
+    val file = t.audioVersion ?: t.bytes?.let { "b$it" } ?: return null
+    return "track-${t.id}-$file-${if (saver) "saver" else "full"}"
+}
+
+/** A key of the kept songs ([cacheKey]) rather than of the streamed ones ([streamKey]). */
+internal fun isKeptKey(key: String?) = key != null && key.startsWith("track-") && key.drop(6).all(Char::isDigit)
+
+/** Songs kept on the phone come down on Wi-Fi only, or over any connection. */
+fun requirementsFor(wifiOnly: Boolean) =
+    Requirements(if (wifiOnly) Requirements.NETWORK_UNMETERED else Requirements.NETWORK)
+
+/** What streamed songs may take up before the least played go. */
+const val STREAMED_BYTES = 512L * 1024 * 1024
+
+/**
  * Music kept on the phone, to play with no connection. A playlist (or a queue) is
  * "kept": every song on it is downloaded into a cache that is never evicted, and the
  * player reads through that cache first — so a kept song plays from the phone even
  * when the house can be reached. Songs on no kept list any more are let go.
  */
-class Offline(private val context: Context, private val api: Api, private val scope: CoroutineScope) {
+class Offline(
+    private val context: Context,
+    private val api: Api,
+    private val scope: CoroutineScope,
+    private val prefs: Prefs? = null,
+) {
     /** Through the download service when the app runs for real; straight to the manager in tests. */
     var useService = true
 
@@ -51,20 +82,82 @@ class Offline(private val context: Context, private val api: Api, private val sc
     private val metaFile = File(dir, "kept.json")
     private val db = StandaloneDatabaseProvider(context)
     val cache = SimpleCache(File(dir, "audio"), NoOpCacheEvictor(), db)
+
+    /**
+     * What was streamed, kept so that playing it again costs no data: the least played go
+     * first past [STREAMED_BYTES]. In the cache folder, which Android may empty when it is
+     * short of room — this is only ever a copy of what the house has.
+     */
+    val streamed = SimpleCache(File(context.cacheDir, "streamed"), LeastRecentlyUsedCacheEvictor(STREAMED_BYTES), db)
+
     // The house over the network, and a file for a song this phone fetched itself.
     private val upstream = androidx.media3.datasource.DefaultDataSource.Factory(context, OkHttpDataSource.Factory(api.http))
 
-    /** What the player reads through: the phone first, the house for anything not kept. */
-    val dataSource: DataSource.Factory = CacheDataSource.Factory()
+    private val fromKept = CacheDataSource.Factory()
         .setCache(cache)
         .setUpstreamDataSourceFactory(upstream)
-        // Only downloads go in; what is merely streamed is not kept.
+        // Only downloads go in here.
         .setCacheWriteDataSinkFactory(null)
         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    private val streamedKept = CacheDataSource.Factory()
+        .setCache(streamed)
+        .setUpstreamDataSourceFactory(upstream)
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    private val streamedOnly = CacheDataSource.Factory()
+        .setCache(streamed)
+        .setUpstreamDataSourceFactory(upstream)
+        .setCacheWriteDataSinkFactory(null)
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+
+    private fun keepStreamed() = prefs?.liveFlag(DataPrefs.KEEP_STREAMED, true)?.value ?: true
+
+    /**
+     * What the player reads through. A kept song ([cacheKey]) from the kept songs, as
+     * always; a streamed one ([streamKey]) through the streamed songs, written there as it
+     * plays when that is wanted; anything else (a file, a song with no key) as it is.
+     */
+    val dataSource: DataSource.Factory = ByKey { key ->
+        when {
+            isKeptKey(key) -> fromKept
+            key != null && key.startsWith("track-") -> if (keepStreamed()) streamedKept else streamedOnly
+            else -> upstream
+        }
+    }
 
     val manager = DownloadManager(context, db, cache, upstream, Executors.newFixedThreadPool(2)).apply {
         maxParallelDownloads = 2
         minRetryCount = 3
+        requirements = requirementsFor(prefs?.liveFlag(DataPrefs.WIFI_ONLY, true)?.value ?: false)
+    }
+
+    /** Songs are waiting to be kept, and only a Wi-Fi connection will let them come. */
+    val waitingForWifi = MutableStateFlow(false)
+
+    /** How much the streamed songs take up. */
+    val streamedBytes = MutableStateFlow(0L)
+
+    /** Whether the song's audio is whole in the kept songs: then it plays from there. */
+    fun hasWhole(id: Int): Boolean = id in onPhone.value || runCatching {
+        val key = cacheKey(id)
+        val length = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        length > 0 && cache.isCached(key, 0, length)
+    }.getOrDefault(false)
+
+    /** Every streamed song let go (the kept ones stay). */
+    suspend fun clearStreamed() = withContext(Dispatchers.IO) {
+        runCatching { streamed.keys.toList().forEach(streamed::removeResource) }
+        streamedBytes.value = runCatching { streamed.cacheSpace }.getOrDefault(0L)
+    }
+
+    fun countStreamed() {
+        scope.launch(Dispatchers.IO) { streamedBytes.value = runCatching { streamed.cacheSpace }.getOrDefault(0L) }
+    }
+
+    private fun waitingAgain() {
+        waitingForWifi.value = manager.currentDownloads.any { it.state == Download.STATE_QUEUED } &&
+            (manager.notMetRequirements and Requirements.NETWORK_UNMETERED) != 0
     }
 
     val kept = MutableStateFlow<List<KeptList>>(emptyList())
@@ -81,7 +174,16 @@ class Offline(private val context: Context, private val api: Api, private val sc
             override fun onDownloadChanged(m: DownloadManager, d: Download, e: Exception?) = recount()
             override fun onDownloadRemoved(m: DownloadManager, d: Download) = recount()
             override fun onInitialized(m: DownloadManager) = recount()
+            override fun onWaitingForRequirementsChanged(m: DownloadManager, waiting: Boolean) = waitingAgain()
+            override fun onRequirementsStateChanged(m: DownloadManager, r: Requirements, notMet: Int) = waitingAgain()
         })
+        // On Wi-Fi only, or not: followed as the setting changes, and the waiting let go at once.
+        prefs?.let { p ->
+            scope.launch {
+                p.liveFlag(DataPrefs.WIFI_ONLY, true).collect { manager.requirements = requirementsFor(it); waitingAgain() }
+            }
+        }
+        countStreamed()
         manager.resumeDownloads()
         scope.launch {
             while (true) {
@@ -131,6 +233,7 @@ class Offline(private val context: Context, private val api: Api, private val sc
             if (onPhone.value != done) onPhone.value = done
             if (keeping.value != going) keeping.value = going
             bytes.value = space
+            waitingAgain()
           } while (recountAgain)
         }
     }
@@ -244,6 +347,7 @@ class Offline(private val context: Context, private val api: Api, private val sc
         put("state", t.state); t.coverUrl?.let { put("cover_url", it) }; t.coverColor?.let { put("cover_color", it) }
         t.coverVersion?.let { put("cover_version", it) }; t.streamUrl?.let { put("stream_url", it) }
         t.gainDb?.let { put("gain_db", it) }
+        t.audioVersion?.let { put("audio_version", it) }; t.bytes?.let { put("bytes", it) }
     }
 
     suspend fun clearAll() = withContext(Dispatchers.Main) { forgetAll() }

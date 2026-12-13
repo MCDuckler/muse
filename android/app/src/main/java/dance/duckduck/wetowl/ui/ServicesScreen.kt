@@ -104,8 +104,13 @@ fun ServicesScreen(bottom: PaddingValues) {
         runCatching { list = store.api.services() }
         runCatching { lb = store.api.scrobbling() }
     }
-    // Back from the browser after a Spotify sign-in: looked at again.
-    LaunchedEffect(Unit) { while (true) { delay(6000); runCatching { spotify = store.api.spotify() } } }
+    // Back from the browser after a Spotify sign-in: looked at again. On coming back to the
+    // app, rather than every six seconds for as long as this page was open — which went on
+    // asking from the background the whole time somebody was away in the browser.
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        val asking = store.launch { runCatching { spotify = store.api.spotify() } }
+        onPauseOrDispose { asking.cancel() }
+    }
     LaunchedEffect(code) {
         val c = code ?: return@LaunchedEffect
         while (true) {

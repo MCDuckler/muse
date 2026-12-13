@@ -95,11 +95,17 @@ fun rememberPosition(): Pair<Long, Long> {
     val playback = LocalStore.current.playback
     var pos by remember { mutableLongStateOf(playback.positionMs) }
     var dur by remember { mutableLongStateOf(playback.durationMs) }
+    // Four times a second while the music plays and the screen is in front. Paused, the
+    // position does not move, so once a second is plenty (a seek from the lock screen still
+    // shows within it); behind, not at all — this loop kept waking the phone four times a
+    // second from the background for as long as music played with the player open.
+    val inFront = rememberInFront()
     LaunchedEffect(Unit) {
         while (true) {
+            inFront()
             pos = playback.positionMs
             dur = playback.durationMs
-            delay(250)
+            delay(if (playback.exo.isPlaying) 250 else 1000)
         }
     }
     return pos to dur

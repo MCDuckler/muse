@@ -777,13 +777,22 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         if (userAgent == null) {
             userAgent = Util.getUserAgent(context, "just_audio");
         }
+        // WetOwl: taken off before the rest go out as request headers. See WetowlSongCache.
+        final Map<String, String> headersCopy = stringHeaders == null ? null : new HashMap<>(stringHeaders);
+        final String cacheKey = headersCopy == null ? null : headersCopy.remove(WetowlSongCache.KEY_HEADER);
+        final String cacheMax = headersCopy == null ? null : headersCopy.remove(WetowlSongCache.MAX_BYTES_HEADER);
         DefaultHttpDataSource.Factory httpDataSourceFactory = new DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent)
             .setAllowCrossProtocolRedirects(true);
-        if (stringHeaders != null && stringHeaders.size() > 0) {
-            httpDataSourceFactory.setDefaultRequestProperties(stringHeaders);
+        if (headersCopy != null && headersCopy.size() > 0) {
+            httpDataSourceFactory.setDefaultRequestProperties(headersCopy);
         }
-        return new DefaultDataSource.Factory(context, httpDataSourceFactory);
+        final DataSource.Factory plain = new DefaultDataSource.Factory(context, httpDataSourceFactory);
+        if (cacheKey == null) return plain;
+        final Map<String, String> cacheHeaders = new HashMap<>();
+        cacheHeaders.put(WetowlSongCache.KEY_HEADER, cacheKey);
+        if (cacheMax != null) cacheHeaders.put(WetowlSongCache.MAX_BYTES_HEADER, cacheMax);
+        return WetowlSongCache.wrap(context, plain, cacheHeaders);
     }
 
     private void load(final List<MediaSource> mediaSources, ShuffleOrder shuffleOrder, final long initialPosition, final Integer initialIndex, final Result result) {

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from . import db, sync
+from . import db, jobs, linked, sync
 from .deps import cfg, current_user
 
 router = APIRouter(prefix="/sync")
@@ -57,6 +57,18 @@ def pull(playlist_id: int, user: dict = Depends(current_user)):
         raise HTTPException(404, "no such playlist")
     if not p["remote_id"] or p["kind"] == "local":
         raise HTTPException(400, "playlist is local — nothing to pull from")
+    if p["kind"] in linked.PROVIDERS:
+        # A copy of a YouTube, SoundCloud, Bandcamp or Deezer list — one taken from a
+        # search, or from a linked account — is read again by the same mirror run that
+        # made it. These adapters only know Spotify and a signed-in YouTube Music, so
+        # asking them answered "unknown sync provider" and the copy never moved.
+        if p["kind"] in ("deezer",) and not linked.account(user["id"], p["kind"]):
+            raise HTTPException(409, f"No {p['kind']} account is linked here any more.")
+        db.run("update playlists set last_error=null where id=%s", (playlist_id,))
+        jobs.enqueue("mirror", {"provider": p["kind"], "user_id": user["id"],
+                                "remote_id": p["remote_id"], "name": p["name"],
+                                "owner": p["source_name"]})
+        return {"playlist_id": playlist_id, "queued": True}
     return sync.import_playlist(user["id"], adapter(p["kind"]), p["remote_id"], p["name"],
                                 playlist_id=playlist_id)
 

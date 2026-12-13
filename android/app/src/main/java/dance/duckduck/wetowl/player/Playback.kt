@@ -59,6 +59,12 @@ class Playback(
     context: Context,
     private val api: Api,
     dataSource: androidx.media3.datasource.DataSource.Factory = OkHttpDataSource.Factory(api.http),
+    /** Whether a song is whole among the songs kept on the phone (Offline.hasWhole). */
+    private val isKept: (Int) -> Boolean = { true },
+    /** Whether a song streamed now should be the house's lighter copy (saverNow). */
+    private val saverNow: () -> Boolean = { false },
+    /** Whether a song is kept on the phone in full (see Offline.onPhone). */
+    private val onPhone: (Int) -> Boolean = { false },
     private val onQueueSaved: (Int) -> Unit,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
@@ -99,6 +105,7 @@ class Playback(
         exo.addListener(object : Player.Listener {
             override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
                 holdAtEnd()
+                wakeFor(item)
                 note("song → ${item?.mediaMetadata?.title} (${item?.mediaId}) reason=$reason")
                 closeListen(completed = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
                 val row = rowOf(item)
@@ -168,11 +175,12 @@ class Playback(
                 }
             }
         })
-        // The position, every fifteen seconds while playing, so another device — or this
-        // one after a restart — picks up where it was.
+        // The position, every thirty seconds while playing, so another device — or this
+        // one after a restart — picks up where it was. Thirty, not fifteen: each one is a
+        // request and a radio wake-up, and a pause or a skip writes it at once.
         saver = scope.launch {
             while (isActive) {
-                delay(15_000)
+                delay(30_000)
                 if (exo.isPlaying) saveCursor()
             }
         }
@@ -180,6 +188,22 @@ class Playback(
 
     // ------------------------------------------------------------------ reading
     val positionMs: Long get() = exo.currentPosition.coerceAtLeast(0)
+
+    /**
+     * The Wi-Fi lock only for a song that comes over the network. WAKE_MODE_NETWORK holds
+     * one for as long as anything plays, so a song kept on the phone, or one this phone's
+     * door fetched to a file, kept the radio up for nothing. A wake lock is still held
+     * either way: the CPU has to keep decoding with the screen off.
+     */
+    private var wakeMode = C.WAKE_MODE_NETWORK
+    private fun wakeFor(item: MediaItem?) {
+        val id = item?.mediaMetadata?.extras?.getInt("track_id", -1) ?: -1
+        val local = item?.localConfiguration?.uri?.scheme == "file" || (id >= 0 && onPhone(id))
+        val mode = if (local) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
+        if (mode == wakeMode) return
+        wakeMode = mode
+        exo.setWakeMode(mode)
+    }
     val durationMs: Long get() = exo.duration.takeIf { it != C.TIME_UNSET } ?: (_now.value.track?.durationMs ?: 0)
 
     private fun rowOf(item: MediaItem?): Int {
@@ -204,7 +228,8 @@ class Playback(
     val changed = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST)
 
     // ------------------------------------------------------------------ the list
-    private fun itemFor(t: Track): MediaItem {
+    @androidx.annotation.VisibleForTesting
+    internal fun itemFor(t: Track): MediaItem {
         val meta = MediaMetadata.Builder()
             .setTitle(t.name)
             .setArtist(t.artistLine)
@@ -215,12 +240,19 @@ class Playback(
             .setExtras(Bundle().apply { putInt("track_id", t.id) })
             .build()
         val file = local[t.id]
-        return MediaItem.Builder()
-            .setMediaId(t.rowKey)
-            .setUri(file ?: api.streamUrl(t))
-            .apply { if (file == null) setCustomCacheKey(cacheKey(t.id)) }
-            .setMediaMetadata(meta)
-            .build()
+        val b = MediaItem.Builder().setMediaId(t.rowKey).setMediaMetadata(meta)
+        when {
+            file != null -> b.setUri(file)
+            // Kept on the phone: from there, under the key it was kept with, as always.
+            isKept(t.id) -> b.setUri(api.streamUrl(t)).setCustomCacheKey(cacheKey(t.id))
+            // Streamed: the lighter copy on a data plan, and kept as it plays (Offline).
+            else -> {
+                val saver = saverNow()
+                b.setUri(api.streamUrl(t, saver))
+                streamKey(t, saver)?.let(b::setCustomCacheKey)
+            }
+        }
+        return b.build()
     }
 
     // ------------------------------------------------------------------ songs on their way
