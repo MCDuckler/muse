@@ -61,6 +61,12 @@ def client(cfg, monkeypatch):
     # Nor is Bandcamp's band search; a test that wants labels says which.
     from muse import sources
     monkeypatch.setattr(sources, "bandcamp_bands", lambda q, limit=12: [])
+    # Nor is Deezer's related artists: a test that wants kin writes artist_kin itself.
+    from muse import kin
+    monkeypatch.setattr(kin, "ask_deezer", lambda name: None)
+    monkeypatch.setattr(kin, "_similar_recordings", lambda mbids: [])
+    from muse import mbids as mbids_mod
+    monkeypatch.setattr(mbids_mod, "_post", lambda tok, recordings: [])
     monkeypatch.setattr(ytm, "song", lambda vid: {
         "video_id": vid, "title": f"Song {vid}", "artists": ["Tester"],
         "album": None, "duration_ms": 60_000, "raw": {},
@@ -75,9 +81,13 @@ def client(cfg, monkeypatch):
                   "playlists", "listens", "media", "track_sources", "tracks", "jobs",
                   "devices", "workers", "invites", "provider_accounts", "settings",
                   "samples", "boards",
-                  "users", "radio_edges"):
+                  "users", "radio_edges", "artist_kin", "kin_asked",
+                  "mbid_asked", "song_kin", "song_kin_asked", "yt_names",
+                  "soundprints"):
             c.execute(f"truncate {t} restart identity cascade")
     recommend.forget_sound()
+    from muse import soundprint
+    soundprint.forget()
     for u in cfg.users:                       # re-seed what muse.toml declares
         # Admin, for the same reason create_app does it: whoever the server's own
         # config names owns the server. The truncate above wipes the row create_app

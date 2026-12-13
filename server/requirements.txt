@@ -16,3 +16,4 @@ yt-dlp[default,deno]
 pillow-heif>=0.18
 # Beat tracking and silence detection (beats.py): an FFT is not a thing to write by hand.
 numpy>=2.1
+onnxruntime>=1.20

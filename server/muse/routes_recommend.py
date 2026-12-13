@@ -22,12 +22,13 @@ def _ids(text: str | None) -> list[int]:
 @router.get("")
 def recommend_for(seeds: str | None = None, playlist: int | None = None,
                   queue: int | None = None, fresh: float = 0.5, only: str | None = None,
-                  exclude: str | None = None, limit: int = 12,
+                  exclude: str | None = None, limit: int = 12, surface: str | None = None,
                   user: dict = Depends(current_user)):
     """Songs that go with [seeds] (track ids), a [playlist] or a [queue] — what is on
     and the next few. [fresh] 0 to 1 is how much of the answer is not already yours
     and here; [only] `library` or `new` narrows it. Never anything in [exclude], in the
-    playlist or in the queue."""
+    playlist or in the queue. [surface] names where the answer is shown (crate, cover,
+    ...), for the impressions log."""
     if only not in (None, "", "library", "new"):
         raise HTTPException(400, "only: library or new")
     weights: dict[int, float] = {int(i): 1.0 for i in _ids(seeds)[:12]}
@@ -51,6 +52,9 @@ def recommend_for(seeds: str | None = None, playlist: int | None = None,
         raise HTTPException(400, "seeds, a playlist or a queue to go on")
     picks = recommend.recommend(user["id"], weights, limit=limit, fresh=fresh,
                                 only=only or None, exclude=avoid)
+    where = surface or ("playlist" if playlist is not None else
+                        "queue" if queue is not None else "seeds")
+    recommend.log_impressions(user["id"], f"recommend:{where}"[:64], picks)
     seed_rows = db.all_("select id, title from tracks where id = any(%s)", (list(weights),))
     return {"items": [recommend.public(p) for p in picks],
             "seeds": [{"id": r["id"], "title": r["title"]} for r in seed_rows]}
@@ -68,6 +72,7 @@ def for_home(limit: int = 12, user: dict = Depends(current_user)):
         picks = recommend.recommend(user["id"], seeds, limit=limit, fresh=0.4,
                                     the_taste=tas, weights=recommend.PERSON_WEIGHTS)
         if picks:
+            recommend.log_impressions(user["id"], "home:mix", picks)
             sections.append({"id": "mix", "name": "Made for you",
                              "blurb": "Out of what you have played lately — some yours, some new.",
                              "items": [recommend.public(p) for p in picks]})
@@ -77,6 +82,8 @@ def for_home(limit: int = 12, user: dict = Depends(current_user)):
         items = [{"where": "library", "score": 0, "why": "loved, then left",
                   "track": catalog.public(rows[t])} for t in back if t in rows]
         if items:
+            recommend.log_impressions(user["id"], "home:again",
+                                      [i["track"] for i in items])
             sections.append({"id": "again", "name": "Back in the box",
                              "blurb": "Songs you wore out and then forgot.",
                              "items": items})

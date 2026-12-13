@@ -529,8 +529,20 @@ def cuebench() -> None:
                   ", ".join(f"{k} {off[side][k]}" for k in ("on", "≤4", "≤8", "≤16", ">16")))
 
 
+def recstats(days: int = 30) -> None:
+    """What each recommendation surface showed and what of it was played (recstats.py)."""
+    from . import config, db, recstats as rs
+    cfg = config.load()
+    db.init(cfg.dsn)
+    print(rs.report(days))
+
+
 def main() -> None:
     match sys.argv[1:]:
+        case ["recstats"]:
+            recstats()
+        case ["recstats", days] if days.isdigit():
+            recstats(int(days))
         case ["cuebench"]:
             cuebench()
         case ["fixnames"]:
@@ -584,7 +596,7 @@ def main() -> None:
                      "| splitartists [--apply] | fixsoundcloud [--apply] "
                      "| fixspotifynames [--apply] | markdead [--apply] "
                      "| covers [--apply] | traits [--measure] | pulse --backfill | fixnames [--apply] "
-                     "| housesamples <folder> <owner> [--apply] | cuebench]")
+                     "| housesamples <folder> <owner> [--apply] | cuebench | recstats [days]]")
 
 
 if __name__ == "__main__":

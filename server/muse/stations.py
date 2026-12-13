@@ -286,6 +286,7 @@ def create(user_id: int, kind: str, *, track_id: int | None, album: str | None,
     found = gather(seeds, user_id=user_id, wanted=FIRST, fresh=fresh,
                    avoid_tracks=held(playlist["id"]))
     added = _append(playlist["id"], found)
+    recommend.log_impressions(user_id, f"station:{station['id']}", found)
     prune(user_id)
     return {"playlist_id": playlist["id"], "station_id": station["id"], "added": added}
 
@@ -302,6 +303,7 @@ def extend(station: dict, user_id: int, wanted: int = MORE) -> list[int]:
     have = held(station["playlist_id"])
     found = [t for t in found if t not in have]
     _append(station["playlist_id"], found)
+    recommend.log_impressions(user_id, f"station:{station['id']}", found)
     touch(station["id"])
     return found
 
@@ -328,6 +330,7 @@ def refresh(station: dict, user_id: int) -> int:
                         fresh=station["fresh"], playlist_id=pid,
                         avoid_tracks=seed_ids | set(found))
     added = _append(pid, found)
+    recommend.log_impressions(user_id, f"station:{station['id']}", found)
     touch(station["id"])
     return added
 

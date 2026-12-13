@@ -27,6 +27,10 @@ CLIENT = "WetOwl"
 # listen with something wrong with it, not one to retry for ever.
 GIVE_UP_AFTER = 8
 BATCH = 50
+# A history sent all at once, on connecting: ListenBrainz takes up to a thousand a request;
+# a few hundred keeps each one small. And a breath between them.
+IMPORT_BATCH = 400
+IMPORT_PAUSE_S = 1.0
 
 
 class Refused(Exception):
@@ -81,8 +85,9 @@ def _as_listen(row: dict) -> dict:
     return {"listened_at": int(row["started_at"].timestamp()), "track_metadata": meta}
 
 
-def send_what_is_owed(user_id: int) -> int:
-    """Everything still owed for one person, oldest first. Returns how many went."""
+def send_what_is_owed(user_id: int, batch: int = BATCH) -> int:
+    """What is still owed for one person, oldest first, [batch] at most. Returns how many
+    went."""
     account = db.one("select listenbrainz_token as token from users where id=%s", (user_id,))
     token = (account or {}).get("token")
     if not token:
@@ -95,7 +100,7 @@ def send_what_is_owed(user_id: int) -> int:
              join tracks t on t.id = l.track_id
             where s.user_id = %s and s.sent_at is null and s.attempts < %s
             order by l.started_at limit %s""",
-        (user_id, GIVE_UP_AFTER, BATCH))
+        (user_id, GIVE_UP_AFTER, batch))
     if not owed:
         return 0
     ids = [r["listen_id"] for r in owed]
@@ -133,6 +138,50 @@ def after_a_listen(user_id: int, listen_id: int, ms_played: int,
         threading.Thread(target=_quietly, args=(user_id,), daemon=True).start()
     except Exception:                      # noqa: BLE001 — a diary never breaks a play
         log.exception("could not queue a scrobble")
+
+
+def owe_history(user_id: int) -> int:
+    """Every listen here that counts and was never sent, owed: what a diary connected today
+    should know of the months before it. Returns how many."""
+    with db.pool().connection() as c:
+        cur = c.execute(
+            """insert into scrobbles(listen_id, user_id)
+               select l.id, l.user_id from listens l join tracks t on t.id = l.track_id
+                where l.user_id = %s
+                  and (l.completed or l.ms_played >= 240000
+                       or (t.duration_ms > 0 and l.ms_played * 2 >= t.duration_ms))
+               on conflict do nothing""", (user_id,))
+        return cur.rowcount or 0
+
+
+def send_history(user_id: int, most_batches: int = 200) -> int:
+    """Everything owed, a batch at a time, until none is left or a batch will not go."""
+    import time
+    sent = 0
+    for _ in range(most_batches):
+        n = send_what_is_owed(user_id, batch=IMPORT_BATCH)
+        if not n:
+            break
+        sent += n
+        time.sleep(IMPORT_PAUSE_S)
+    log.info("sent %d listens of history for user %s", sent, user_id)
+    return sent
+
+
+def connected(user_id: int) -> int:
+    """A diary just connected: the history owed, and sent in the background. Returns how
+    many listens are on their way."""
+    n = owe_history(user_id)
+    if n:
+        threading.Thread(target=_history_quietly, args=(user_id,), daemon=True).start()
+    return n
+
+
+def _history_quietly(user_id: int) -> None:
+    try:
+        send_history(user_id)
+    except Exception:                      # noqa: BLE001
+        log.exception("sending the history failed")
 
 
 def _quietly(user_id: int) -> None:

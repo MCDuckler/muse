@@ -618,6 +618,7 @@ def suggested_for(playlist_id: int, limit: int = 8, user: dict = Depends(current
     seeds, every = recommend.seeds_of_playlist(playlist_id)
     picks = recommend.recommend(user["id"], seeds, limit=max(1, min(limit, 24)),
                                 only="library", exclude=every, network=False)
+    recommend.log_impressions(user["id"], "playlist:suggested", picks)
     return {"items": [catalog.public(p.row) for p in picks]}
 
 

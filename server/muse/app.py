@@ -19,7 +19,7 @@ from fastapi import (Body, Depends, FastAPI, Form, Header, HTTPException, Reques
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
-from . import beats_worker, loudness, queue_fetch
+from . import beats_worker, loudness, queue_fetch, soundprint
 from . import (
     auth, catalog, config, db, direct_worker, discover, enrich_worker, exits, failures,
                follows, heavy, jobs, progress, routes_discover,
@@ -94,6 +94,8 @@ def create_app(configuration: config.Config, start_workers: bool = False) -> Fas
     # every record measured by the box: the ones just added or fetched unmeasured at once,
     # the rest of the library worked through quietly (loudness.py)
     measurer = loudness.LoudnessWorker(cfg) if start_workers else None
+    # how each record sounds, as a model trained on Discogs hears it (soundprint.py)
+    printer = soundprint.SoundprintWorker(cfg) if start_workers else None
     # the playback queues' songs fetched without anybody pressing play (queue_fetch.py)
     queues_ahead = queue_fetch.QueueFetcher(cfg) if start_workers else None
 
@@ -113,6 +115,8 @@ def create_app(configuration: config.Config, start_workers: bool = False) -> Fas
             listener.start()
         if measurer:
             measurer.start()
+        if printer:
+            printer.start()
         if queues_ahead:
             queues_ahead.start()
         # Stations of the old shape (a queue) become playlists, once.
@@ -143,6 +147,8 @@ def create_app(configuration: config.Config, start_workers: bool = False) -> Fas
             listener.stop()
         if measurer:
             measurer.stop()
+        if printer:
+            printer.stop()
         if queues_ahead:
             queues_ahead.stop()
         await exits.stop_proxy()

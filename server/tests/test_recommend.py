@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from muse import auth, db, recommend, ytm
+from muse import auth, catalog, db, recommend, ytm
 
 
 def _me() -> int:
@@ -43,6 +43,33 @@ def test_songs_that_share_hand_made_lists_go_together(client, hdr, shelf):
     assert keys[:2] == [b, c], "twice together beats once"
     assert picks[0].where == "library"
     assert "on lists with" in picks[0].why
+
+
+def test_a_tight_list_says_more_than_a_big_mixed_one(client, hdr, shelf):
+    a, b, c, *_ = shelf
+    others = []
+    for n in range(60):
+        t = catalog.create_from_ytm({"video_id": f"BAG{n}", "title": f"Bag Song {n}",
+                                     "artists": [f"Bag Artist {n}"], "album": None,
+                                     "duration_ms": 200_000, "raw": {}}, download=False)
+        db.run("update tracks set state='ready' where id=%s", (t["id"],))
+        others.append(t["id"])
+    _list(client, hdr, "tight", [a, b] + others[:3])
+    _list(client, hdr, "everything", [a, c] + others)
+    _list(client, hdr, "everything again", [a, c] + others[30:])
+    picks = recommend.recommend(_me(), {a: 1.0}, limit=5, network=False)
+    keys = [p.key for p in picks]
+    assert keys.index(b) < keys.index(c), "two big bags together still say less than one tight list"
+
+
+def test_a_station_or_the_favourites_say_nothing_about_what_goes_together(client, hdr, shelf):
+    a, b, c, *_ = shelf
+    st = _list(client, hdr, "a radio", [a, b])
+    fav = _list(client, hdr, "hearts", [a, c])
+    db.run("update playlists set kind='station' where id=%s", (st,))
+    db.run("update playlists set kind='favourites' where id=%s", (fav,))
+    picks = recommend.recommend(_me(), {a: 1.0}, network=False)
+    assert not [p for p in picks if p.lead == "lists"], "the engine's own answers fed back"
 
 
 def test_a_mirrored_library_says_nothing_about_what_goes_with_what(client, hdr, shelf,

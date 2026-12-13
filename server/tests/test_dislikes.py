@@ -51,8 +51,9 @@ def test_never_offered_again_and_it_counts_against_the_artist(client, hdr, shelf
     assert tas.artist_disliked == {"nope artist 1": 1}
 
 
-def test_a_couple_of_an_acts_and_none_of_theirs_is_offered(client, hdr, shelf):
+def test_a_couple_of_an_acts_and_none_of_theirs_is_offered(client, hdr, shelf, monkeypatch):
     a, b, c, d, *_ = shelf
+    monkeypatch.setattr(recommend, "PER_ARTIST", 3)   # all three of theirs, whatever the ties
     db.run("update tracks set artists=%s where id = any(%s)", (["Not Again"], [b, c, d]))
     keys = [p.key for p in recommend.recommend(_me(), {a: 1.0}, network=False)]
     assert d in keys
