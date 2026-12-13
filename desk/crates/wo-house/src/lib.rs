@@ -2417,6 +2417,16 @@ pub struct JamMember {
     pub online: bool,
 }
 
+/// Somebody on the house, as the jam's Invite lists them.
+#[derive(Clone, Debug, Deserialize)]
+pub struct JamPerson {
+    pub id: i64,
+    #[serde(default, deserialize_with = "null_default")]
+    pub name: String,
+    #[serde(default, deserialize_with = "null_default")]
+    pub online: bool,
+}
+
 /// Where the host's music is: as of `age_ms` ago where the house says so.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct JamPlayback {
@@ -2721,6 +2731,23 @@ impl House {
 
     pub fn jam_join(&self, code: &str) -> Result<Jam> {
         serde_json::from_value(self.post_said("/jams/join", &serde_json::json!({ "code": code.trim().to_uppercase() }))?).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// Everyone else on the house, the ones around (a device seen lately) first: for the
+    /// host's Invite.
+    pub fn jam_people(&self) -> Result<Vec<JamPerson>> {
+        let v: serde_json::Value = self.json("/jams/people")?;
+        serde_json::from_value(v["items"].clone()).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// Somebody put in the jam by the host.
+    pub fn jam_invite(&self, id: i64, user_id: i64) -> Result<()> {
+        self.post_said(&format!("/jams/{id}/invite"), &serde_json::json!({ "user_id": user_id })).map(|_| ())
+    }
+
+    /// Somebody taken out of the jam by the host.
+    pub fn jam_remove(&self, id: i64, user_id: i64) -> Result<()> {
+        self.post_said(&format!("/jams/{id}/remove"), &serde_json::json!({ "user_id": user_id })).map(|_| ())
     }
 
     /// Out of the jam (the host's leaving ends it).

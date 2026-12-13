@@ -17,7 +17,7 @@ use lumen_ui::controls::symbol;
 use lumen_ui::input::TextInput;
 use lumen_ui::theme::*;
 use wo_deskcore::{Record, Snapshot};
-use wo_house::{Device, Event, Jam, Queue, RunningJam};
+use wo_house::{Device, Event, Jam, JamPerson, Queue, RunningJam};
 
 use crate::library::{Load, big_button, dim, h1, h2};
 use crate::music::{cover, mmss};
@@ -53,6 +53,8 @@ pub struct Link {
     corrected: Option<Instant>,
     pub running: Load<Vec<RunningJam>>,
     pub code: Option<Entity<TextInput>>,
+    /// The host's Invite list (open, and who is on the house).
+    pub invite: Option<Load<Vec<JamPerson>>>,
 }
 
 impl Link {
@@ -374,6 +376,25 @@ impl WetOwl {
         );
     }
 
+    /// The jam read again at the next frame (after a change made here).
+    pub fn refresh_jam_now(&mut self) {
+        self.link.jam_asked = false;
+    }
+
+    fn toggle_invite(&mut self, cx: &mut Context<Self>) {
+        if self.link.invite.take().is_some() {
+            cx.notify();
+            return;
+        }
+        self.link.invite = Some(Load::Busy);
+        self.ask_house(cx, |h| h.jam_people(), |this, r| {
+            if this.link.invite.is_some() {
+                this.link.invite = Some(r.map_or_else(Load::Err, Load::Ok));
+            }
+        });
+        cx.notify();
+    }
+
     fn refresh_jam_soon(&mut self) {
         self.link.jam_beat = Some(Instant::now() - Duration::from_secs(40));
     }
@@ -430,18 +451,52 @@ impl WetOwl {
         self.link.jam_pushed = Some((Instant::now(), playing, track));
         self.link.jam_seq += 1;
         let (id, seq, qid) = (j.id, self.link.jam_seq, j.queue_id);
-        // the queue's place too, when the record changed (the room's list follows it)
-        let cursor = if changed_track { lock(&self.desk).list_records().map(|(recs, at)| recs.iter().take(at).filter(|r| r.id > 0).count()) } else { None };
+        let list = lock(&self.desk).list_records().map(|(recs, at)| {
+            let ids: Vec<i64> = recs.iter().filter(|r| r.id > 0).map(|r| r.id).collect();
+            let at = recs.iter().take(at).filter(|r| r.id > 0).count();
+            // the place of the record playing (the list's own can lag a jam's skip): the
+            // one nearest where the list says, as a song can be on it twice
+            let at = match track {
+                Some(t) => ids.iter().enumerate().filter(|(_, id)| **id == t).map(|(i, _)| i).min_by_key(|&i| i.abs_diff(at)).unwrap_or(at),
+                None => at,
+            };
+            (ids, at)
+        });
+        // the host's list not the room's (another playlist played, songs put on here,
+        // autoplay's): the room's queue becomes it. Only against a queue read whole.
+        let room: Option<Vec<i64>> = self
+            .link
+            .jam_queue
+            .as_ref()
+            .filter(|q| q.window_from.unwrap_or(0) == 0 && q.total.is_none_or(|t| t as usize == q.items.len()))
+            .map(|q| q.items.iter().map(|i| i.track.id).collect());
+        let replace = match (&list, &room) {
+            (Some((ids, at)), Some(room)) if ids != room && !ids.is_empty() => Some((ids.clone(), *at)),
+            _ => None,
+        };
+        // else the queue's place, when the record changed (the room's list follows it)
+        let cursor = if changed_track && replace.is_none() { list.map(|(_, at)| at) } else { None };
+        if let (Some(c), Some(q)) = (cursor, self.link.jam_queue.as_mut()) {
+            q.cursor_index = c as i64;
+        }
         self.ask_house(
             cx,
             move |h| {
+                let q = match replace {
+                    Some((ids, at)) => Some(h.queue_replace(qid, &ids, at)?),
+                    None => None,
+                };
                 h.jam_playback(id, track, ms, playing, seq)?;
                 if let Some(c) = cursor {
                     let _ = h.queue_cursor(qid, c, ms);
                 }
-                Ok(())
+                Ok(q)
             },
-            |_, _| {},
+            |this, r| {
+                if let Ok(Some(q)) = r {
+                    this.link.jam_queue = Some(q);
+                }
+            },
         );
     }
 
@@ -735,7 +790,10 @@ fn lobby(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
 
 fn in_jam(this: &mut WetOwl, j: &Jam, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
     let who = if j.is_host { "Your jam".to_string() } else { format!("{}'s jam", j.host.clone().unwrap_or_default()) };
-    let members = div().flex().flex_wrap().gap(px(6.)).children(j.members.iter().map(|m| {
+    let (jam_id, host) = (j.id, j.is_host);
+    let members = div().flex().flex_wrap().gap(px(6.)).children(j.members.iter().enumerate().map(|(i, m)| {
+        // the host takes a guest out with the ✕ on their chip
+        let out = (host && !m.host).then_some(m.user_id).flatten();
         div()
             .flex()
             .items_center()
@@ -746,7 +804,66 @@ fn in_jam(this: &mut WetOwl, j: &Jam, snap: &Snapshot, cx: &mut Context<WetOwl>)
             .bg(rgba(pal().hover))
             .child(div().size(px(7.)).rounded_full().bg(if m.online { rgb(0x30D158) } else { rgba(pal().pressed) }))
             .child(div().text_size(px(12.)).child(if m.host { format!("{} (host)", m.name) } else { m.name.clone() }))
+            .when_some(out, |d, uid| {
+                let name = m.name.clone();
+                d.child(
+                    div()
+                        .id(("jam-out", i))
+                        .cursor_pointer()
+                        .rounded_full()
+                        .hover(|d| d.bg(rgba(pal().pressed)))
+                        .child(symbol("window-close", 10., pal().text_dim))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let name = name.clone();
+                            this.ask_house(cx, move |h| h.jam_remove(jam_id, uid), move |this, r| match r {
+                                Ok(()) => {
+                                    this.toast(format!("{name} is out of the jam"));
+                                    this.refresh_jam_now();
+                                }
+                                Err(e) => this.toast(format!("Not taken out: {e}")),
+                            });
+                        })),
+                )
+            })
     }));
+    // the host's Invite: everyone on the house not in the room yet
+    let in_room: Vec<i64> = j.members.iter().filter_map(|m| m.user_id).collect();
+    let invite = this.link.invite.clone().map(|l| match l {
+        Load::Ok(people) => {
+            let out: Vec<JamPerson> = people.into_iter().filter(|p| !in_room.contains(&p.id)).collect();
+            if out.is_empty() {
+                return dim("Everyone on this house is in already.", 12.).into_any_element();
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .children(out.into_iter().enumerate().map(|(i, p)| {
+                    let (uid, name) = (p.id, p.name.clone());
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .py(px(4.))
+                        .child(div().size(px(7.)).rounded_full().bg(if p.online { rgb(0x30D158) } else { rgba(pal().pressed) }))
+                        .child(div().flex_1().text_size(px(13.)).child(p.name.clone()))
+                        .child(dim(if p.online { "around" } else { "away" }, 11.))
+                        .child(crate::library::pill(SharedString::from(format!("jam-inv-{i}"))).px(px(12.)).child(div().text_size(px(12.)).child("Invite")).on_click(cx.listener(move |this, _, _, cx| {
+                            let name = name.clone();
+                            this.ask_house(cx, move |h| h.jam_invite(jam_id, uid), move |this, r| match r {
+                                Ok(()) => {
+                                    this.toast(format!("{name} is in the jam"));
+                                    this.refresh_jam_now();
+                                }
+                                Err(e) => this.toast(format!("Not invited: {e}")),
+                            });
+                        })))
+                }))
+                .into_any_element()
+        }
+        Load::Err(e) => dim(format!("Could not list people: {e}"), 12.).into_any_element(),
+        _ => dim("Asking…", 12.).into_any_element(),
+    });
     let now = snap.player.as_ref().map(|p| p.record.clone()).or(j.now_playing.as_ref().map(Record::from_house));
     let now_el = match now {
         Some(r) => {
@@ -762,9 +879,30 @@ fn in_jam(this: &mut WetOwl, j: &Jam, snap: &Snapshot, cx: &mut Context<WetOwl>)
         None => dim("Nothing playing yet", 13.).into_any_element(),
     };
     let mut up = div().flex().flex_col();
+    let mut played = div().flex().flex_col();
+    let (mut n_up, mut n_played) = (0, 0);
     if let Some(q) = &this.link.jam_queue {
         let cur = (q.cursor_index - q.window_from.unwrap_or(0)).max(0) as usize;
+        // what the room heard already, latest first
+        for (i, it) in q.items.iter().enumerate().take(cur).collect::<Vec<_>>().into_iter().rev().take(20) {
+            n_played += 1;
+            let r = Record::from_house(&it.track);
+            let path = this.covers.get(&mut lock(&this.desk), &r);
+            played = played.child(
+                div()
+                    .id(("jam-was", i))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .p(px(6.))
+                    .opacity(0.7)
+                    .child(cover(path, &r, 28., 4.))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).child(format!("{} — {}", r.title, r.artist)))
+                    .children(it.added_by.clone().map(|b| dim(format!("by {b}"), 11.))),
+            );
+        }
         for (i, it) in q.items.iter().enumerate().skip(cur + 1).take(40) {
+            n_up += 1;
             let r = Record::from_house(&it.track);
             let path = this.covers.get(&mut lock(&this.desk), &r);
             up = up.child(
@@ -804,11 +942,66 @@ fn in_jam(this: &mut WetOwl, j: &Jam, snap: &Snapshot, cx: &mut Context<WetOwl>)
                 .rounded(px(14.))
                 .bg(rgba(pal().hover))
                 .child(div().flex().flex_col().child(dim("CODE", 11.)).child(div().text_size(px(34.)).font_weight(FontWeight::BOLD).text_color(rgb(pal().accent)).child(j.code.clone())))
-                .child(div().flex_1().child(dim(if j.is_host { "Give this out: anyone signed in to this house can join with it, or pick your jam from their list." } else { "Your player follows the host's. Right-click any song → Add to Jam." }, 12.))),
+                .child(div().flex_1().child(dim(if j.is_host { "Give this out: anyone signed in to this house can join with it, or pick your jam from their list." } else { "Your player follows the host's. Right-click any song → Add to Jam." }, 12.)))
+                .child({
+                    let code = j.code.clone();
+                    big_button("jam-copy", "edit-copy", "Copy", false).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(code.clone()));
+                        this.toast("Code copied");
+                        cx.notify();
+                    }))
+                }),
         )
-        .child(div().flex().flex_col().gap(px(8.)).child(h2(format!("In the room · {}", j.listening))).child(members))
-        .child(now_el)
-        .child(div().flex().flex_col().gap(px(6.)).child(h2("Up Next")).child(up))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .child(h2(format!("In the room · {}", j.listening)))
+                        .child(div().flex_1())
+                        .when(host, |d| {
+                            let open = this.link.invite.is_some();
+                            d.child(big_button("jam-invite", if open { "object-select" } else { "list-add" }, if open { "Done" } else { "Invite…" }, false).on_click(cx.listener(|this, _, _, cx| this.toggle_invite(cx))))
+                        }),
+                )
+                .child(members)
+                .children(invite.map(|el| div().p(px(12.)).rounded(px(12.)).bg(rgba(pal().hover)).child(el))),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(18.))
+                .child(div().flex_1().child(now_el))
+                .child(
+                    // anyone in the room reaches for the transport (the host's player does it)
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(round("jam-back", "media-skip-backward").on_click(cx.listener(|this, _, _, cx| this.t_back(cx))))
+                        .child(round("jam-play", if snap.player.as_ref().is_some_and(|p| p.playing) { "media-playback-pause" } else { "media-playback-start" }).on_click(cx.listener(|this, _, _, cx| this.t_toggle(cx))))
+                        .child(round("jam-next", "media-skip-forward").on_click(cx.listener(|this, _, _, cx| this.t_next(cx)))),
+                ),
+        )
+        .child(div().flex().flex_col().gap(px(6.)).child(h2("Up Next")).child(if n_up == 0 {
+            dim(
+                if this.link.jam_queue.as_ref().is_some_and(|q| !q.items.is_empty()) {
+                    "Nothing after this one yet. Right-click any song → Add to Jam; everyone in the room can."
+                } else {
+                    "Nothing on yet. Play something here, or right-click any song → Add to Jam; everyone in the room can."
+                },
+                12.,
+            )
+            .into_any_element()
+        } else {
+            up.into_any_element()
+        }))
+        .when(n_played > 0, |d| d.child(div().flex().flex_col().gap(px(4.)).child(h2("Played")).child(played)))
         .into_any_element()
 }
 
