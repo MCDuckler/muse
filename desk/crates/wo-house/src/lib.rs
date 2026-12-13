@@ -1803,6 +1803,12 @@ impl House {
         Ok(Page { items, total, offset })
     }
 
+    /// Songs from your own library that would sit well in playlist `id`.
+    pub fn suggested(&self, id: i64, limit: u32) -> Result<Vec<Track>> {
+        let v: serde_json::Value = self.json(&format!("/playlists/{id}/suggested?limit={limit}"))?;
+        serde_json::from_value(v["items"].clone()).map_err(|e| Error::Net(e.to_string()))
+    }
+
     /// The order a playlist of yours is shown in (one of the house's sorts: added_desc,
     /// added_asc, manual, title, artist, album, year, duration, bpm).
     pub fn sort_playlist(&self, id: i64, sort: &str) -> Result<()> {

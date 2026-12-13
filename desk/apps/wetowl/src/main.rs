@@ -221,6 +221,8 @@ pub struct WetOwl {
     /// A playlist's filter field, and what it holds (lowercase).
     pub list_filter: Option<gpui::Entity<lumen_ui::input::TextInput>>,
     pub filter_q: String,
+    /// Suggestions under playlists put away (for this run).
+    pub suggest_hidden: bool,
     pub shelves: playlists::Shelves,
     pub dl_house: downloads::HouseQueue,
     pub sleep: Option<sleep::Sleep>,
@@ -296,6 +298,7 @@ impl WetOwl {
             eq_open: false,
             list_filter: None,
             filter_q: String::new(),
+            suggest_hidden: false,
             shelves: Default::default(),
             dl_house: Default::default(),
             sleep: None,

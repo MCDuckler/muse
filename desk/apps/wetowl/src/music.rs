@@ -4,13 +4,14 @@
 //! as the booth, so the Auto DJ can take a record over.
 use std::path::PathBuf;
 
-use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, ObjectFit, Pixels, Window, div, img, prelude::*, px, rgb, rgba, uniform_list};
+use gpui::{AnyElement, ClickEvent, Context, MouseButton, MouseDownEvent, ObjectFit, Pixels, SharedString, Window, div, img, prelude::*, px, rgb, rgba, uniform_list};
 use lumen_ui::{
     controls::{placeholder, symbol},
     list,
     theme::*,
 };
 use wo_deskcore::{Record, Snapshot};
+use crate::library::Load;
 
 use crate::{WetOwl, lock};
 
@@ -416,6 +417,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
         return div().size_full().flex().flex_col().child(head).child(div().h(px(1.)).mx(px(28.)).bg(gpui::rgba(pal().separator))).child(div().flex_1().min_h_0().child(blocks)).into_any_element();
     }
     let bar = crate::pick::bar(this, cx);
+    let suggest = if vis.is_none() { suggested_strip(this, cx) } else { None };
     let none_shown = vis.as_ref().is_some_and(|v| v.is_empty());
     div()
         .size_full()
@@ -426,6 +428,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
         .child(header)
         .when(none_shown, |d| d.child(div().px(px(38.)).py(px(12.)).text_size(px(13.)).text_color(rgb(pal().text_dim)).child("No songs here match the filter.")))
         .child(div().flex_1().min_h_0().flex().child(div().flex_1().min_w_0().flex().flex_col().child(rows)).children(rail))
+        .children(suggest)
         .children(bar)
         .into_any_element()
 }
@@ -536,6 +539,101 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
                 ),
         )
         .into_any_element()
+}
+
+/// At the foot of a playlist of yours: songs of yours that would sit well in it, each
+/// added with its +.
+fn suggested_strip(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyElement> {
+    let crate::Page::Playlist { id, .. } = this.page.clone() else { return None };
+    let mine = {
+        let d = lock(&this.desk);
+        d.library().playlists.iter().find(|p| p.id == id).is_some_and(|p| p.owner_name.is_none() && p.kind.as_deref() != Some("station") && p.kind.as_deref() != Some("favourites"))
+    };
+    if !mine || this.suggest_hidden {
+        return None;
+    }
+    if !this.lib.suggested.contains_key(&id) {
+        let asked = this.ask_house(cx, move |h| h.suggested(id, 12), move |this, r| {
+            this.lib.suggested.insert(id, r.map(|t| t.iter().map(Record::from_house).collect()).map_or_else(Load::Err, Load::Ok));
+        });
+        this.lib.suggested.insert(id, if asked { Load::Busy } else { Load::Idle });
+    }
+    let Some(Load::Ok(recs)) = this.lib.suggested.get(&id).cloned() else { return None };
+    if recs.is_empty() {
+        return None;
+    }
+    let mut row = div().flex().gap(px(8.));
+    for (i, r) in recs.iter().enumerate() {
+        let art = this.covers.get(&mut lock(&this.desk), r);
+        let (rid, title, rec) = (r.id, r.title.clone(), r.clone());
+        row = row.child(
+            div()
+                .id(("sug", i))
+                .w(px(220.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .p(px(6.))
+                .rounded(px(8.))
+                .hover(|d| d.bg(rgba(pal().hover)))
+                .child(cover(art, r, 36., 4.))
+                .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().text_size(px(12.)).child(r.title.clone())).child(div().truncate().text_size(px(11.)).text_color(rgb(pal().text_dim)).child(r.artist.clone())))
+                .child(
+                    lumen_ui::controls::round_button(SharedString::from(format!("sug-add-{i}")), "list-add", 24., 12.)
+                        .tooltip(lumen_ui::controls::tip("Add to this playlist"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(Load::Ok(l)) = this.lib.suggested.get_mut(&id) {
+                                l.retain(|r| r.id != rid);
+                            }
+                            let t = title.clone();
+                            this.ask_house(cx, move |h| h.add_to_playlist(id, &[rid]), move |this, r| match r {
+                                Ok(()) => {
+                                    this.toast(format!("“{t}” added"));
+                                    if matches!(this.page, crate::Page::Playlist { id: pid, .. } if pid == id) {
+                                        this.reopen_list();
+                                    }
+                                    lock(&this.desk).refresh_playlists();
+                                }
+                                Err(e) => this.toast(format!("Not added: {e}")),
+                            });
+                        })),
+                )
+                .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
+                    if e.click_count() >= 2 {
+                        this.play_records(rec.title.clone(), vec![rec.clone()], 0, false, cx);
+                    }
+                })),
+        );
+    }
+    Some(
+        div()
+            .flex_none()
+            .border_t_1()
+            .border_color(rgba(pal().separator))
+            .px(px(28.))
+            .pt(px(10.))
+            .pb(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().text_size(px(13.)).font_weight(gpui::FontWeight::SEMIBOLD).child("Suggested Songs"))
+                    .child(div().text_size(px(11.)).text_color(rgb(pal().text_dim)).child("from your library, beside what is on it"))
+                    .child(div().flex_1())
+                    .child(lumen_ui::controls::round_button("sug-hide", "window-close", 22., 10.).tooltip(lumen_ui::controls::tip("Hide suggestions")).on_click(cx.listener(|this, _, _, cx| {
+                        this.suggest_hidden = true;
+                        cx.notify();
+                    }))),
+            )
+            .child(div().id("sug-row").overflow_x_scroll().child(row))
+            .into_any_element(),
+    )
 }
 
 /// The filter's field on a playlist's (or smart list's) head.

@@ -81,6 +81,8 @@ pub struct Lib {
     pub detail: HashMap<String, Load<Vec<Record>>>,
     /// An artist's page beyond their songs (by name), as asked.
     pub artist_more: HashMap<String, Load<wo_house::ArtistDetail>>,
+    /// Songs of yours that would sit well in a playlist (by its id), as asked.
+    pub suggested: HashMap<i64, Load<Vec<Record>>>,
     pub lyrics: HashMap<i64, Load<Lyrics>>,
 }
 
