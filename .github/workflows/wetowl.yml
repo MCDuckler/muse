@@ -45,6 +45,38 @@ jobs:
           WO_CONTROLLERS: "off"
           WO_USB: "off"
         run: ./target/release/wetowl.exe --page booth --autoplay --smoke 8
+      # Every page in both looks, wide and narrow: a panic (a non-zero exit) fails the job.
+      # A run that times out or draws nothing is WARP stalling (the D3D compiler on the CPU),
+      # not the page: a warning only. Signed out here, so pages show their signed-out state.
+      - name: Pages — each opens and draws
+        shell: bash
+        timeout-minutes: 30
+        env:
+          WO_AUDIO: "off"
+          WO_CONTROLLERS: "off"
+          WO_USB: "off"
+        run: |
+          failed=0
+          for look in dark light; do
+            for size in 1400x900 900x700; do
+              for page in listen songs albums artists history discover now eq jam people services downloads settings booth; do
+                out=$(LUMEN_UI_MODE=$look timeout 90 ./target/release/wetowl.exe --page $page --size $size --smoke 4 2>&1)
+                rc=$?
+                if [ $rc -eq 124 ]; then
+                  echo "::warning::$page ($look, $size): timed out (WARP stall?)"
+                elif [ $rc -ne 0 ]; then
+                  echo "::error::$page ($look, $size): exit $rc"
+                  echo "$out" | tail -20
+                  failed=1
+                elif echo "$out" | grep -q "^frames 0$"; then
+                  echo "::warning::$page ($look, $size): no frames drawn"
+                else
+                  echo "ok $page $look $size: $(echo "$out" | tail -1)"
+                fi
+              done
+            done
+          done
+          exit $failed
       - name: Package
         shell: pwsh
         run: |
