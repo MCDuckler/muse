@@ -177,18 +177,15 @@ fn curve(desk: SharedDesk, gains: [f32; 10], pre: f32, on: bool) -> gpui::Canvas
 }
 
 /// A switch: on, the accent; the knob slides.
-pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
-    let p = lock(&this.desk).audio_view().prefs;
-    let (on, gains, pre, preset) = (p.eq_on, p.eq_gains, p.eq_preamp, p.eq_preset.clone());
-    let desk = this.desk.clone();
-
-    // the presets: those that come with it, then this person's; one set by hand is "Custom"
+/// The preset menu's button: those that come with it, then this person's (one set by
+/// hand is "Custom"); Save as Preset, Delete.
+fn preset_button(id: &'static str, p: &wo_deskcore::audio::AudioPrefs) -> gpui::Stateful<gpui::Div> {
+    let preset = p.eq_preset.clone();
     let all: Vec<(String, bool)> = EQ_PRESETS.iter().map(|(n, _)| (n.to_string(), false)).chain(p.eq_custom.iter().map(|(n, _)| (n.clone(), true))).collect();
     let shown = if preset.is_empty() { "Custom".to_string() } else { preset.clone() };
     let mine_now = p.eq_custom.iter().any(|(n, _)| *n == preset);
-    let preset_menu = {
-        let preset = preset.clone();
-        lumen_ui::controls::popup_button("eq-preset", shown).on_click(move |e, window, cx| {
+    {
+        lumen_ui::controls::popup_button(id, shown).on_click(move |e, window, cx| {
             use lumen_ui::menu::Item;
             let mut items: Vec<Item> = vec![];
             let mut had_mine = false;
@@ -206,7 +203,109 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
             }
             lumen_ui::menu::open(window, e.position(), items, cx);
         })
-    };
+    }
+}
+
+/// The on/off switch (the curve kept).
+fn on_switch(id: &'static str, desk: SharedDesk, on: bool, window: &mut Window) -> impl IntoElement {
+    lumen_ui::controls::switch(id, on, window, move |on, window, _| {
+        let mut d = lock(&desk);
+        let p = d.audio_view().prefs;
+        d.set_listen_eq(on, p.eq_gains, p.eq_preamp, &p.eq_preset);
+        window.refresh();
+    })
+}
+
+/// The preamp's slider, `w` wide.
+fn preamp_slider(id: &'static str, desk: SharedDesk, pre: f32, w: f32, window: &mut Window) -> impl IntoElement {
+    let pre_frac = (pre + RANGE) / (2.0 * RANGE);
+    lumen_ui::controls::slider(id, pre_frac, w, window, move |f, window, _| {
+        let mut d = lock(&desk);
+        let p = d.audio_view().prefs;
+        d.set_listen_eq(p.eq_on, p.eq_gains, ((f * 2.0 - 1.0) * RANGE * 2.0).round() / 2.0, &p.eq_preset);
+        window.refresh();
+    })
+}
+
+/// The equalizer over the toolbar's right (its button): on/off, the preset, the curve to
+/// drag, the preamp; the whole page a click away.
+pub fn popover(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> Option<AnyElement> {
+    if !this.eq_open {
+        return None;
+    }
+    let p = lock(&this.desk).audio_view().prefs;
+    let (on, gains, pre) = (p.eq_on, p.eq_gains, p.eq_preamp);
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::BOLD).child("Equalizer"))
+                .child(preset_button("eqp-preset", &p))
+                .child(on_switch("eqp-on", this.desk.clone(), on, window)),
+        )
+        .child(
+            div()
+                .rounded(px(10.))
+                .bg(rgb(pal().field_bg))
+                .border_1()
+                .border_color(rgba(pal().hairline))
+                .when(!on, |d| d.opacity(0.6))
+                .child(curve(this.desk.clone(), gains, pre, on).h(px(150.))),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().text_size(px(12.)).child("Preamp"))
+                .child(preamp_slider("eqp-pre", this.desk.clone(), pre, 230., window))
+                .child(dim(format!("{pre:+.1} dB"), 11.)),
+        )
+        .child(
+            div().flex().justify_end().child(lumen_ui::controls::button("eqp-full", None, "Full Equalizer…").on_click(cx.listener(|this, _, _, cx| {
+                this.eq_open = false;
+                this.set_page(crate::Page::Equalizer, cx);
+            }))),
+        );
+    Some(
+        div()
+            .id("eqp-scrim")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.eq_open = false;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("eqp-panel")
+                    .occlude()
+                    .absolute()
+                    .right(px(26.))
+                    .top(px(crate::TOP + 6.))
+                    .w(px(400.))
+                    .p(px(14.))
+                    .rounded(px(14.))
+                    .bg(rgba(pal().menu_solid))
+                    .border_1()
+                    .border_color(rgba(pal().separator))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(body),
+            )
+            .into_any_element(),
+    )
+}
+
+pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    let p = lock(&this.desk).audio_view().prefs;
+    let (on, gains, pre) = (p.eq_on, p.eq_gains, p.eq_preamp);
+    let preset_menu = preset_button("eq-preset", &p);
     let head = div()
         .flex()
         .items_center()
@@ -214,33 +313,19 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         .child(h1("Equalizer").text_size(px(28.)))
         .child(div().flex_1())
         .child(preset_menu)
-        .child({
-            let desk = this.desk.clone();
-            lumen_ui::controls::switch("eq-on", on, window, move |on, window, _| {
-                let mut d = lock(&desk);
-                let p = d.audio_view().prefs;
-                d.set_listen_eq(on, p.eq_gains, p.eq_preamp, &p.eq_preset);
-                window.refresh();
-            })
-        });
+        .child(on_switch("eq-on", this.desk.clone(), on, window));
 
     let labels = div().flex().children(EQ_HZ.iter().zip(gains).map(|(hz, g)| {
         div().flex_1().flex().flex_col().items_center().child(div().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).child(label(*hz))).child(dim(format!("{g:+.1}"), 11.))
     }));
     let scale = div().w(px(34.)).h(px(260.)).flex().flex_col().justify_between().py(px(7.)).children(["+12", "+6", "0", "−6", "−12"].map(|t| dim(t, 10.).text_right()));
 
-    let pre_frac = (pre + RANGE) / (2.0 * RANGE);
     let preamp = div()
         .flex()
         .items_center()
         .gap(px(14.))
         .child(div().w(px(70.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).child("Preamp"))
-        .child(lumen_ui::controls::slider("eq-pre", pre_frac, 420., window, move |f, window, _| {
-            let mut d = lock(&desk);
-            let p = d.audio_view().prefs;
-            d.set_listen_eq(p.eq_on, p.eq_gains, ((f * 2.0 - 1.0) * RANGE * 2.0).round() / 2.0, &p.eq_preset);
-            window.refresh();
-        }))
+        .child(preamp_slider("eq-pre", this.desk.clone(), pre, 420., window))
         .child(dim(format!("{pre:+.1} dB"), 12.).w(px(60.)).text_right());
 
     // the loudest the curve gets: past 0 dB, the limiter holds it (a hint to lower the preamp)

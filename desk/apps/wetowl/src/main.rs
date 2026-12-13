@@ -217,6 +217,7 @@ pub struct WetOwl {
     pub people: people::PeopleUi,
     pub not_for_me: discover::NotForMe,
     pub settings_scroll: gpui::ScrollHandle,
+    pub eq_open: bool,
     pub shelves: playlists::Shelves,
     pub dl_house: downloads::HouseQueue,
     pub sleep: Option<sleep::Sleep>,
@@ -289,6 +290,7 @@ impl WetOwl {
             people: Default::default(),
             not_for_me: Default::default(),
             settings_scroll: gpui::ScrollHandle::new(),
+            eq_open: false,
             shelves: Default::default(),
             dl_house: Default::default(),
             sleep: None,
@@ -613,6 +615,7 @@ impl Render for WetOwl {
             .children(overlays::view(self, window, cx))
             .children(playlists::prompt_view(self, cx))
             .children(connect::devices_view(self, &snap, cx))
+            .children(equalizer::popover(self, window, cx))
             .child({
                 overlays::update_note(self);
                 toasts(&mut self.toasts)

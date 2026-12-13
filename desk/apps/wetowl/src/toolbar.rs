@@ -255,9 +255,15 @@ pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
                     capsule_button("tb-sleep", "weather-clear-night", true, on).tooltip(tip(this.sleep_label())).on_click(move |e, window, cx| crate::sleep::open_menu(on, e.position(), window, cx))
                 })
                 .child(capsule_button("tb-devices", "airplay", true, this.link.devices_open || this.link.jam.is_some()).tooltip(tip("Devices")).on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx))))
-                .child(capsule_button("tb-eq", "equalizer", true, eq_on).tooltip(tip("Equalizer")).on_click(cx.listener(|this, _, _, cx| {
-                    let to = if this.page == Page::Equalizer { this.back_page.clone().unwrap_or(Page::ListenNow) } else { Page::Equalizer };
-                    this.set_page(to, cx);
+                .child(capsule_button("tb-eq", "equalizer", true, eq_on || this.eq_open).tooltip(tip("Equalizer")).on_click(cx.listener(|this, _, _, cx| {
+                    // on its own page already: back to where it was; else the popover
+                    if this.page == Page::Equalizer {
+                        let to = this.back_page.clone().unwrap_or(Page::ListenNow);
+                        this.set_page(to, cx);
+                    } else {
+                        this.eq_open = !this.eq_open;
+                        cx.notify();
+                    }
                 }))),
         )
         .into_any_element()
