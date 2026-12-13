@@ -97,7 +97,7 @@ fn field(label: &str, input: &Entity<TextInput>) -> impl IntoElement {
                 .h(px(30.))
                 .px(px(10.))
                 .rounded(px(8.))
-                .bg(rgba(pal().field_bg))
+                .bg(rgba(pal().hover))
                 .flex()
                 .items_center()
                 .cursor_text()

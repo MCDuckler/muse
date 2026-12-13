@@ -132,7 +132,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
             let (p3, f3) = (provider.clone(), field.clone());
             let busy = this.services.busy;
             head = head
-                .child(div().w(px(220.)).h(px(30.)).px(px(10.)).rounded(px(8.)).bg(rgba(pal().field_bg)).flex().items_center().child(field))
+                .child(div().w(px(220.)).h(px(30.)).px(px(10.)).rounded(px(8.)).bg(rgb(pal().field_bg)).flex().items_center().child(field))
                 .child(button(SharedString::from(format!("svc-link-{provider}")), None, if busy { "Linking…" } else { "Link" }).on_click(cx.listener(move |this, _, _, cx| {
                     let handle = f3.read(cx).text().trim().to_string();
                     if handle.is_empty() || this.services.busy {
@@ -152,7 +152,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         } else {
             head = head.child(dim(if sign_in == "browser" { "Link it in Settings" } else { "Needs a sign-in: link it from the phone app" }, 12.));
         }
-        let mut card = div().flex().flex_col().gap(px(10.)).p(px(14.)).rounded(px(12.)).bg(rgb(pal().field_bg)).border_1().border_color(rgba(pal().hairline)).child(head);
+        let mut card = div().flex().flex_col().gap(px(10.)).p(px(14.)).rounded(px(12.)).bg(rgba(pal().hover)).child(head);
         if let Some((_, lists)) = open.as_ref().filter(|(p, _)| *p == provider) {
             card = card.child(match lists {
                 Load::Ok(ls) if ls.is_empty() => dim("No playlists there.", 12.).into_any_element(),

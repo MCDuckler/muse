@@ -673,7 +673,7 @@ fn filter_field(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyElemen
             .px(px(8.))
             .gap(px(6.))
             .rounded(px(8.))
-            .bg(rgba(pal().field_bg))
+            .bg(rgba(pal().hover))
             .flex()
             .items_center()
             .child(symbol("edit-find", 12., pal().text_dim))

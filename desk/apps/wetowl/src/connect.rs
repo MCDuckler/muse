@@ -689,7 +689,7 @@ fn lobby(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
                     div()
                         .flex()
                         .gap(px(8.))
-                        .child(div().w(px(220.)).h(px(32.)).px(px(10.)).rounded(px(8.)).bg(rgba(pal().field_bg)).flex().items_center().child(code.clone()))
+                        .child(div().w(px(220.)).h(px(32.)).px(px(10.)).rounded(px(8.)).bg(rgb(pal().field_bg)).flex().items_center().child(code.clone()))
                         .child(big_button("jam-join", "go-next", "Join", false).on_click(cx.listener(move |this, _, _, cx| {
                             let c = code.read(cx).text().to_string();
                             this.join_jam(c, cx);

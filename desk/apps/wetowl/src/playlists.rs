@@ -373,7 +373,7 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
     let body = match &p.ask {
         Ask::Delete(..) => div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("The playlist goes from the house; its songs stay.").into_any_element(),
         Ask::DeleteFolder(..) => div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("Its playlists stay, out of any folder.").into_any_element(),
-        _ => div().h(px(32.)).px(px(10.)).rounded(px(8.)).bg(rgba(pal().field_bg)).flex().items_center().child(p.field.clone()).into_any_element(),
+        _ => div().h(px(32.)).px(px(10.)).rounded(px(8.)).bg(rgb(pal().field_bg)).flex().items_center().child(p.field.clone()).into_any_element(),
     };
     Some(
         div()
