@@ -350,7 +350,21 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
             "Downloaded songs",
             format!("{} · {size} on this computer", crate::downloads::songs(n)),
             button("st-dl", None, "Show…").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Downloads, cx))),
-        )],
+        ), {
+            let gb = crate::downloads::cap_gb();
+            row(
+                "drive-harddisk",
+                GREY,
+                "Keep at most",
+                "Past this, the songs downloaded longest ago make room for new ones",
+                pop("st-dl-cap", if gb == 0 { "No limit".into() } else { format!("{gb} GB") }, move || {
+                    [0u32, 1, 2, 5, 10, 20, 50]
+                        .iter()
+                        .map(|&g| Item::new(if g == 0 { "No limit".to_string() } else { format!("{g} GB") }, crate::downloads::DlCap(g)).checked(g == gb))
+                        .collect()
+                }),
+            )
+        }],
     ));
 
     // devices

@@ -577,6 +577,7 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_queue_do))
             .on_action(cx.listener(Self::on_sel_do))
             .on_action(cx.listener(Self::on_sleep_do))
+            .on_action(cx.listener(Self::on_dl_cap))
             .on_action(cx.listener(Self::on_set_fade))
             .on_action(cx.listener(Self::on_booth_pick))
             .on_action(cx.listener(Self::on_crate_do))

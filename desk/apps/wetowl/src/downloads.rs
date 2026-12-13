@@ -25,7 +25,24 @@ pub struct DlState {
     pub ids: HashSet<i64>,
     /// The index changed since the page last read it.
     pub changed: bool,
+    /// Songs taken out to keep under the limit (this run).
+    pub made_room: usize,
 }
+
+/// The most the downloads may take, GB (0: no limit), as Settings keeps it.
+pub fn cap_gb() -> u32 {
+    crate::prefs::word("dl_cap_gb").and_then(|w| w.parse().ok()).unwrap_or(0)
+}
+
+fn cap_bytes() -> Option<u64> {
+    let gb = cap_gb();
+    (gb > 0).then(|| gb as u64 * 1_000_000_000)
+}
+
+/// Settings' download limit (GB; 0 none).
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = wetowl, no_json)]
+pub struct DlCap(pub u32);
 
 #[derive(Default)]
 pub struct Downloads {
@@ -86,7 +103,16 @@ impl WetOwl {
                         crate::wake::Wake.repaint();
                         let Some((id, title)) = next else { return };
                         let r = house.track(id).and_then(|t| house.keep_offline(&t));
+                        // over the limit: the oldest kept make room
+                        let gone = match (&r, cap_bytes()) {
+                            (Ok(()), Some(cap)) => offline::trim_to(cap, id),
+                            _ => vec![],
+                        };
                         let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        for g in &gone {
+                            s.ids.remove(g);
+                        }
+                        s.made_room += gone.len();
                         match r {
                             Ok(()) => s.done += 1,
                             Err(e) => {
@@ -101,6 +127,24 @@ impl WetOwl {
         }
         drop(st);
         self.toast(if n == 1 { "Downloading 1 song".to_string() } else { format!("Downloading {n} songs") });
+    }
+
+    pub fn on_dl_cap(&mut self, a: &DlCap, _: &mut gpui::Window, cx: &mut Context<Self>) {
+        crate::prefs::set_word("dl_cap_gb", &a.0.to_string());
+        // a lower limit makes room now
+        if let Some(cap) = cap_bytes() {
+            let gone = offline::trim_to(cap, 0);
+            let mut st = self.dl.st.lock().unwrap_or_else(|e| e.into_inner());
+            for g in &gone {
+                st.ids.remove(g);
+            }
+            st.changed = true;
+            drop(st);
+            if !gone.is_empty() {
+                self.toast(format!("{} taken out to keep under {} GB", songs(gone.len()), a.0));
+            }
+        }
+        cx.notify();
     }
 
     pub fn remove_download(&mut self, id: i64) {

@@ -2704,6 +2704,28 @@ pub mod offline {
         dir().and_then(|d| std::fs::read_dir(d).ok()).map(|r| r.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
     }
 
+    /// The oldest kept taken out until the songs take at most `cap` bytes (`keep`, the
+    /// one just kept, never): the ids taken out.
+    pub fn trim_to(cap: u64, keep: i64) -> Vec<i64> {
+        let _g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list = read();
+        let mut size = size();
+        let mut gone = vec![];
+        while size > cap {
+            let Some(pos) = list.iter().rposition(|t| t.id != keep) else { break };
+            let t = list.remove(pos);
+            if let Some(f) = file(t.id) {
+                size = size.saturating_sub(std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0));
+                let _ = std::fs::remove_file(f);
+            }
+            gone.push(t.id);
+        }
+        if !gone.is_empty() {
+            let _ = write(&list);
+        }
+        gone
+    }
+
     /// A song taken out (its audio and its line).
     pub fn remove(id: i64) {
         let _g = INDEX.lock().unwrap_or_else(|e| e.into_inner());
@@ -2713,6 +2735,34 @@ pub mod offline {
         let mut list = read();
         list.retain(|t| t.id != id);
         let _ = write(&list);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        /// Over the limit, the oldest kept go first, the one just kept never.
+        #[test]
+        fn trim_takes_the_oldest_first() {
+            let tmp = std::env::temp_dir().join(format!("wo-offline-trim-{}", std::process::id()));
+            // SAFETY: this test alone reads XDG_DATA_HOME in this process's test run
+            unsafe { std::env::set_var("XDG_DATA_HOME", &tmp) };
+            let d = super::dir().unwrap();
+            std::fs::create_dir_all(&d).unwrap();
+            let mut list = vec![];
+            // newest first: 4, 3, 2, 1 — each 1000 bytes
+            for id in (1..=4).rev() {
+                std::fs::write(super::file(id).unwrap(), vec![0u8; 1000]).unwrap();
+                list.push(serde_json::from_value::<super::Track>(serde_json::json!({ "id": id, "title": format!("t{id}") })).unwrap());
+            }
+            super::write(&list).unwrap();
+            let index_bytes = std::fs::metadata(d.join("index.json")).unwrap().len();
+            // room for two songs (and the index): 1 goes, then 2; 4 (just kept) stays
+            let gone = super::trim_to(2000 + index_bytes, 4);
+            assert_eq!(gone, vec![1, 2]);
+            let left: Vec<i64> = super::read().iter().map(|t| t.id).collect();
+            assert_eq!(left, vec![4, 3]);
+            assert!(!super::file(1).unwrap().exists());
+            let _ = std::fs::remove_dir_all(&tmp);
+        }
     }
 
     impl House {
