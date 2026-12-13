@@ -254,6 +254,11 @@ impl Desk {
 
     /// Routes again where the outputs, the consoles or the choice changed. Each frame.
     pub(crate) fn audio_tick(&mut self) {
+        // the settings kept a second after the last change (with no sound going too)
+        if self.audio.dirty.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
+            self.audio.dirty = None;
+            self.audio.prefs.save();
+        }
         if self.audio.offline {
             return;
         }
@@ -277,10 +282,6 @@ impl Desk {
         }
         if changed || self.audio.applied.is_none() {
             self.route_audio(changed);
-        }
-        if self.audio.dirty.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
-            self.audio.dirty = None;
-            self.audio.prefs.save();
         }
         self.binding.headphones = self.headphones();
     }
