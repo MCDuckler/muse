@@ -79,6 +79,8 @@ pub struct Lib {
     pub artists_with_albums: bool,
     /// The album's or the artist's records open (by the page's title), as asked.
     pub detail: HashMap<String, Load<Vec<Record>>>,
+    /// An artist's page beyond their songs (by name), as asked.
+    pub artist_more: HashMap<String, Load<wo_house::ArtistDetail>>,
     pub lyrics: HashMap<i64, Load<Lyrics>>,
 }
 
@@ -848,9 +850,18 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
     };
     let first_cover = recs.iter().find(|r| r.cover).cloned();
     let round = matches!(page, Page::Artist { .. });
-    let art = match &first_cover {
-        Some(r) => this.rec_cover(r, 220., if round { 110. } else { 12. }),
-        None => cover(None, &cover_record(0), 220., if round { 110. } else { 12. }),
+    // an artist: their photo (as the world lists them), else a cover of theirs
+    let photo = match &page {
+        Page::Artist { name } => match this.lib.artist_more.get(name) {
+            Some(Load::Ok(d)) => d.artist.image.clone().and_then(|u| this.covers.url(&lock(&this.desk), &u)),
+            _ => None,
+        },
+        _ => None,
+    };
+    let art = match (&first_cover, photo) {
+        (_, Some(p)) => gpui::img(p).size(px(220.)).rounded(px(110.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+        (Some(r), None) => this.rec_cover(r, 220., if round { 110. } else { 12. }),
+        (None, None) => cover(None, &cover_record(0), 220., if round { 110. } else { 12. }),
     };
     let art = div().flex_none().rounded(px(if round { 110. } else { 12. })).shadow_lg().child(art);
     let (n1, r1, n2, r2) = (title.clone(), recs.clone(), title.clone(), recs.clone());
@@ -895,8 +906,117 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
                         }),
                 ),
         );
+    let more = match &page {
+        Page::Artist { name } => artist_more(this, name, cx),
+        _ => None,
+    };
     let rows = track_rows(this, snap, "detail", &title, &recs, !matches!(page, Page::Album { .. }), window, cx);
-    div().id("detail").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(head).child(div().px(px(16.)).pb(px(20.)).child(rows)).into_any_element()
+    let your_songs = more.is_some().then(|| div().px(px(28.)).pb(px(6.)).child(h2("Your Songs")));
+    div()
+        .id("detail")
+        .size_full()
+        .overflow_y_scroll()
+        .pt(px(crate::TOP))
+        .child(head)
+        .children(more)
+        .children(your_songs)
+        .child(div().px(px(16.)).pb(px(20.)).child(rows))
+        .into_any_element()
+}
+
+/// An artist's page past its head: how you (and the others here) play them, who they turn
+/// up with, and their records as the world lists them, each with how much is here.
+fn artist_more(this: &mut WetOwl, name: &str, cx: &mut Context<WetOwl>) -> Option<Div> {
+    if !this.lib.artist_more.contains_key(name) {
+        let (n1, n2) = (name.to_owned(), name.to_owned());
+        let asked = this.ask_house(cx, move |h| h.artist_detail(&n1), move |this, r| {
+            this.lib.artist_more.insert(n2, r.map_or_else(Load::Err, Load::Ok));
+        });
+        this.lib.artist_more.insert(name.to_owned(), if asked { Load::Busy } else { Load::Idle });
+    }
+    let Some(Load::Ok(d)) = this.lib.artist_more.get(name).cloned() else { return None };
+    let y = &d.yours;
+    let mut col = div().flex().flex_col().gap(px(18.)).px(px(28.)).pb(px(22.));
+    // you, and the others here
+    let mut you = div().flex().flex_wrap().items_center().gap(px(8.));
+    let said = match (y.plays, &y.last_played) {
+        (0, _) => "You have not played them yet".to_string(),
+        (n, Some(t)) => format!("You played them {} · last {}", count(n, "time"), crate::people::ago(t)),
+        (n, None) => format!("You played them {}", count(n, "time")),
+    };
+    you = you.child(dim(said, 13.));
+    if let Some(f) = d.artist.fans.filter(|f| *f > 0) {
+        you = you.child(dim(format!("· {f} fans on Deezer"), 13.));
+    }
+    col = col.child(you);
+    if !y.house.is_empty() || !y.with.is_empty() {
+        let mut chips = div().flex().flex_wrap().items_center().gap(px(6.));
+        if !y.house.is_empty() {
+            chips = chips.child(dim("Also here:", 12.));
+            for (i, o) in y.house.iter().enumerate() {
+                let (id, nm) = (o.id, o.name.clone());
+                chips = chips.child(
+                    pill(SharedString::from(format!("am-house-{i}")))
+                        .px(px(10.))
+                        .child(div().text_size(px(12.)).child(format!("{} · {}", o.name, count(o.plays, "play"))))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_page(Page::Person { id, name: nm.clone() }, cx))),
+                );
+            }
+        }
+        if !y.with.is_empty() {
+            chips = chips.child(dim(if y.house.is_empty() { "Often with:" } else { "  Often with:" }, 12.));
+            for (i, b) in y.with.iter().take(8).enumerate() {
+                let nm = b.name.clone();
+                chips = chips.child(
+                    pill(SharedString::from(format!("am-with-{i}")))
+                        .px(px(10.))
+                        .child(div().text_size(px(12.)).child(b.name.clone()))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_page(Page::Artist { name: nm.clone() }, cx))),
+                );
+            }
+        }
+        col = col.child(chips);
+    }
+    // their records
+    if !d.albums.is_empty() {
+        let mut cards = vec![];
+        let artist = d.artist.name.clone();
+        for (i, a) in d.albums.iter().take(40).enumerate() {
+            let path = a.cover.as_deref().and_then(|u| this.covers.url(&lock(&this.desk), u));
+            let art = match path {
+                Some(p) => gpui::img(p).size(px(150.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
+                None => cover(None, &cover_record(i as i64 + 1), 150., 0.),
+            };
+            let year = a.release_date.as_deref().and_then(|d| d.get(..4)).unwrap_or("");
+            let kind = match a.record_type.as_deref() {
+                Some("ep") => "EP",
+                Some("single") => "Single",
+                Some("compile") => "Compilation",
+                _ => "Album",
+            };
+            let here = match (a.have, a.tracks) {
+                (0, _) => String::new(),
+                (h, Some(t)) if h >= t => " · all here".into(),
+                (h, Some(t)) => format!(" · {h} of {t} here"),
+                (h, None) => format!(" · {h} here"),
+            };
+            let sub = [year, kind].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ") + &here;
+            let (t, ar, have) = (a.title.clone(), artist.clone(), a.have > 0);
+            let c = card(("am-rec", i), art, a.title.clone(), sub, 162.)
+                .when(!have, |c| c.opacity(0.75))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // kept: its album page; else what the search finds of it
+                    let page = if have { Page::Album { name: t.clone(), artist: ar.clone() } } else { Page::Search(format!("{ar} {t}")) };
+                    this.set_page(page, cx);
+                }));
+            cards.push(c.into_any_element());
+        }
+        let hint = format!("{} · faded ones are not here yet", count(d.albums.len() as i64, "record"));
+        col = col.child(shelf("am-records", "Discography", Some(hint), cards));
+    } else if let Some(why) = &d.artist.unavailable {
+        col = col.child(dim(format!("Their records could not be looked up: {why}"), 12.));
+    }
+    Some(col)
 }
 
 /// A list of records (an album's, an artist's, the played): number or the speaker, title

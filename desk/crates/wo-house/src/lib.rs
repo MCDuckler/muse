@@ -206,6 +206,80 @@ pub struct Page {
     pub offset: i64,
 }
 
+/// An artist's page, as /library/artists/detail gives it.
+#[derive(Clone, Debug, Deserialize)]
+pub struct ArtistDetail {
+    pub artist: ArtistAbout,
+    #[serde(default)]
+    pub albums: Vec<TheirRecord>,
+    #[serde(default)]
+    pub yours: ArtistYours,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ArtistAbout {
+    pub name: String,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub fans: Option<i64>,
+    /// Why the world's list could not be read (nothing found is not this).
+    #[serde(default)]
+    pub unavailable: Option<String>,
+}
+
+/// One of an artist's records as the world lists them.
+#[derive(Clone, Debug, Deserialize)]
+pub struct TheirRecord {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub cover: Option<String>,
+    #[serde(default)]
+    pub release_date: Option<String>,
+    /// album, ep, single, compile.
+    #[serde(default)]
+    pub record_type: Option<String>,
+    #[serde(default)]
+    pub tracks: Option<i64>,
+    /// How many of its songs are here.
+    #[serde(default)]
+    pub have: i64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ArtistYours {
+    #[serde(default)]
+    pub plays: i64,
+    #[serde(default)]
+    pub last_played: Option<String>,
+    #[serde(default)]
+    pub top: Vec<PlayedOften>,
+    #[serde(default)]
+    pub house: Vec<OtherListener>,
+    #[serde(default)]
+    pub with: Vec<Beside>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PlayedOften {
+    pub plays: i64,
+    pub track: Track,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct OtherListener {
+    pub id: i64,
+    pub name: String,
+    pub plays: i64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Beside {
+    pub name: String,
+    pub songs: i64,
+}
+
 /// Everybody, as /people gives them.
 #[derive(Clone, Debug, Deserialize)]
 pub struct People {
@@ -1634,6 +1708,13 @@ impl House {
     /// An artist's records.
     pub fn artist_tracks(&self, artist: &str) -> Result<Vec<Track>> {
         Ok(self.json::<Listing<Track>>(&format!("/library/artists/tracks?artist={}", enc(artist)))?.items)
+    }
+
+    /// An artist beyond the songs kept: how you (and the others here) play them, who they
+    /// turn up with, and their records as the world lists them (Deezer), each with how
+    /// much of it is here.
+    pub fn artist_detail(&self, artist: &str) -> Result<ArtistDetail> {
+        self.json(&format!("/library/artists/detail?artist={}", enc(artist)))
     }
 
     /// What this person played lately, newest first.

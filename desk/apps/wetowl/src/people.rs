@@ -100,7 +100,7 @@ fn face(this: &mut WetOwl, name: &str, url: Option<&str>, side: f32) -> AnyEleme
 }
 
 /// "3 days ago" out of the house's ISO time.
-fn ago(iso: &str) -> String {
+pub(crate) fn ago(iso: &str) -> String {
     let Some(t) = crate::played::unix(iso) else { return String::new() };
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let s = (now - t).max(0);
