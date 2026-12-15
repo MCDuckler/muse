@@ -678,6 +678,7 @@ fn panel(body: AnyElement, cx: &mut Context<WetOwl>) -> AnyElement {
             div()
                 .id("dev-panel")
                 .occlude()
+                .child(lumen_ui::glass::occluder())
                 .absolute()
                 .right(px(60.))
                 .top(px(crate::TOP + 6.))

@@ -378,6 +378,8 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
     Some(
         div()
             .id("pl-scrim")
+            // over the controls: their glass (drawn above the app) left out meanwhile
+            .child(lumen_ui::glass::occluder())
             .absolute()
             .inset_0()
             .bg(gpui::black().opacity(0.3))

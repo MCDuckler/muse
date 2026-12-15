@@ -705,6 +705,7 @@ fn milk_library(this: &mut WetOwl, l: Look, cx: &mut Context<WetOwl>) -> Statefu
     div()
         .id("milk-library")
         .occlude()
+        .child(lumen_ui::glass::occluder())
         .absolute()
         .right(px(526.))
         .bottom(px(210.))

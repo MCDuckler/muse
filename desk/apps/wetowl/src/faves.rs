@@ -424,6 +424,8 @@ pub fn prompt(this: &mut WetOwl, l: Look, cx: &mut Context<WetOwl>) -> Option<St
     Some(
         div()
             .id("prompt-scrim")
+            // over the controls: their glass (drawn above the app) left out meanwhile
+            .child(lumen_ui::glass::occluder())
             .absolute()
             .inset_0()
             .bg(c_a(0, 0.5))

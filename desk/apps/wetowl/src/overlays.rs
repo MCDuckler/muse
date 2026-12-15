@@ -169,6 +169,8 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
     Some(
         div()
             .id("overlay-scrim")
+            // over the controls: their glass (drawn above the app) left out meanwhile
+            .child(lumen_ui::glass::occluder())
             .absolute()
             .inset_0()
             .bg(c_a(0, 0.55))

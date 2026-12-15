@@ -520,6 +520,8 @@ fn variants_modal(this: &mut WetOwl, page: &ScenePage, style: &str, ground: &str
     Some(
         div()
             .id("variants-scrim")
+            // over the controls: their glass (drawn above the app) left out meanwhile
+            .child(lumen_ui::glass::occluder())
             .absolute()
             .inset_0()
             .bg(c_a(0, 0.6))
