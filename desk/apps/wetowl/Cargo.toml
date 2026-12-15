@@ -29,7 +29,8 @@ zbus = { version = "5", default-features = false, features = ["blocking-api", "a
 
 [target.'cfg(windows)'.dependencies]
 # the system's media flyout and media keys (SMTC)
-windows = { version = "0.61", features = ["Foundation", "Media", "Media_Playback", "Storage", "Storage_Streams", "Win32_System_WinRT"] }
+# crash.rs: the console of a terminal it was started from, crash log + message box
+windows = { version = "0.61", features = ["Foundation", "Media", "Media_Playback", "Storage", "Storage_Streams", "Win32_System_WinRT", "Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Kernel", "Win32_UI_WindowsAndMessaging"] }
 
 # Its own workspace (see desk/Cargo.toml's exclude).
 [workspace]

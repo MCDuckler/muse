@@ -45,6 +45,17 @@ jobs:
           WO_CONTROLLERS: "off"
           WO_USB: "off"
         run: ./target/release/wetowl.exe --page booth --autoplay --smoke 8
+      # As a user starts it: sound, controllers and sticks on (the runner has none of them), so
+      # a start that dies on a real PC shows here; crash.rs writes %LOCALAPPDATA%\WetOwl\wetowl.log.
+      - name: Smoke — started as a user starts it
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          ./target/release/wetowl.exe --smoke 8; rc=$?
+          echo "exit $rc"
+          cat "$LOCALAPPDATA/WetOwl/wetowl.log" 2>/dev/null || echo "(no crash log)"
+          exit $rc
       # Every page in both looks, wide and narrow: a panic (a non-zero exit) fails the job.
       # A run that times out or draws nothing is WARP stalling (the D3D compiler on the CPU),
       # not the page: a warning only. Signed out here, so pages show their signed-out state.

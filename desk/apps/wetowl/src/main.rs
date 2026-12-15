@@ -1,3 +1,6 @@
+// A window app on Windows: no console window from Explorer (crash.rs prints to a terminal it
+// was started from, and shows crashes).
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! WetOwl: the music player and the DJ desk in one app, on GPUI + lumen-ui, so it looks like
 //! Lumen's own apps (Files). Lumen's Music app on Linux; the same app, same look, standalone
 //! on Windows. Plan: ~/.claude/plans/wetowl-music-player.md.
@@ -29,6 +32,8 @@ mod frames;
 mod mpris;
 #[cfg(windows)]
 mod smtc;
+#[cfg(windows)]
+mod crash;
 mod music;
 mod library;
 mod album_view;
@@ -569,7 +574,8 @@ impl Render for WetOwl {
                 let k = if opening { e } else { 1.0 - e };
                 let h = window.viewport_size().height.as_f32();
                 layers.push(music.into_any_element());
-                layers.push(div().absolute().inset_0().bg(gpui::black().opacity(0.45 * k)).into_any_element());
+                // the music's toolbar glass is drawn above the app: gone once the booth mostly covers it
+                layers.push(div().absolute().inset_0().bg(gpui::black().opacity(0.45 * k)).when(k > 0.5, |d| d.child(lumen_ui::glass::occluder())).into_any_element());
                 layers.push(booth.absolute().top(px((1.0 - k) * h * 0.18)).left_0().right_0().h(px(h)).opacity(k.clamp(0.0, 1.0)).into_any_element());
             }
         }
@@ -727,6 +733,8 @@ fn keep_time(desk: SharedDesk, stop: Arc<AtomicBool>) {
 }
 
 fn main() {
+    #[cfg(windows)]
+    crash::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
     let page = flag("--page").as_deref().and_then(Page::named).unwrap_or(Page::ListenNow);
