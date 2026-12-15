@@ -73,6 +73,9 @@ pub(crate) struct Bound {
     pub reading: bool,
     /// Autoplay asked for this list once (it is not asked again until it is topped up).
     pub autoplayed: bool,
+    /// Someone else's queue (a jam's, joined as a guest): changes go to it, but where it
+    /// is and what tops it up are the host's to say.
+    pub shared: bool,
 }
 
 impl Bound {
@@ -89,6 +92,8 @@ pub(crate) enum Op {
     Bind { name: String, ids: Vec<i64>, cursor: usize },
     /// The queue of this id taken up as the list (a resumed session, a queue chosen).
     Take { id: i64, around: Option<usize> },
+    /// The list is already the queue of this id (read elsewhere): changes go to it.
+    Use { id: i64 },
     Add { ids: Vec<i64>, next: bool },
     Remove { pos: usize },
     Move { from: usize, to: usize },
@@ -168,6 +173,10 @@ fn run(h: &wo_house::House, id: Option<i64>, op: Op, ids: &mut std::collections:
             ids.insert(turn, q.id);
             Ok(Some(Answer::Queue { station: q.station.as_ref().map(|s| s.id), q, answers: false, external: true }))
         }
+        Op::Use { id: qid } => {
+            ids.insert(turn, qid);
+            Ok(None)
+        }
         op => {
             // a change for a list the house never took (its making failed): nothing to tell
             let Some(id) = id else { return Ok(None) };
@@ -200,7 +209,7 @@ fn run(h: &wo_house::House, id: Option<i64>, op: Op, ids: &mut std::collections:
                     }
                 }
                 Op::SaveAs(name) => Ok(Some(Answer::Saved(h.queue_save_as_playlist(id, &name).map(|p| p.name).map_err(|e| e.to_string())))),
-                Op::Bind { .. } | Op::Take { .. } => unreachable!(),
+                Op::Bind { .. } | Op::Take { .. } | Op::Use { .. } => unreachable!(),
             }
         }
     }
@@ -238,7 +247,7 @@ impl Desk {
         let Some(p) = self.player.as_mut() else { return };
         let Some(b) = p.bound.as_mut() else { return };
         let Some(tx) = self.queue_tx.as_ref() else { return };
-        let answers = !matches!(op, Op::Cursor { .. } | Op::Read { .. } | Op::Extend { .. } | Op::Autoplay { .. } | Op::SaveAs(_) | Op::Take { .. });
+        let answers = !matches!(op, Op::Cursor { .. } | Op::Read { .. } | Op::Extend { .. } | Op::Autoplay { .. } | Op::SaveAs(_) | Op::Take { .. } | Op::Use { .. });
         if answers {
             b.pending += 1;
         }
@@ -277,6 +286,63 @@ impl Desk {
         let (name, cursor, total) = (p.name.clone(), p.at, ids.len());
         p.bound = Some(Bound { total, ..Default::default() });
         self.tell(Op::Bind { name, ids, cursor });
+    }
+
+    /// A jam joined as a guest: its queue `q` as the list, record `track` playing (the
+    /// copy nearest the queue's place). Changes made to the list here (added, taken off,
+    /// moved) go to the jam's queue, so the room sees them; where it is stays the host's.
+    /// Already the list: only the record. False when `track` is not in it.
+    pub fn follow_queue(&mut self, q: wo_house::Queue, track: i64) -> bool {
+        let (recs, rows) = rows_of(&q);
+        let from = q.window_from.unwrap_or(0) as usize;
+        let near = (q.cursor_index as usize).saturating_sub(from);
+        let Some(at) = place(&recs, &rows, None, track, near) else { return false };
+        if self.player.as_ref().and_then(|p| p.bound.as_ref()).is_some_and(|b| b.shared && b.id == q.id) {
+            self.adopt_queue(q);
+            return self.follow_record(track);
+        }
+        self.queue_gen += 1;
+        let turn = self.queue_gen;
+        let total = q.total.map(|t| t as usize).unwrap_or(recs.len());
+        let bound = Bound { id: q.id, rev: q.rev, from, total, shared: true, ..Default::default() };
+        let fade = self.player.as_ref().map(|p| p.fade).unwrap_or(self.listen_fade);
+        self.player = Some(crate::player::Player::new(q.name.clone(), recs, rows, at, fade, turn, Some(bound)));
+        self.set.playing = false;
+        self.auto = true;
+        self.play_at(at);
+        if let Some(tx) = self.queue_tx.as_ref() {
+            let _ = tx.send(Job { turn, op: Op::Use { id: q.id } });
+        }
+        true
+    }
+
+    /// The jam's list (a guest's): record `track` played, the copy nearest the one playing.
+    /// False when it is not on the list.
+    pub fn follow_record(&mut self, track: i64) -> bool {
+        let Some(p) = self.player.as_ref() else { return false };
+        if p.bound.as_ref().is_none_or(|b| !b.shared) {
+            return false;
+        }
+        if p.list.get(p.at).is_some_and(|r| r.id == track) && self.slots[self.master].record.id == track {
+            return true;
+        }
+        let Some(i) = p.list.iter().enumerate().filter(|(_, r)| r.id == track).min_by_key(|(i, _)| i.abs_diff(p.at)).map(|(i, _)| i) else { return false };
+        self.play_at(i);
+        true
+    }
+
+    /// The jam's queue a guest's list was, of id `id`: the list stays, here only.
+    pub fn unfollow_queue(&mut self, id: i64) {
+        if let Some(p) = self.player.as_mut()
+            && p.bound.as_ref().is_some_and(|b| b.shared && b.id == id)
+        {
+            p.bound = None;
+        }
+    }
+
+    /// The jam's queue a guest's list is (none: not following one).
+    pub fn followed_queue(&self) -> Option<i64> {
+        self.player.as_ref()?.bound.as_ref().filter(|b| b.shared).map(|b| b.id)
     }
 
     /// The house's queue `id` taken up as the list playing, played from its place. Where
@@ -472,13 +538,14 @@ impl Desk {
             return;
         }
         let row = b.from + p.at;
+        let shared = b.shared;
         let playing = self.engine.deck(wo_engine::DeckId::new(self.master).unwrap()).read().playing;
         let due = match b.told {
             None => true,
             Some((r, _)) if r != row => true,
             Some((_, t)) => playing && t.elapsed() >= TELL_EVERY,
         };
-        if due && b.pending == 0 {
+        if due && b.pending == 0 && !shared {
             let ms = (self.engine.deck(wo_engine::DeckId::new(self.master).unwrap()).position() * 1000.0) as i64;
             if let Some(b) = self.player.as_mut().and_then(|p| p.bound.as_mut()) {
                 b.told = Some((row, Instant::now()));
@@ -494,6 +561,7 @@ impl Desk {
         if b.from + p.list.len() < b.total {
             let around = b.from + p.at;
             self.tell(Op::Read { around });
+        } else if shared {
         } else if let Some(station) = b.station {
             if left <= 2 && !b.autoplayed {
                 if let Some(b) = self.player.as_mut().and_then(|p| p.bound.as_mut()) {

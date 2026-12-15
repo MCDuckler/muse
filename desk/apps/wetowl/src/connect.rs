@@ -179,6 +179,7 @@ impl WetOwl {
                         self.act(&action, jid(d, "position_ms").unwrap_or(0), None, None, cx);
                     }
                     "ended" => {
+                        lock(&self.desk).unfollow_queue(j.queue_id);
                         self.link.jam = None;
                         self.link.jam_queue = None;
                         self.link.target = None;
@@ -240,6 +241,19 @@ impl WetOwl {
                 this.link.loading = None;
                 match r {
                     Ok((q, t)) => {
+                        // a guest in a jam: the jam's queue is the list (what is added,
+                        // taken off or moved here goes to the room's)
+                        let room = this.link.jam.as_ref().filter(|j| !j.is_host).map(|j| j.queue_id);
+                        if let Some(q) = q.as_ref().filter(|q| Some(q.id) == room && q.items.iter().any(|i| i.track.id == track)) {
+                            let mut d = lock(&this.desk);
+                            if d.follow_queue(q.clone(), track) {
+                                let code = this.link.jam.as_ref().map(|j| j.code.clone());
+                                d.set_list_source(wo_deskcore::listens::Source::new("jam", code.as_deref()));
+                                drop(d);
+                                this.link.seek_to = Some((track, ms, Instant::now()));
+                                return;
+                            }
+                        }
                         let (name, recs, at) = match q {
                             Some(q) if q.items.iter().any(|i| i.track.id == track) => {
                                 let at = q.items.iter().position(|i| i.track.id == track).unwrap_or(0);
@@ -339,6 +353,13 @@ impl WetOwl {
                 if j.is_none() && was.is_some() {
                     this.link.target = None;
                 }
+                // out of the room (or it moved to another queue): the list stays here only
+                let followed = lock(&this.desk).followed_queue();
+                if let Some(f) = followed
+                    && j.as_ref().is_none_or(|j| j.is_host || j.queue_id != f)
+                {
+                    lock(&this.desk).unfollow_queue(f);
+                }
                 this.link.jam = j;
                 this.link.jam_queue = q;
             },
@@ -420,6 +441,7 @@ impl WetOwl {
 
     pub fn leave_jam(&mut self, cx: &mut Context<Self>) {
         let Some(j) = self.link.jam.take() else { return };
+        lock(&self.desk).unfollow_queue(j.queue_id);
         self.link.jam_queue = None;
         self.link.target = None;
         let host = j.is_host;
@@ -505,6 +527,12 @@ impl WetOwl {
         let Some((t, ms, playing, when)) = self.link.target else { return };
         let here = snap.player.as_ref();
         if here.is_none_or(|p| p.record.id != t) {
+            // the room's list already here: its record played, the list kept as it is
+            if self.link.loading != Some(t) && self.link.seek_to.is_none_or(|(s, _, _)| s != t) && lock(&self.desk).follow_record(t) {
+                let at = ms + if playing { when.elapsed().as_millis() as i64 } else { 0 };
+                self.link.seek_to = Some((t, at, Instant::now()));
+                return;
+            }
             if self.link.loading != Some(t) && self.link.seek_to.is_none_or(|(s, _, _)| s != t) {
                 let q = self.link.jam.as_ref().map(|j| j.queue_id);
                 let at = ms + if playing { when.elapsed().as_millis() as i64 } else { 0 };
