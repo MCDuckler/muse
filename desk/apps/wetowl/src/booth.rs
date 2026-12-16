@@ -105,6 +105,17 @@ const PAD_FX: [(BeatFxKind, f64, &str); 8] = [
     (BeatFxKind::VinylBrake, 1.0, "V.BRAKE"),
 ];
 
+/// A knob's or a slide's own hold let go when the left button comes up: on every page, not
+/// only the booth's (whose release_all hears it there too).
+fn let_go(window: &mut Window, mine: impl Fn(Held) -> bool + 'static) {
+    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
+        if phase.bubble() && e.button == MouseButton::Left && HELD.get().is_some_and(&mine) {
+            HELD.set(None);
+            window.refresh();
+        }
+    });
+}
+
 /// Lets go whatever the left button held, wherever it comes up (one handler for the booth).
 fn release_all(desk: SharedDesk, window: &mut Window) {
     window.on_mouse_event(move |e: &MouseUpEvent, phase, window, _| {
@@ -299,10 +310,16 @@ pub fn knob(key: u32, v: f32, bipolar: bool, rest: f32, l: Look, set: impl Fn(f3
                     && phase.bubble()
                     && k == key
                 {
+                    // the button let go where no up was heard (another page, off the window)
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        HELD.set(None);
+                        return;
+                    }
                     moved((v0 - (f32::from(e.position.y) - y0) * 0.005).clamp(0.0, 1.0));
                     window.refresh();
                 }
             });
+            let_go(window, move |h| matches!(h, Held::Knob(k, ..) if k == key));
         },
     )
     .size(px(26.))
@@ -348,10 +365,15 @@ pub fn slide(key: u32, v: f32, vertical: bool, rest: Option<f32>, l: Look, set: 
             let moved = set.clone();
             window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, _| {
                 if phase.bubble() && HELD.get() == Some(Held::Slide(key)) {
+                    if e.pressed_button != Some(MouseButton::Left) {
+                        HELD.set(None);
+                        return;
+                    }
                     moved(at(e.position));
                     window.refresh();
                 }
             });
+            let_go(window, move |h| h == Held::Slide(key));
         },
     )
 }
