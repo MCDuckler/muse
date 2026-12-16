@@ -441,6 +441,14 @@ impl Stage {
         self.show().direct.doc.type3d()
     }
 
+    pub(crate) fn splat(&mut self) -> wo_show::splat::SplatSpec {
+        self.show().direct.doc.splat()
+    }
+
+    pub(crate) fn sun(&mut self) -> wo_show::sunlook::SunSpec {
+        self.show().direct.doc.sun()
+    }
+
     pub(crate) fn finish(&mut self) -> crate::show::FinishView {
         self.show().finish()
     }

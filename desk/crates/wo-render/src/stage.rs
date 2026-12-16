@@ -43,10 +43,13 @@ pub const COMMON_NAMES: [&str; 35] = [
 
 /// A scene shader's floats: uResolution, the packed uP0..uP7, and the rest of the common
 /// block by name.
-pub fn scene_values(floats: &[wo_shaders::Float], w: f32, h: f32, common: &[f32; 35]) -> Vec<f32> {
+pub fn scene_values(floats: &[wo_shaders::Float], w: f32, h: f32, common: &[f32; 35], look: &[f32; 4]) -> Vec<f32> {
     values_by(floats, |name, comps| {
         if name == "uResolution" {
             return vec![w, h];
+        }
+        if name == "uLook" {
+            return look.to_vec();
         }
         if let Some(k) = name.strip_prefix("uP").and_then(|n| n.parse::<usize>().ok()).filter(|k| comps == 4 && 4 * k + 4 <= 35) {
             return common[4 * k..4 * k + 4].to_vec();
@@ -456,6 +459,9 @@ pub struct Stage {
     /// (wo_dance::sim::DanceSim::paint), drawn as the figure where the frame has no shader.
     pub dance: Option<crate::dance::Dance>,
     pub dance_cmds: Vec<wo_dance::cmd::Cmd>,
+    /// The splat room (its scan), and what of it to draw round the dancers this frame.
+    pub splat: crate::splat::SplatRoom,
+    pub splat_draw: Option<wo_show::splat::SplatDraw>,
     /// The 3D text (sim/type3d.frag): its pass, the two lines' distance fields (uSdf, uSdfB),
     /// and this frame's floats in the shader's order (wo_type3d::Params::flat), drawn as the
     /// figure where the frame has no shader.
@@ -469,6 +475,11 @@ pub struct Stage {
     /// The Sun scene's ramp (sun.frag's uRamp): colour by radius for the light now.
     sun: crate::sun::Sun,
     sun_from: crate::sun::Sun,
+    /// The scene drawn last frame, whether it was a bare shader, and whether `leaving` holds
+    /// its last picture for the dissolve.
+    scene_was: Option<String>,
+    was_bare: bool,
+    left_kept: bool,
     sun_ground: crate::sun::Sun,
 }
 
@@ -531,6 +542,9 @@ impl Stage {
         Ok(Stage {
             sun: Default::default(),
             sun_from: Default::default(),
+            scene_was: None,
+            was_bare: false,
+            left_kept: false,
             sun_ground: Default::default(),
             out_format,
             under: pass("under")?,
@@ -573,6 +587,8 @@ impl Stage {
             drawn: Drawn::default(),
             dance: None,
             dance_cmds: vec![],
+            splat: Default::default(),
+            splat_draw: None,
             type3d_pass: match wo_shaders::fit_shipped("sim/type3d.frag") {
                 Ok(f) => Some(Pass::new(gpu, &f, WORK)),
                 Err(t) => {
@@ -666,8 +682,8 @@ impl Stage {
                 GroundDraw::Field(l) => match self.passes.get(&l.shader) {
                     Some(p) => {
                         let common = f.common_with(l.knobs);
-                        let v = scene_values(p.floats(), wf, hf, &common);
-                        let tex: Vec<&wgpu::TextureView> = if l.shader == "sun" { vec![self.sun_ground.view(gpu, crate::sun::Daylight::of_show(&common))] } else { vec![] };
+                        let v = scene_values(p.floats(), wf, hf, &common, &l.look);
+                        let tex: Vec<&wgpu::TextureView> = if l.shader == "sun" { vec![self.sun_ground.view(gpu, crate::sun::Daylight::of_layer(&common, &l.look))] } else { vec![] };
                         p.draw_in(gpu, &mut enc, &mut self.arena, g, &v, &tex);
                     }
                     None => {
@@ -696,6 +712,28 @@ impl Stage {
             }
         }
 
+        // 1a. a new scene: the picture the last one made, kept whole for the dissolve, unless it
+        // was a bare shader (drawn on below as it moves)
+        if f.scene != self.scene_was {
+            let changed = self.scene_was.is_some();
+            self.scene_was = f.scene.clone();
+            self.left_kept = false;
+            if changed && f.k < 1.0 && !(self.was_bare && f.from.is_some()) {
+                let last = match self.last_pic {
+                    Shown::Work => self.work.as_ref(),
+                    Shown::Trail => self.trail_a.as_ref(),
+                    Shown::Mosh => self.mosh.picture(),
+                    Shown::None => None,
+                };
+                if let Some(last) = last {
+                    sized(gpu, &mut self.leaving, w, h, "leaving");
+                    copy_into(gpu, &mut enc, &mut self.arena, &self.fit, &self.sampler, last, self.leaving.as_ref().unwrap());
+                    self.left_kept = true;
+                }
+            }
+        }
+        self.was_bare = f.figure.is_some() && f.blend.is_none() && f.style.is_none() && f.kaleido.is_none() && f.slit.is_none() && f.post.trails <= 0.0;
+
         // 1b. a change moshed: the last frame's picture, before anything is drawn over it, kept
         // for the mosh to start from (not the first frame, nor after a pause)
         if self.mosh_seen != Some(f.mosh) {
@@ -719,16 +757,17 @@ impl Stage {
         // 2. the figure, and the scene being left (as drawn: no trails, no particles)
         sized(gpu, &mut self.work, w, h, "work");
         sized(gpu, &mut self.scratch, w, h, "scratch");
+        let mut roomed = false;
         {
             let work = &self.work.as_ref().unwrap().view;
             match f.figure.as_ref().and_then(|l| self.passes.get(&l.shader).map(|p| (l, p))) {
                 Some((l, p)) => {
-                    let v = scene_values(p.floats(), wf, hf, &f.common);
+                    let v = scene_values(p.floats(), wf, hf, &f.common, &l.look);
                     let milk = self.milk.as_ref().unwrap_or(&self.black);
                     let tex: Vec<&wgpu::TextureView> = if l.milk {
                         vec![milk]
                     } else if l.shader == "sun" {
-                        vec![self.sun.view(gpu, crate::sun::Daylight::of_show(&f.common))]
+                        vec![self.sun.view(gpu, crate::sun::Daylight::of_layer(&f.common, &l.look))]
                     } else {
                         vec![]
                     };
@@ -752,6 +791,17 @@ impl Stage {
                     let (work, scratch) = (self.work.as_ref().unwrap(), self.scratch.as_ref().unwrap());
                     let cmds = std::mem::take(&mut self.dance_cmds);
                     self.dance.as_mut().unwrap().draw(gpu, &mut enc, &mut self.arena, &self.treat, &cmds, work, scratch);
+                    // the splat room round them, by their camera and their depth
+                    if let Some(sd) = self.splat_draw.take() {
+                        let dance = self.dance.as_ref().unwrap();
+                        if let (Some(cam), Some(depth)) = (dance.cam, dance.depth_view())
+                            && self.splat.draw(gpu, &mut enc, &mut self.arena, &sd, &cam, depth, w, h)
+                        {
+                            self.splat.compose(gpu, &mut enc, &mut self.arena, &self.sampler, &sd, work, scratch);
+                            roomed = true;
+                            self.drawn.looks.push("room".into());
+                        }
+                    }
                 }
                 None => {
                     if let Some(l) = &f.figure {
@@ -761,23 +811,35 @@ impl Stage {
                 }
             }
         }
-        let leaving = match f.from.as_ref().and_then(|l| self.passes.get(&l.shader).map(|p| (l, p))) {
-            Some((l, p)) if f.k < 1.0 => {
-                let t = sized(gpu, &mut self.leaving, w, h, "leaving");
-                let common = f.common_with(l.knobs);
-                let v = scene_values(p.floats(), wf, hf, &common);
-                let milk = self.milk.as_ref().unwrap_or(&self.black);
-                let tex: Vec<&wgpu::TextureView> = if l.milk {
-                    vec![milk]
-                } else if l.shader == "sun" {
-                    vec![self.sun_from.view(gpu, crate::sun::Daylight::of_show(&common))]
-                } else {
-                    vec![]
-                };
-                p.draw_in(gpu, &mut enc, &mut self.arena, &t.view, &v, &tex);
-                true
+        if roomed {
+            std::mem::swap(&mut self.work, &mut self.scratch);
+        }
+        self.splat_draw = None;
+        // the scene being left, under the dissolve: drawn on, as it moves, where it was a bare
+        // shader (all the old way could draw of it); else the last picture it made, whole —
+        // its ground, its blend and mask, its looks, its dancers — held while it fades
+        let leaving = if f.k < 1.0 && (f.from.is_some() || self.left_kept) {
+            match f.from.as_ref().and_then(|l| self.passes.get(&l.shader).map(|p| (l, p))) {
+                Some((l, p)) if !self.left_kept => {
+                    let t = sized(gpu, &mut self.leaving, w, h, "leaving");
+                    let common = f.common_with(l.knobs);
+                    let v = scene_values(p.floats(), wf, hf, &common, &l.look);
+                    let milk = self.milk.as_ref().unwrap_or(&self.black);
+                    let tex: Vec<&wgpu::TextureView> = if l.milk {
+                        vec![milk]
+                    } else if l.shader == "sun" {
+                        vec![self.sun_from.view(gpu, crate::sun::Daylight::of_layer(&common, &l.look))]
+                    } else {
+                        vec![]
+                    };
+                    p.draw_in(gpu, &mut enc, &mut self.arena, &t.view, &v, &tex);
+                    true
+                }
+                _ => self.left_kept && self.leaving.as_ref().is_some_and(|t| t.w == w && t.h == h),
             }
-            _ => false,
+        } else {
+            self.left_kept = false;
+            false
         };
 
         // 3. the particles, added to the figure's light; a new scene starts them afresh

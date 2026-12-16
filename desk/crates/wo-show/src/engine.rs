@@ -157,6 +157,9 @@ pub struct Direct {
     pub video: crate::video::VideoDirector,
     video_spec: crate::video::VideoSpec,
     audition_at: f64,
+    /// The splat room's say and the Sun's, the document's.
+    splat: crate::splat::SplatSpec,
+    sun: crate::sunlook::SunSpec,
 }
 
 impl Direct {
@@ -165,7 +168,7 @@ impl Direct {
         let mut director = Director::new(book.metas(), seed);
         director.kinds = book.kinds();
         director.set_scores(scores);
-        let mut d = Direct { director, looks: book.looks(), doc, held_fx: None, macros: ShowMacros::default(), milk: None, master: "A".into(), prev: None, hit_at: None, clock: 0.0, last: Cue::default(), launch: None, shots: BTreeMap::new(), type3d: Default::default(), fave_type3d: None, video: crate::video::VideoDirector::new(seed), video_spec: Default::default(), audition_at: 0.0 };
+        let mut d = Direct { director, looks: book.looks(), doc, held_fx: None, macros: ShowMacros::default(), milk: None, master: "A".into(), prev: None, hit_at: None, clock: 0.0, last: Cue::default(), launch: None, shots: BTreeMap::new(), type3d: Default::default(), fave_type3d: None, video: crate::video::VideoDirector::new(seed), video_spec: Default::default(), audition_at: 0.0, splat: Default::default(), sun: Default::default() };
         // a move asked for is told by a new number: this session's own (a stage kept open
         // across a Desk's restart must not take its first asking for one it served)
         d.macros.audition_n = (seed as u32).wrapping_mul(2_654_435_761) >> 8;
@@ -183,6 +186,11 @@ impl Direct {
         self.fave_type3d.as_ref().unwrap_or(&self.type3d)
     }
 
+    /// The splat room's say as the stage gets it.
+    pub fn splat(&self) -> &crate::splat::SplatSpec {
+        &self.splat
+    }
+
     /// The document's say into the director and the hands' numbers: the plan, the temper,
     /// the datamosh's share, the treatments' knobs, who dances (after a set is put on, too).
     pub fn apply_doc(&mut self) {
@@ -196,6 +204,9 @@ impl Direct {
         self.macros.moves_star = self.doc.move_stars();
         self.type3d = self.doc.type3d();
         self.video_spec = self.doc.video();
+        self.splat = self.doc.splat();
+        self.sun = self.doc.sun();
+        self.macros.sun = (self.sun != Default::default()).then_some(self.sun);
         let plan = self.doc.plan();
         self.shots = self
             .director
@@ -359,6 +370,9 @@ impl Direct {
     /// sound, the mix, live numbers (`milk.ok`…). The Cue, and the moments it saw.
     pub fn tick(&mut self, dt: f64, room: Room, extra: Flat) -> (Cue, Vec<ShowEvent>) {
         let Room { a, b, audio, mix } = room;
+        // the splat room only once a scan is chosen
+        let mut extra = extra;
+        extra.insert("splat.ok".into(), if self.splat.on() { 1.0 } else { 0.0 });
         self.clock += dt.max(0.0);
         self.master = master_of(&self.master, &a, &b);
         // the hit fading from when it landed
@@ -387,6 +401,9 @@ impl Direct {
         // the 3D type's say, while it is on (or being left)
         let typed = |r: Option<&ShowRig>| r.is_some_and(|r| r.figure.kind == crate::rig::Figure::Type3d);
         macros.type3d = (typed(Some(&rig)) || typed(rig_from.as_ref())).then(|| self.fave_type3d.clone().unwrap_or_else(|| self.type3d.clone()));
+        // the splat room's say, while the room is on (or being left)
+        let roomed = |id: Option<&String>| id.is_some_and(|s| s == crate::splat::SCENE);
+        macros.splat = (roomed(scene.as_ref()) || roomed(from.as_ref())).then(|| self.splat.clone()).filter(|s| s.on());
         if dark && !macros.blackout {
             macros.blackout = true;
         }

@@ -93,6 +93,10 @@ pub enum ShowEdit {
     Type3d(wo_show::type3d::TypeSpec),
     /// The footage's say: its modes, fit, colour, knobs, the clips kept out and starred.
     Video(wo_show::video::VideoSpec),
+    /// The splat room's say: its scan, its fit, the beat on it, its blend with the dancers.
+    Splat(wo_show::splat::SplatSpec),
+    /// The two Suns' looks (each locked in or left to the music).
+    Sun(wo_show::sunlook::SunSpec),
     /// Another clip now; the footage folder looked at again.
     VideoNext,
     VideoRescan,

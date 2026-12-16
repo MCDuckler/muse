@@ -153,6 +153,10 @@ pub fn all_shots() -> Vec<&'static str> {
 pub fn combos_of(scene: &str, kind: Figure, grounds: &[&str], fxs: &[Fx]) -> Vec<Combo> {
     let mut out = vec![];
     for style in styles_of_figure(kind) {
+        // the splat room is the dancers' setting: not the looks that bring their own
+        if scene == crate::splat::SCENE && matches!(style, "disco" | "viewports") {
+            continue;
+        }
         if is_world(scene, kind, style) {
             for &fx in fxs {
                 out.push(Combo { fx, ..Combo::new(OWN_GROUND, scene, style) });

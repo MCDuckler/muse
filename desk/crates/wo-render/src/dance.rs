@@ -293,16 +293,16 @@ struct Posed {
 }
 
 /// The camera as the shaders take it.
-#[derive(Clone, Copy)]
-struct CamU {
-    view_proj: [f32; 16],
-    eye: [f32; 3],
-    right: [f32; 3],
-    up: [f32; 3],
-    fwd: [f32; 3],
-    focal: f32,
-    ref_w: f32,
-    ref_h: f32,
+#[derive(Clone, Copy, Debug)]
+pub struct CamU {
+    pub view_proj: [f32; 16],
+    pub eye: [f32; 3],
+    pub right: [f32; 3],
+    pub up: [f32; 3],
+    pub fwd: [f32; 3],
+    pub focal: f32,
+    pub ref_w: f32,
+    pub ref_h: f32,
 }
 
 /// DanceCam as a matrix (dance.h camera()): screen x = cx + focal·(d·right)/z, y (down) =
@@ -373,6 +373,8 @@ pub struct Dance {
     flat_buf: Option<wgpu::Buffer>,
     /// The bodies drawn last frame (for a test, a log).
     pub bodies: usize,
+    /// The camera the last frame's bodies were seen by (the splat room's too).
+    pub cam: Option<CamU>,
 }
 
 /// One corner: position, normal (f32 ×3 each), bones, weights (u8 ×4 each), skin place (f32 ×2).
@@ -439,7 +441,7 @@ impl Dance {
             }
             layouts.insert(kind, d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("dancers"), entries: &e }));
         }
-        let mut d = Dance { meshes, skins, white, sampler, pipelines: HashMap::new(), layouts, modules, depth: None, flat_buf: None, bodies: 0 };
+        let mut d = Dance { meshes, skins, white, sampler, pipelines: HashMap::new(), layouts, modules, depth: None, flat_buf: None, bodies: 0, cam: None };
         // every pipeline a frame may ask for, built now: none waits for a compiler mid-show
         // (Direct3D's stalls a frame for a quarter of a second)
         let all = [Blend::Over, Blend::Plus, Blend::Src, Blend::Darken];
@@ -638,6 +640,11 @@ impl Dance {
         gm.dust = Some((vb, n as u32));
     }
 
+    /// The depth the last frame's bodies left (the splat room tests against it).
+    pub fn depth_view(&self) -> Option<&wgpu::TextureView> {
+        self.depth.as_ref().map(|d| &d.1)
+    }
+
     /// The commands into `target` (the working picture), its depth alongside; a finish
     /// through `scratch` and back.
     #[allow(clippy::too_many_arguments)]
@@ -651,7 +658,7 @@ impl Dance {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let v = t.create_view(&Default::default());
@@ -718,6 +725,7 @@ impl Dance {
             }
         }
         let mut cam: Option<CamU> = None;
+        self.cam = None;
         let mut flat_i = 0usize;
         let mut clear = true;
         let mut clear_depth = true;
@@ -752,7 +760,10 @@ impl Dance {
                         leave = Some(c);
                         break;
                     }
-                    Cmd::Camera(c) => cam = Some(cam_u(c)),
+                    Cmd::Camera(c) => {
+                        cam = Some(cam_u(c));
+                        self.cam = cam;
+                    }
                     Cmd::Clip(r) => {
                         let (rw, rh) = cam.map_or((w as f32, h as f32), |c| (c.ref_w, c.ref_h));
                         match r {

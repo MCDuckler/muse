@@ -392,6 +392,12 @@ pub struct ShowMacros {
     /// The clip on and the video's say, while a look with video is on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<crate::video::VideoCue>,
+    /// The splat room's say, while the room is on (or being left).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub splat: Option<crate::splat::SplatSpec>,
+    /// The Sun's say, where the hands set one (None: as shipped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sun: Option<crate::sunlook::SunSpec>,
 }
 
 impl Default for ShowMacros {
@@ -417,6 +423,8 @@ impl Default for ShowMacros {
             audition_n: 0,
             type3d: None,
             video: None,
+            splat: None,
+            sun: None,
         }
     }
 }

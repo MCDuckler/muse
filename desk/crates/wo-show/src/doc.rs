@@ -257,6 +257,29 @@ impl ShowDoc {
         self.put("type3d", v);
     }
 
+    /// The splat room's say (the scan, its fit, the beat's way with it, how it meets the
+    /// dancers).
+    pub fn splat(&self) -> crate::splat::SplatSpec {
+        self.pool().get("splat").map(crate::splat::SplatSpec::from_json).unwrap_or_default()
+    }
+
+    /// The splat room's say kept (the standard's left out).
+    pub fn set_splat(&mut self, spec: &crate::splat::SplatSpec) {
+        let v = (*spec != crate::splat::SplatSpec::default()).then(|| spec.to_json());
+        self.put("splat", v);
+    }
+
+    /// The Sun's say (both Suns' light, and whether their colours are held).
+    pub fn sun(&self) -> crate::sunlook::SunSpec {
+        self.pool().get("sun").map(crate::sunlook::SunSpec::from_json).unwrap_or_default()
+    }
+
+    /// The Sun's say kept (the standard's left out).
+    pub fn set_sun(&mut self, spec: &crate::sunlook::SunSpec) {
+        let v = (*spec != crate::sunlook::SunSpec::default()).then(|| spec.to_json());
+        self.put("sun", v);
+    }
+
     /// The video's say (the clips kept out and starred, the modes, the knobs).
     pub fn video(&self) -> crate::video::VideoSpec {
         self.pool().get("video").map(crate::video::VideoSpec::from_json).unwrap_or_default()

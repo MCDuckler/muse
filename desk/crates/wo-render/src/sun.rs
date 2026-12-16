@@ -40,6 +40,13 @@ impl Daylight {
         Daylight { day, golden, blue }
     }
 
+    /// The light for a layer: [of_show], with the colours held where the hands hold them
+    /// (uLook.z: no golden hour, no blue hour).
+    pub fn of_layer(common: &[f32; 35], look: &[f32; 4]) -> Daylight {
+        let d = Daylight::of_show(common);
+        if look[2] > 0.5 { Daylight { golden: 0.0, blue: 0.0, ..d } } else { d }
+    }
+
     /// Equal to the eye (the ramp's 8 bits): no new ramp needed.
     fn key(&self) -> [i32; 3] {
         [(self.day * 400.0) as i32, (self.golden * 200.0) as i32, (self.blue * 200.0) as i32]

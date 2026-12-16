@@ -433,8 +433,12 @@ impl DanceSim {
             self.art = Some(self.forced_art.unwrap_or_else(|| clock::art(mood, salt ^ st.macros.seed, n, if let_go { None } else { self.art })));
         }
         // the hands' own rendering, from the frame (the show's rig): on at once
-        if let Some(want) = styled.as_deref().and_then(Art::by_name).filter(|a| a.drawn()) {
+        if let Some(want) = styled.as_deref().and_then(Art::by_name).filter(|a| a.drawn() && self.forced_art.is_none()) {
             self.art = Some(want);
+        }
+        // the splat room: the bodies plainly lit in the scan, unless the hands ask for a rendering
+        if styled.is_none() && self.forced_art.is_none() && st.scene.as_deref() == Some(wo_show::splat::SCENE) {
+            self.art = Some(Art::Plain);
         }
         let art = self.art.unwrap_or(Art::Plain);
         if self.lead.mv.is_none() || n != self.slot || drop_now || section_now || jolt {

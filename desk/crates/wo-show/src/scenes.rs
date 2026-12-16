@@ -14,7 +14,7 @@ include!(concat!(env!("OUT_DIR"), "/scenes.rs"));
 
 /// The scenes the Rust stage draws now: the shader scenes (P2), MilkDrop (P3), the dancers
 /// (P6), Lumen's Dithered Sun (sun.frag: `sun`, `sun-day`); the rest of [IN_SCOPE] come with their phases (the sims P5, the 3D type P8).
-pub const DRAWN: &[&str] = &["kinetic", "flash", "blocks", "glide", "drift", "milk", "dance-art", "type3d", "video", "sun", "sun-day"];
+pub const DRAWN: &[&str] = &["kinetic", "flash", "blocks", "glide", "drift", "milk", "dance-art", "type3d", "video", "sun", "sun-day", "splat-room"];
 
 /// The backgrounds the Rust stage draws (not the camera): MilkDrop's where the stage has it,
 /// the record's cover where there is one, the footage where this machine has some.
@@ -67,7 +67,7 @@ pub fn dance_dir() -> Option<std::path::PathBuf> {
 }
 
 /// The scenes the Rust stage draws (plan §1): the rest stay v1's until they are ported, or not.
-pub const IN_SCOPE: &[&str] = &["kinetic", "flash", "blocks", "glide", "drift", "milk", "fluid", "veins", "dance-art", "type3d", "video", "sun", "sun-day"];
+pub const IN_SCOPE: &[&str] = &["kinetic", "flash", "blocks", "glide", "drift", "milk", "fluid", "veins", "dance-art", "type3d", "video", "sun", "sun-day", "splat-room"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneLayer {
@@ -155,7 +155,7 @@ impl Scene {
                 "words" => Figure::Words,
                 "type3d" => Figure::Type3d,
                 "video" => Figure::Video,
-                "dance.art" | "dance.disco" | "dance.neon" | "dance.shadow" => Figure::Dancers,
+                "dance.art" | "dance.disco" | "dance.neon" | "dance.shadow" | "dance.room" => Figure::Dancers,
                 _ => Figure::None,
             };
             return ShowRig { figure: RigFigure { kind, ..Default::default() }, finish, ..Default::default() };

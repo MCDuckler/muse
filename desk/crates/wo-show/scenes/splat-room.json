@@ -1,0 +1,33 @@
+{
+  "id": "splat-room",
+  "name": "Splat room",
+  "energy": [
+    0.0,
+    1.0
+  ],
+  "sections": [],
+  "needs": [
+    "splat"
+  ],
+  "priority": 0.8,
+  "instant": true,
+  "layers": [
+    {
+      "sim": "dance.room"
+    }
+  ],
+  "particles": [],
+  "text": {
+    "title": false,
+    "lyrics": false
+  },
+  "post": {
+    "trails": 0.0,
+    "bloom": 0.15,
+    "fringe": 0.0,
+    "vignette": 0.2,
+    "grain": 0.1,
+    "recipe": 0.0,
+    "tone": 0.0
+  }
+}

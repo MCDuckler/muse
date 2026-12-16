@@ -65,6 +65,8 @@ pub use wo_show::plan::{LEVEL_MOST, LEVEL_STEPS, level_word};
 pub use wo_show::rig::{RigFinish, TransformSet};
 pub use wo_show::shares::share_word;
 pub use wo_show::type3d as type3d;
+pub use wo_show::splat as splat;
+pub use wo_show::sunlook as sunlook;
 pub use wo_show::video as video;
 pub use videos::VideoShelf;
 pub use follow::{FollowDeck, FollowHere, FollowOptions, FollowView, LibraryView, Rkbx};
@@ -2846,6 +2848,16 @@ impl Desk {
     /// The 3D text's say (the show's, kept in this Desk's show; ShowEdit::Type3d changes it).
     pub fn show_type3d(&mut self) -> wo_show::type3d::TypeSpec {
         self.stage.type3d()
+    }
+
+    /// The splat room's say (ShowEdit::Splat changes it).
+    pub fn show_splat(&mut self) -> wo_show::splat::SplatSpec {
+        self.stage.splat()
+    }
+
+    /// The Suns' looks (ShowEdit::Sun changes them).
+    pub fn show_sun(&mut self) -> wo_show::sunlook::SunSpec {
+        self.stage.sun()
     }
 
     /// The finish over every scene, the blend's strength, the slit-scan's knobs.

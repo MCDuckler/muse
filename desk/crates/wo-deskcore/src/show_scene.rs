@@ -714,6 +714,8 @@ impl Show {
             E::Strength(s) => self.direct.doc.set_strength(s),
             E::Type3d(spec) => self.direct.doc.set_type3d(&spec),
             E::Video(spec) => self.direct.doc.set_video(&spec),
+            E::Splat(spec) => self.direct.doc.set_splat(&spec),
+            E::Sun(spec) => self.direct.doc.set_sun(&spec),
             E::VideoNext => self.direct.video.next(),
             E::VideoRescan => self.videos.rescan(),
             _ => {}

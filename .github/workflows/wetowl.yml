@@ -11,7 +11,7 @@ name: WetOwl
 on:
   push:
     branches: [wetowl-app, desk]
-    paths: ["desk/apps/wetowl/**", "desk/crates/**", "app/native/engine/**", ".github/workflows/wetowl.yml"]
+    paths: ["desk/apps/wetowl/**", "desk/apps/wetowl-stage/**", "desk/crates/**", "app/shaders/**", "app/assets/show/**", "app/native/engine/**", ".github/workflows/wetowl.yml"]
   workflow_dispatch:
 
 jobs:
@@ -29,7 +29,9 @@ jobs:
       # (the toolchain is the crate's rust-toolchain.toml: 1.100)
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desk/apps/wetowl
+          workspaces: |
+            desk/apps/wetowl
+            desk
       - name: Build stamp (the updater compares it)
         shell: bash
         run: |
@@ -37,6 +39,10 @@ jobs:
           echo "WO_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release
+      # the Rust stage (the desk workspace's), which the app starts beside itself
+      - name: Build the stage
+        working-directory: desk
+        run: cargo build --release -p wetowl-stage
       - name: Smoke — the window opens and draws (WARP, no GPU here)
         continue-on-error: true
         timeout-minutes: 3
@@ -92,7 +98,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force pkg | Out-Null
-          Copy-Item target/release/wetowl.exe pkg/
+          Copy-Item target/release/wetowl.exe, ../../target/release/wetowl-stage.exe pkg/
+          # the dancers the Rust stage draws
+          foreach ($d in Get-ChildItem ../../../app/assets/show/dance -Directory) {
+            New-Item -ItemType Directory -Force "pkg/dance/$($d.Name)" | Out-Null
+            Copy-Item "$($d.FullName)/dancer.json", "$($d.FullName)/dancer.bin", "$($d.FullName)/moves.bin", "$($d.FullName)/skin.webp" "pkg/dance/$($d.Name)/"
+          }
           Compress-Archive -Path pkg/* -DestinationPath wetowl-windows.zip -Force
       - uses: actions/upload-artifact@v4
         with:
@@ -133,7 +144,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: desk/apps/wetowl
+          workspaces: |
+            desk/apps/wetowl
+            desk
       - name: Tools and libraries
         run: |
           sudo apt-get update -q
@@ -145,10 +158,20 @@ jobs:
           echo "WO_BUILD_COMMIT=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
       - name: Build
         run: cargo build --release
+      # the Rust stage (the desk workspace's), which the app starts beside itself
+      - name: Build the stage
+        working-directory: desk
+        run: cargo build --release -p wetowl-stage
       - name: Package
         run: |
           mkdir -p pkg/wetowl
-          cp target/release/wetowl pkg/wetowl/
+          cp target/release/wetowl ../../target/release/wetowl-stage pkg/wetowl/
+          # the dancers the Rust stage draws
+          for d in ../../../app/assets/show/dance/*/; do
+            m=$(basename "$d")
+            mkdir -p "pkg/wetowl/dance/$m"
+            cp "$d"dancer.json "$d"dancer.bin "$d"moves.bin "$d"skin.webp "pkg/wetowl/dance/$m/"
+          done
           cp install.sh pkg/wetowl/ && cp -r data pkg/wetowl/
           tar -czf wetowl-linux.tar.gz -C pkg wetowl
       - uses: actions/upload-artifact@v4

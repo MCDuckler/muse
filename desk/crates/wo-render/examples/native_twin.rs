@@ -102,7 +102,7 @@ fn main() {
         };
         let frame = StageFrame {
             scene: Some(scene_now.clone()),
-            figure: Some(ShaderLayer { shader: scene_now.clone(), knobs: [m1, 0.0, 0.0, 0.0], milk: false }),
+            figure: Some(ShaderLayer { shader: scene_now.clone(), knobs: [m1, 0.0, 0.0, 0.0], milk: false, look: [0.0; 4] }),
             from: None,
             k: 1.0,
             common: v,

@@ -135,7 +135,8 @@ struct Look<'a> {
 impl Look<'_> {
     /// On black the stage draws its own setting; on any other background that is the setting.
     fn own_setting(&self) -> bool {
-        self.st.rig.ground.kind == wo_show::rig::Ground::Black
+        // (the splat room is the setting itself)
+        self.st.rig.ground.kind == wo_show::rig::Ground::Black && self.st.scene.as_deref() != Some(wo_show::splat::SCENE)
     }
     fn rage(&self) -> bool {
         self.mood == Mood::Rage

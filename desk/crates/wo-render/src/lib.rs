@@ -15,6 +15,7 @@ pub use wo_shaders::{self, Fitted};
 pub mod dance;
 pub mod looks;
 pub mod particles;
+pub mod splat;
 pub mod stage;
 pub mod sun;
 pub mod video;
@@ -115,7 +116,14 @@ impl Gpu {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("wo-render"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            required_limits: {
+                // the splat room's scans want big storage buffers: as big as the adapter has
+                let a = adapter.limits();
+                let mut l = wgpu::Limits::downlevel_defaults().using_resolution(a.clone());
+                l.max_storage_buffer_binding_size = a.max_storage_buffer_binding_size.clamp(l.max_storage_buffer_binding_size, 1 << 30);
+                l.max_buffer_size = a.max_buffer_size.clamp(l.max_buffer_size, 1 << 31);
+                l
+            },
             ..Default::default()
         }))
         .map_err(|e| format!("no device: {e}"))?;

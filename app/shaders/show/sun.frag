@@ -7,7 +7,10 @@
 // day, golden in a build). The rings flow outward a wave a bar, breathe on the beat, draw
 // in up a build, ripple every eight bars; a drop sends a bright ring out from a flaring
 // core. uM1 the day (0 night, 1 day), uM2 how much the music moves it (0.5 as Lumen),
-// uM3 the palette's colour in the mid rings, uM4 bigger dither cells.
+// uM3 the palette's colour in the mid rings, uM4 bigger dither cells. uLook, the hands' own
+// (wo-show sunlook.rs): x the light and y the colour, as offsets from 1 (a stage that sends
+// none draws as before); z 1 holds the colours as set — no golden or blue hour, no greying,
+// no wander of the hue (the ramp leaves them out too) — the music still moves the rings.
 // Rust stage only (not in pubspec.yaml).
 
 uniform vec2 uResolution;
@@ -57,6 +60,7 @@ uniform float uBarIndex;
 #define uDownbeat uP7.y
 #define uExposure uP7.z
 #define uBandLow uP7.w
+uniform vec4 uLook;
 uniform sampler2D uRamp;
 
 out vec4 fragColor;
@@ -81,6 +85,7 @@ void main() {
   float k = clamp(uM2 * 2.0, 0.0, 2.0);  // the music's share, 1 as Lumen's default
   float s = min(k, 1.0);
   float day = clamp(uM1, 0.0, 1.0);
+  bool held = uLook.z > 0.5;
 
   // cover: the picture's 4096 square centred on the stage
   float scale = max(uResolution.x, uResolution.y) / 4096.0;
@@ -90,7 +95,7 @@ void main() {
   vec2 cc = (cell + 0.5) * cellPx;
 
   // a build is golden hour: the sun sinks toward the horizon (sun.rs Daylight::of_show)
-  float golden = clamp(s * uBuild, 0.0, 1.0);
+  float golden = held ? 0.0 : clamp(s * uBuild, 0.0, 1.0);
   vec2 sun = vec2(2048.0, 2938.0 + 240.0 * golden);
   float r0 = length(cc - sun);
 
@@ -122,7 +127,7 @@ void main() {
   }
 
   // the colours wander: a turn of hue (YIQ), the white core left alone
-  float turn = 0.22 * sin(uTime * 6.2831853 / 300.0) + kick;
+  float turn = held ? 0.0 : 0.22 * sin(uTime * 6.2831853 / 300.0) + kick;
   {
     float y = dot(c, vec3(0.299, 0.587, 0.114));
     float i = dot(c, vec3(0.596, -0.274, -0.322));
@@ -139,9 +144,11 @@ void main() {
   vec3 tinted = tint * (lum / max(dot(tint, w), 0.05));
   c = mix(c, clamp(tinted, 0.0, 1.0), clamp(uM3, 0.0, 1.0) * s * ramp.a);
   // a quiet stretch greys a little, a build brings the colour up
-  float sat = 1.0 - 0.2 * s * clamp(1.0 - uIntensity, 0.0, 1.0) + 0.15 * s * uBuild;
+  float sat = held ? 1.0 : 1.0 - 0.08 * s * clamp(1.0 - uIntensity, 0.0, 1.0) + 0.15 * s * uBuild;
+  // the hands' colour and light
+  sat *= max(1.0 + uLook.y, 0.0);
   lum = dot(c, w);
-  c = mix(vec3(lum), c, sat);
+  c = max(mix(vec3(lum), c, sat), 0.0) * max(1.0 + uLook.x, 0.0);
   c += flare * exp(-r0 / 420.0) * vec3(1.0, 0.92, 0.82);
   float sh = (r0 - shockR) / 140.0;
   c += shock * exp(-sh * sh) * vec3(1.0, 0.93, 0.97);

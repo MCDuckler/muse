@@ -223,6 +223,12 @@ pub fn room(this: &mut WetOwl, snap: &Snapshot, id: &str, l: Look, window: &mut 
     if page.figure == "video" {
         body = body.child(crate::video::editor(this, l, cx));
     }
+    if page.id == wo_deskcore::splat::SCENE {
+        body = body.child(crate::splat::editor(this, l, cx));
+    }
+    if page.id == "sun" || page.id == "sun-day" {
+        body = body.child(crate::splat::sun_editor(this, &page.id, l, cx));
+    }
     body = body.child(looks_grid(this, &page, strength, l, cx));
     if page.dancers {
         let moves = lock(&desk).show_moves();

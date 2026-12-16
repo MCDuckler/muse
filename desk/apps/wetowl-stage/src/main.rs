@@ -53,6 +53,9 @@ struct Args {
     list: bool,
     milk_dir: Option<String>,
     shot: Option<String>,
+    /// A splat room's scan (.ply) for the stage on its own; WO_SPLAT_SPEC (JSON) the rest of
+    /// its say.
+    splat: Option<String>,
 }
 
 fn args() -> Args {
@@ -68,6 +71,7 @@ fn args() -> Args {
         list: a.iter().any(|x| x == "--list-screens"),
         milk_dir: after("--milk-dir"),
         shot: after("--shot"),
+        splat: after("--splat"),
     }
 }
 
@@ -265,20 +269,23 @@ struct Window_ {
     took: Arc<AtomicU64>,
     /// Each frame's submission, to the thread that waits for it and notes the time.
     timer: std::sync::mpsc::Sender<(wgpu::SubmissionIndex, Instant)>,
+    /// The timer's thread: joined at the close, so the GPU's device is let go on the main
+    /// thread's watch and not while it is already exiting (a driver's teardown twice at once).
+    timer_thread: Option<std::thread::JoinHandle<()>>,
 }
 
 /// A thread waiting on each frame's work, noting when it was done (a callback would be
 /// heard only at the next poll, a whole frame later).
-fn timer(device: wgpu::Device, took: Arc<AtomicU64>) -> std::sync::mpsc::Sender<(wgpu::SubmissionIndex, Instant)> {
+fn timer(device: wgpu::Device, took: Arc<AtomicU64>) -> (std::sync::mpsc::Sender<(wgpu::SubmissionIndex, Instant)>, std::thread::JoinHandle<()>) {
     let (tx, rx) = std::sync::mpsc::channel::<(wgpu::SubmissionIndex, Instant)>();
-    std::thread::spawn(move || {
+    let h = std::thread::spawn(move || {
         for (index, began) in rx {
             if device.poll(wgpu::PollType::Wait { submission_index: Some(index), timeout: Some(Duration::from_secs(2)) }).is_ok() {
                 took.store(began.elapsed().as_micros() as u64, Ordering::Relaxed);
             }
         }
     });
-    tx
+    (tx, h)
 }
 
 struct App {
@@ -319,6 +326,8 @@ struct App {
     picture_cam: wo_dance::clock::PictureCam,
     /// The 3D text's clock and its lines.
     type3d: wo_type3d::Type3dSim,
+    /// The splat room's beat.
+    room: wo_show::splat::SplatBeat,
     /// The footage: this machine's clips, the one on decoded as the clock says.
     video: video::VideoRun,
 }
@@ -337,6 +346,17 @@ fn type3d_frame(sim: &mut wo_type3d::Type3dSim, stage: &mut wo_render::Stage, gp
         stage.type3d_field(gpu, slot, field.w, field.h, &field.rgba);
     }
     stage.type3d = Some(p.flat());
+}
+
+/// The splat room's frame into the stage, where the cue carries the room's say (the scene on,
+/// or being left): its scan asked for (read once), the beat kept, the draw for this frame.
+fn room_frame(beat: &mut wo_show::splat::SplatBeat, stage: &mut wo_render::Stage, st: &wo_show::state::ShowState, scene: &wo_dance::sim::Scene, dt: f64) {
+    let Some(spec) = st.macros.splat.as_ref().filter(|s| s.on()) else { return };
+    stage.splat.want(&spec.path);
+    let Some(facts) = stage.splat.facts() else { return };
+    let a = st.palette.accent;
+    let tint = wo_show::state::Hsl { h: a.h, s: 0.9, l: 0.6 }.rgb().map(|v| v as f32);
+    stage.splat_draw = Some(beat.frame(spec, &facts, st, dt, scene.beats, scene.cam.eye.z as f32, tint, scene.t));
 }
 
 /// Whether `scene` (by id) is one the dancers draw.
@@ -585,6 +605,7 @@ impl App {
             let (ww, wh) = d.stage.work_size(w, h);
             let scene = sim.frame(co, &st, dt, ww as f64, wh as f64);
             d.stage.dance_cmds = sim.paint(co, &scene, &st, dt);
+            room_frame(&mut self.room, &mut d.stage, &st, &scene, dt);
         }
         if f.figure.is_none() && typed(&self.book, f.scene.as_deref()) {
             type3d_frame(&mut self.type3d, &mut d.stage, &d.gpu, &st, &f, dt, w, h);
@@ -659,6 +680,7 @@ impl App {
             let (ww, wh) = d.stage.work_size(w, h);
             let scene = sim.frame(co, &st, 0.0, ww as f64, wh as f64);
             d.stage.dance_cmds = sim.paint(co, &scene, &st, 0.0);
+            room_frame(&mut self.room, &mut d.stage, &st, &scene, 0.0);
         }
         if f.figure.is_none() && typed(&self.book, f.scene.as_deref()) {
             type3d_frame(&mut self.type3d, &mut d.stage, &d.gpu, &st, &f, 0.0, w, h);
@@ -759,8 +781,8 @@ impl ApplicationHandler for App {
         self.paced = present_mode != wgpu::PresentMode::Fifo;
         eprintln!("stage: presenting {present_mode:?}");
         let took = Arc::new(AtomicU64::new(0));
-        let timer = timer(gpu.device.clone(), took.clone());
-        self.win = Some(Window_ { window, surface, config, gpu, stage, picture: [None, None], picture_due: Instant::now(), adapt: Adapt::new(self.args.scale), took, timer });
+        let (timer, timer_thread) = timer(gpu.device.clone(), took.clone());
+        self.win = Some(Window_ { window, surface, config, gpu, stage, picture: [None, None], picture_due: Instant::now(), adapt: Adapt::new(self.args.scale), took, timer, timer_thread: Some(timer_thread) });
     }
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
@@ -816,7 +838,13 @@ fn main() {
     let source = match &args.url {
         Some(url) => Source::Desk { link: Link::open(url.clone()), frame: None, facts: Box::new([None, None]), cue: Box::default(), joined: false, lost_since: None },
         None => {
-            let mut direct = Direct::new(&book, ShowDoc::default(), wo_show::scores::ComboScores::shipped(), 11);
+            let mut doc = ShowDoc::default();
+            if let Some(p) = &args.splat {
+                let mut j = std::env::var("WO_SPLAT_SPEC").ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).unwrap_or_else(|| serde_json::json!({}));
+                j["path"] = serde_json::Value::String(p.clone());
+                doc.set_splat(&wo_show::splat::SplatSpec::from_json(&j));
+            }
+            let mut direct = Direct::new(&book, doc, wo_show::scores::ComboScores::shipped(), 11);
             // MilkDrop's presets from a folder (the Desk keeps the library otherwise)
             let presets = args.milk_dir.as_deref().map(own_presets).unwrap_or_default();
             let milk_ok = milk.ok() && !presets.is_empty();
@@ -854,8 +882,15 @@ fn main() {
             None
         }
     };
-    let mut app = App { args, instance, book, source, play: Play::default(), win: None, started: now, last: now, frames: 0, since: now, shown_due: now, pictures: 0, picture_hz: 10.0, picture_w: 640, heard: 0, cues: 0, black: 0.0, presented: now, missing: None, milk, covers: [None, None], ground: None, dance, picture_cam: Default::default(), type3d: Default::default(), video: video::VideoRun::new(wo_video::Library::here()), paced: false, due: now, phase: 0.0 };
+    let mut app = App { args, instance, book, source, play: Play::default(), win: None, started: now, last: now, frames: 0, since: now, shown_due: now, pictures: 0, picture_hz: 10.0, picture_w: 640, heard: 0, cues: 0, black: 0.0, presented: now, missing: None, milk, covers: [None, None], ground: None, dance, picture_cam: Default::default(), type3d: Default::default(), room: Default::default(), video: video::VideoRun::new(wo_video::Library::here()), paced: false, due: now, phase: 0.0 };
     el.run_app(&mut app).expect("the stage ran");
+    // the timer's thread done with the device before the window and the GPU go
+    if let Some(mut w) = app.win.take() {
+        w.timer = std::sync::mpsc::channel().0;
+        if let Some(h) = w.timer_thread.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 #[cfg(test)]

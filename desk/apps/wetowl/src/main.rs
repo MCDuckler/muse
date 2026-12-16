@@ -24,6 +24,7 @@ mod faves;
 mod scene;
 mod stills;
 mod video;
+mod splat;
 mod type3d;
 mod side;
 mod covers;

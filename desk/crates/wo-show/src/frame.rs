@@ -18,6 +18,8 @@ pub struct ShaderLayer {
     pub knobs: [f32; 4],
     /// It reads MilkDrop's picture (uMilk).
     pub milk: bool,
+    /// The Sun's uLook (sunlook.rs): the hands' light, colour and lock; zeros elsewhere.
+    pub look: [f32; 4],
 }
 
 /// What lies under the figure, as the stage draws it.
@@ -131,7 +133,21 @@ fn shader_layer(scene: &Scene, st: &ShowState) -> Option<ShaderLayer> {
     if layer.sim.is_some() {
         return None;
     }
-    Some(ShaderLayer { shader: layer.shader.clone()?, knobs: knobs_of(layer, st), milk: layer.samplers.iter().any(|s| s == "milk") })
+    let mut l = ShaderLayer { shader: layer.shader.clone()?, knobs: knobs_of(layer, st), milk: layer.samplers.iter().any(|s| s == "milk"), look: [0.0; 4] };
+    sun_say(&mut l, &scene.id, st);
+    Some(l)
+}
+
+/// The Sun's knobs and look the hands' way (the scene's or the field's id, `sun`/`sun-day`).
+fn sun_say(l: &mut ShaderLayer, id: &str, st: &ShowState) {
+    if l.shader != "sun" {
+        return;
+    }
+    let spec = st.macros.sun.unwrap_or_default();
+    if let Some(s) = spec.of(id) {
+        l.knobs = s.knobs();
+        l.look = s.look();
+    }
 }
 
 /// The trails' recipe (shaders/show/feedback.frag): the record's genome, as much of it as the
@@ -191,7 +207,7 @@ pub fn stage_frame(st: &ShowState, book: &SceneBook, time: f64) -> StageFrame {
     // the ground under the figure and the blend of the two: the frame's rig
     let rig = &st.rig;
     let g = &rig.ground;
-    let field = |shader: &str, knobs: [f32; 4]| GroundDraw::Field(ShaderLayer { shader: shader.into(), knobs, milk: false });
+    let field = |shader: &str, knobs: [f32; 4]| GroundDraw::Field(ShaderLayer { shader: shader.into(), knobs, milk: false, look: [0.0; 4] });
     let ground = match g.kind {
         Ground::Black | Ground::Camera => GroundDraw::Black,
         Ground::White => GroundDraw::White,
@@ -212,6 +228,17 @@ pub fn stage_frame(st: &ShowState, book: &SceneBook, time: f64) -> StageFrame {
             _ => GroundDraw::Black,
         },
     };
+    // the Sun as the background: the hands' light and how much of it shows
+    let mut ground_dim = g.dim as f32;
+    let mut ground = ground;
+    if let (GroundDraw::Field(l), Some(id)) = (&mut ground, g.field.as_deref()) {
+        sun_say(l, id, st);
+        if l.shader == "sun"
+            && let Some(s) = st.macros.sun.unwrap_or_default().of(id)
+        {
+            ground_dim = s.background as f32;
+        }
+    }
     // not under a scene that draws MilkDrop itself (it is the ground), nor for a figure
     // plainly on black (the figure as it is drawn)
     let b = rig.blend;
@@ -227,7 +254,7 @@ pub fn stage_frame(st: &ShowState, book: &SceneBook, time: f64) -> StageFrame {
         k: st.scene_k as f32,
         common,
         ground,
-        ground_dim: g.dim as f32,
+        ground_dim,
         blend,
         post: Post {
             trails: fin.trails as f32,
