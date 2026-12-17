@@ -10,6 +10,16 @@ use wo_deskcore::{Repeat, Snapshot};
 
 use crate::{Page, WetOwl, lock};
 
+/// Back and Forward through the pages gone through.
+pub fn back_forward(this: &WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
+    let (back, forward) = (this.nav.can_back(), this.nav.can_forward());
+    capsule("tb-nav")
+        .flex_none()
+        .child(capsule_button("tb-nav-back", "go-previous", back, false).w(px(28.)).tooltip(tip("Back  (Alt ←)")).on_click(cx.listener(|this, _, _, cx| this.go_back(cx))))
+        .child(capsule_button("tb-nav-forward", "go-next", forward, false).w(px(28.)).tooltip(tip("Forward  (Alt →)")).on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))))
+        .into_any_element()
+}
+
 /// The transport capsule: back, play / pause, next.
 pub fn transport(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -> AnyElement {
     let mixing = booth_mixing(snap);
@@ -43,7 +53,7 @@ pub fn lcd(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Con
         .relative()
         .flex_shrink(1.)
         .w(px(LCD_W))
-        .min_w(px(260.))
+        .min_w(px(170.))
         .h(px(LCD_H))
         .rounded(px(10.))
         .overflow_hidden()
@@ -95,10 +105,7 @@ pub fn lcd(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Con
             .cursor_pointer()
             .child(crate::music::cover(path, &p.record, 30., 5.))
             .tooltip(tip(if on_now { "Back" } else { "Now Playing" }))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                let to = if on_now { this.back_page.clone().unwrap_or(Page::ListenNow) } else { Page::NowPlaying };
-                this.set_page(to, cx);
-            })),
+            .on_click(cx.listener(move |this, _, _, cx| if on_now { this.back_or_home(cx) } else { this.set_page(Page::NowPlaying, cx) })),
     )
     .child(
         div()
@@ -234,7 +241,7 @@ pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
         .items_center()
         .gap(px(10.))
         // narrow: the volume goes (the system's own is there), the page keeps its room
-        .when(this.win_w >= 1000., |d| d.child(
+        .when(this.win_w >= 1160., |d| d.child(
             div()
                 .flex()
                 .items_center()
@@ -254,12 +261,17 @@ pub fn side(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
                     let on = this.sleep.is_some();
                     capsule_button("tb-sleep", "weather-clear-night", true, on).tooltip(tip(this.sleep_label())).on_click(move |e, window, cx| crate::sleep::open_menu(on, e.position(), window, cx))
                 })
+                .child({
+                    let jam = this.link.jam.is_some();
+                    capsule_button("tb-together", "system-users", true, jam || matches!(this.page, Page::Jam | Page::People)).tooltip(tip(if jam { "Listen Together · a jam is on" } else { "Listen Together" })).on_click(cx.listener(|this, _, _, cx| {
+                        if matches!(this.page, Page::Jam | Page::People) { this.back_or_home(cx) } else { this.set_page(Page::Jam, cx) }
+                    }))
+                })
                 .child(capsule_button("tb-devices", "airplay", true, this.link.devices_open || this.link.jam.is_some()).tooltip(tip("Devices")).on_click(cx.listener(|this, _, _, cx| this.toggle_devices(cx))))
                 .child(capsule_button("tb-eq", "equalizer", true, eq_on || this.eq_open).tooltip(tip("Equalizer")).on_click(cx.listener(|this, _, _, cx| {
                     // on its own page already: back to where it was; else the popover
                     if this.page == Page::Equalizer {
-                        let to = this.back_page.clone().unwrap_or(Page::ListenNow);
-                        this.set_page(to, cx);
+                        this.back_or_home(cx);
                     } else {
                         this.eq_open = !this.eq_open;
                         cx.notify();

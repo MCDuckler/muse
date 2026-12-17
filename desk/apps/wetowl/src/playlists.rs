@@ -97,17 +97,28 @@ pub struct Shelves {
     pub folders: Vec<wo_house::Folder>,
     pub smart: Vec<wo_house::SmartList>,
     asked: bool,
-    /// Groups opened or closed against their default (folders open; Stations and Smart
-    /// Lists closed): folder ids, STATIONS, SMART.
-    pub flipped: std::collections::HashSet<i64>,
+    /// The folders open in the sidebar (closed until opened; kept in the prefs).
+    open: Option<std::collections::HashSet<i64>>,
+    /// The playlists the sidebar shows, in the order it shows them.
+    pub few: Vec<i64>,
 }
 
-pub const STATIONS: i64 = -1;
-pub const SMART: i64 = -2;
-
 impl Shelves {
-    pub fn open(&self, group: i64) -> bool {
-        (group >= 0) != self.flipped.contains(&group)
+    fn opened(&mut self) -> &mut std::collections::HashSet<i64> {
+        self.open.get_or_insert_with(|| crate::prefs::value("open_folders").and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect())).unwrap_or_default())
+    }
+
+    pub fn open(&self, folder: i64) -> bool {
+        self.open.as_ref().is_some_and(|o| o.contains(&folder))
+    }
+
+    /// A folder opened, or closed.
+    pub fn toggle(&mut self, folder: i64) {
+        let open = self.opened();
+        if !open.remove(&folder) {
+            open.insert(folder);
+        }
+        crate::prefs::set_value("open_folders", open.iter().copied().collect());
     }
 }
 
@@ -117,6 +128,7 @@ impl WetOwl {
         if self.shelves.asked {
             return;
         }
+        self.shelves.opened();
         self.shelves.asked = self.ask_house(cx, |h| Ok((h.folders()?, h.smart_lists().unwrap_or_default())), |this, r| {
             if let Ok((f, s)) = r {
                 this.shelves.folders = f;
@@ -157,11 +169,10 @@ impl WetOwl {
             PlOp::RenameFolder(id, name) => (Ask::RenameFolder(id), name),
             PlOp::DeleteFolder(id, name) => (Ask::DeleteFolder(id, name), String::new()),
             PlOp::Menu(id, name, at) => {
-                let (pinned, folder, theirs, sort, custom, station) = {
+                let (folder, theirs, sort, custom, station) = {
                     let d = lock(&self.desk);
                     let p = d.library().playlists.iter().find(|p| p.id == id).cloned();
                     (
-                        p.as_ref().and_then(|p| p.pinned).unwrap_or(false),
                         p.as_ref().and_then(|p| p.folder_id),
                         p.as_ref().and_then(|p| p.owner_name.clone()),
                         p.as_ref().and_then(|p| p.sort.clone()).unwrap_or_else(|| "added_desc".into()),
@@ -177,10 +188,8 @@ impl WetOwl {
                 if folder.is_some() {
                     files.push(Item::new("Out of the Folder", PlDo(PlOp::Place(id, None))));
                 }
-                let mut items = vec![
-                    Item::new(if pinned { "Unpin" } else { "Pin to the Top" }, PlDo(PlOp::Pin(id, !pinned))),
-                    Item::Submenu { label: "Move to Folder".into(), items: files, enabled: true },
-                ];
+                let mut items = self.place_items(&crate::Page::Playlist { id, name: name.clone() }, None);
+                items.extend([Item::Separator, Item::sub("Move to Folder", files)]);
                 if theirs.is_none() {
                     let sorts = SORTS.iter().map(|(k, w)| Item::new(*w, PlDo(PlOp::Sort(id, k))).checked(sort == *k)).collect();
                     items.push(Item::Submenu { label: "Sort By".into(), items: sorts, enabled: true });
@@ -301,6 +310,13 @@ impl WetOwl {
                         if matches!(this.page, Page::Playlist { id: pid, .. } if pid == id) {
                             this.page = Page::Playlist { id, name: n2.clone() };
                         }
+                        this.nav.rename(|p| {
+                            if let Page::Playlist { id: pid, name } = p
+                                && *pid == id
+                            {
+                                *name = n2.clone();
+                            }
+                        });
                     }
                     Err(e) => this.toast(format!("Not renamed: {e}")),
                 });
@@ -342,11 +358,15 @@ impl WetOwl {
                 });
             }
             Ask::Delete(id, name) => {
-                self.ask_house(cx, move |h| h.delete_playlist(id), move |this, r| match r {
+                self.ask_house_cx(cx, move |h| h.delete_playlist(id), move |this, r, cx| match r {
                     Ok(()) => {
                         refresh(this);
-                        if matches!(this.page, Page::Playlist { id: pid, .. } if pid == id) {
-                            this.page = Page::ListenNow;
+                        let it = |p: &Page| matches!(p, Page::Playlist { id: pid, .. } if *pid == id);
+                        this.nav.forget(it);
+                        if it(&this.page) {
+                            this.back_or_home(cx);
+                            // (nor forward to it)
+                            this.nav.forget(it);
                         }
                         this.toast(format!("“{name}” deleted"));
                     }

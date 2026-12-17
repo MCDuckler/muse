@@ -20,11 +20,24 @@ pub struct Pick {
     letters: Vec<(String, i64, i64)>,
     letters_for: &'static str,
     asked: &'static str,
-    /// A letter's row to go to once it is read in.
-    jump: Option<usize>,
+    /// A row to go to once it is read in (a letter's, or the one a list was left at), and
+    /// the row selected then.
+    jump: Option<(usize, Option<usize>)>,
     /// Where a run starts (the last row clicked) and the end Shift+↑/↓ moves.
     pub anchor: Option<usize>,
     pub cursor: Option<usize>,
+}
+
+impl Pick {
+    /// The songs table taken to `row` (as soon as it is read in), `selected` picked.
+    pub fn go_to(&mut self, row: usize, selected: Option<usize>) {
+        self.jump = Some((row, selected));
+    }
+
+    /// Another list opened: nowhere to go in it.
+    pub fn stay(&mut self) {
+        self.jump = None;
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -120,19 +133,8 @@ impl WetOwl {
             SelOp::Play => self.play_records(format!("{} — picked", self.page.title()), recs, 0, false, cx),
             SelOp::Shuffle => self.play_records(format!("{} — picked", self.page.title()), recs, 0, true, cx),
             SelOp::PlayNext | SelOp::AddToQueue => {
-                let next = a.0 == SelOp::PlayNext;
-                let mut d = lock(&self.desk);
-                if d.player().is_none() {
-                    drop(d);
-                    self.play_records(format!("{} — picked", self.page.title()), recs, 0, false, cx);
-                } else {
-                    // Play Nexts land after the ones already there: in order, one by one
-                    for r in recs {
-                        if next { d.list_play_next(r) } else { d.list_add(r) }
-                    }
-                    drop(d);
-                    self.toast(if next { format!("{what} play next") } else { format!("{what} added to Up Next") });
-                }
+                let name = format!("{} — picked", self.page.title());
+                self.queue_records(name, recs, a.0 == SelOp::PlayNext);
             }
             SelOp::Favourite => {
                 self.want_favs(cx);
@@ -150,16 +152,7 @@ impl WetOwl {
                 self.toast(format!("{what} downloading"));
             }
             SelOp::ToPlaylist(pid) => {
-                let pid = *pid;
-                let ids: Vec<i64> = recs.iter().map(|r| r.id).collect();
-                let name = lock(&self.desk).library().playlists.iter().find(|p| p.id == pid).map(|p| p.name.clone()).unwrap_or_default();
-                self.ask_house(cx, move |h| h.add_to_playlist(pid, &ids), move |this, r| {
-                    match r {
-                        Ok(_) => this.toast(format!("{what} added to “{name}”")),
-                        Err(e) => this.toast(format!("Not added: {e}")),
-                    }
-                    lock(&this.desk).refresh_playlists();
-                });
+                self.add_records(*pid, &recs, cx);
             }
             SelOp::Clear => {}
         }
@@ -183,14 +176,16 @@ impl WetOwl {
 
     /// Each frame on the songs page: a letter's row gone to once the rows reach it.
     pub fn pick_tick(&mut self) {
-        let Some(to) = self.pick.jump else { return };
+        let Some((to, select)) = self.pick.jump else { return };
         let mut d = lock(&self.desk);
-        if d.library().rows.len() > to {
+        if d.library().loading {
+            // (the rows shown may still be the list before's)
+        } else if d.library().rows.len() > to {
             drop(d);
             self.pick.jump = None;
-            self.selected = Some(to);
+            self.selected = select;
             self.songs_scroll.scroll_to_item(to, gpui::ScrollStrategy::Top);
-        } else if !d.library().loading && (d.library().rows.len() as i64) < d.library().total {
+        } else if (d.library().rows.len() as i64) < d.library().total {
             d.more_rows();
         } else if (d.library().rows.len() as i64) >= d.library().total {
             self.pick.jump = None;
@@ -265,7 +260,7 @@ pub fn rail(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyElement> {
                 .hover(|d| d.bg(rgba(pal().hover)))
                 .child(letter)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.pick.jump = Some(to);
+                    this.pick.jump = Some((to, Some(to)));
                     this.pick_tick();
                     cx.notify();
                 })),
@@ -280,7 +275,7 @@ pub fn bar(this: &WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyElement> {
     if n < 2 {
         return None;
     }
-    let lists: Vec<(i64, String)> = lock(&this.desk).library().playlists.iter().filter(|p| p.kind.as_deref() != Some("station")).map(|p| (p.id, p.name.clone())).collect();
+    let lists: Vec<(i64, String)> = lock(&this.desk).library().playlists.iter().filter(|p| crate::places::takes_songs(p)).map(|p| (p.id, p.name.clone())).collect();
     let btn = |id: &'static str, icon: &'static str, label: &'static str, op: SelOp| {
         div()
             .id(id)

@@ -1259,6 +1259,8 @@ impl Desk {
     pub fn cover(&mut self, r: &Record) -> Option<Arc<Cover>> {
         match (&r.audio, r.cover) {
             (Audio::House { id }, true) => self.covers.get(*id, self.house.as_ref()),
+            // one the house has not fetched yet: its cover is there already
+            (Audio::None, true) if r.id > 0 => self.covers.get(r.id, self.house.as_ref()),
             (Audio::Usb { artwork: Some(art), .. }, true) => self.covers.get_file(r.id, art),
             _ => None,
         }

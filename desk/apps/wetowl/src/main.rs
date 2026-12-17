@@ -60,6 +60,11 @@ mod playlists;
 mod paint;
 mod wave;
 mod prefs;
+mod nav;
+mod places;
+mod made;
+mod home;
+mod mylib;
 mod wake;
 mod background;
 
@@ -77,12 +82,16 @@ use lumen_ui::{chrome, theme::*};
 use lumen_ui::input::{InputEvent, TextInput};
 use wo_deskcore::{Desk, Shelf};
 
-actions!(wetowl, [Quit, TogglePlay, NextTrack, PrevTrack, FocusSearch, SelectUp, SelectDown, PlaySelected, ExtendUp, ExtendDown, PickAll]);
+actions!(wetowl, [Quit, TogglePlay, NextTrack, PrevTrack, FocusSearch, NavBack, NavForward, SelectUp, SelectDown, PlaySelected, ExtendUp, ExtendDown, PickAll]);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Page {
-    /// Music: what plays, big, and what comes next.
-    ListenNow,
+    /// Music: what is yours and near (shortcuts, made for you, played lately).
+    Home,
+    /// Library: every playlist, with the folders, the stations and the smart lists.
+    Playlists,
+    /// Music: a list the house made for this person (its slug there, its name).
+    Made { slug: String, name: String },
     /// Music: every record on the house.
     Songs,
     /// Music: one of this person's playlists.
@@ -130,7 +139,9 @@ pub enum Page {
 impl Page {
     fn named(s: &str) -> Option<Page> {
         match s {
-            "music" | "listen" => Some(Page::ListenNow),
+            "music" | "listen" | "home" => Some(Page::Home),
+            "library" => Some(mylib::last_tab()),
+            "playlists" => Some(Page::Playlists),
             "songs" => Some(Page::Songs),
             "albums" => Some(Page::Albums),
             "artists" => Some(Page::Artists),
@@ -150,7 +161,9 @@ impl Page {
 
     pub fn title(&self) -> String {
         match self {
-            Page::ListenNow => "Listen Now".into(),
+            Page::Home => "Home".into(),
+            Page::Playlists => "Playlists".into(),
+            Page::Made { name, .. } => name.clone(),
             Page::Songs => "Songs".into(),
             Page::Playlist { name, .. } => name.clone(),
             Page::Search(q) => format!("“{q}”"),
@@ -233,6 +246,8 @@ pub struct WetOwl {
     /// A playlist's filter field, and what it holds (lowercase).
     pub list_filter: Option<gpui::Entity<lumen_ui::input::TextInput>>,
     pub filter_q: String,
+    /// When it was last typed in (the house is asked a moment after).
+    pub filter_at: Option<std::time::Instant>,
     /// Suggestions under playlists put away (for this run).
     pub suggest_hidden: bool,
     /// The Edit Details sheet, open.
@@ -246,8 +261,15 @@ pub struct WetOwl {
     pub link: connect::Link,
     pub dl: downloads::Downloads,
     pub grouped: album_view::Grouped,
-    /// The page Now Playing was opened from (its way back).
-    pub back_page: Option<Page>,
+    /// Back and Forward, and the pages' scrolls.
+    pub nav: nav::Nav,
+    /// Home, Discover or Library: the one lit in the sidebar (a page opened from it keeps it).
+    pub section: sidebar::Section,
+    /// What was played from lately (Home's shortcuts).
+    pub places: Vec<places::Place>,
+    /// The albums, artists and lists pinned here; what the open menu is of.
+    pub pins: Vec<places::Place>,
+    pub place_target: Option<places::Place>,
     /// The playlist prompt open (new, rename, delete).
     pub pl_prompt: Option<playlists::Prompt>,
     /// A row selected in one of the library's lists: (the list, the row).
@@ -286,9 +308,9 @@ impl WetOwl {
         .detach();
         let mut w = WetOwl {
             desk,
-            page: Page::ListenNow,
+            page: Page::Home,
             posture: Posture::Listen,
-            music_page: Page::ListenNow,
+            music_page: Page::Home,
             side_hand: [None; 2],
             win_w: 1440.,
             win_h: 900.,
@@ -300,7 +322,7 @@ impl WetOwl {
             selected: None,
             covers: covers::Covers::default(),
             menu_target: None,
-            lib: library::Lib::default(),
+            lib: library::Lib::saved(),
             found: search::SearchState::default(),
             now: nowplaying::NowState::default(),
             queue_ui: Default::default(),
@@ -313,6 +335,7 @@ impl WetOwl {
             eq_open: false,
             list_filter: None,
             filter_q: String::new(),
+            filter_at: None,
             suggest_hidden: false,
             edit_sheet: None,
             services: Default::default(),
@@ -323,7 +346,11 @@ impl WetOwl {
             link: connect::Link::default(),
             dl: downloads::Downloads::new(),
             grouped: Default::default(),
-            back_page: None,
+            nav: Default::default(),
+            section: Default::default(),
+            places: places::saved(),
+            pins: places::saved_pins(),
+            place_target: None,
             pl_prompt: None,
             lib_sel: None,
             booth: booth::BoothState::default(),
@@ -339,7 +366,7 @@ impl WetOwl {
             prefs: wo_deskcore::Prefs::read(),
             toasts: Vec::new(),
         };
-        w.set_page(page, cx);
+        w.show_page(page, cx);
         w
     }
 
@@ -389,10 +416,8 @@ impl WetOwl {
         }
     }
 
-    pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if matches!(page, Page::NowPlaying | Page::Equalizer) && self.page != page && !matches!(self.page, Page::NowPlaying | Page::Equalizer) && self.page.is_music() {
-            self.back_page = Some(self.page.clone());
-        }
+    /// Shows `page` (nav's set_page, go_back and go_forward keep the way there).
+    fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         // the posture follows the page (Settings keeps the one it was opened in); each has its
         // own shelf on the Desk (the booth's crate, the music player's list)
         match &page {
@@ -418,6 +443,14 @@ impl WetOwl {
             self.songs_scroll = UniformListScrollHandle::new();
         }
         self.pick.set.clear();
+        self.pick.stay();
+        // from its top
+        self.nav.scroll = gpui::ScrollHandle::new();
+        self.nav.grid = UniformListScrollHandle::new();
+        self.section = sidebar::Section::of(&page).unwrap_or(self.section);
+        if page != self.page {
+            mylib::keep_tab(&page);
+        }
         // a new list: its filter empty
         if page != self.page {
             self.filter_q.clear();
@@ -444,7 +477,12 @@ impl WetOwl {
     fn page_layer(&mut self, snap: &wo_deskcore::Snapshot, playlists: &[wo_house::PlaylistSummary], window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let perform = self.posture == Posture::Perform;
         let content = match &self.page {
-            Page::ListenNow => library::listen_now(self, snap, cx),
+            Page::Home => home::view(self, snap, window, cx),
+            Page::Playlists => mylib::playlists(self, window, cx),
+            Page::Made { slug, .. } => {
+                let slug = slug.clone();
+                made::view(self, &slug, snap, window, cx)
+            }
             Page::NowPlaying => nowplaying::view(self, snap, window, cx),
             Page::Equalizer => equalizer::view(self, window, cx),
             Page::Jam => connect::jam_page(self, snap, window, cx),
@@ -453,7 +491,7 @@ impl WetOwl {
             Page::Albums => library::albums(self, window, cx),
             Page::Artists => library::artists(self, window, cx),
             Page::Recent => played::view(self, window, cx),
-            Page::Discover => discover::view(self, window, cx),
+            Page::Discover => discover::view(self, snap, window, cx),
             Page::People => people::view(self, window, cx),
             Page::Services => services::view(self, window, cx),
             Page::Person { id, .. } => {
@@ -482,7 +520,8 @@ impl WetOwl {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
         let tb = chrome::toolbar()
             .when(!with_side, |t| t.child(div().pl(px(8.)).child(chrome::traffic_lights(window))))
-            .child(side_btn);
+            .child(side_btn)
+            .when(!perform, |t| t.child(toolbar::back_forward(self, cx)));
         let tb = if perform {
             tb.child(booth::toolbar(self, snap, window, cx))
         } else {
@@ -504,7 +543,7 @@ impl WetOwl {
             );
         }
         // the music's pages (and Settings) scroll under the toolbar (its glass refracts them)
-        let list_page = matches!(self.page, Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Smart { .. } | Page::Albums | Page::Artists);
+        let list_page = matches!(self.page, Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Smart { .. } | Page::Albums | Page::Artists | Page::Playlists);
         root.child(
             chrome::main_column()
                 .relative()
@@ -600,6 +639,7 @@ impl Render for WetOwl {
             .on_action(cx.listener(Self::on_booth_key))
             .on_action(cx.listener(Self::on_fave_do))
             .on_action(cx.listener(Self::on_scene_do))
+            .on_action(cx.listener(Self::on_place_do))
             .on_action(cx.listener(Self::on_pl_do))
             .on_action(cx.listener(Self::on_eq_do))
             .on_action(cx.listener(Self::on_setting_pick))
@@ -627,6 +667,11 @@ impl Render for WetOwl {
             }))
             .on_action(cx.listener(|this, _: &NextTrack, _, cx| this.t_next(cx)))
             .on_action(cx.listener(|this, _: &PrevTrack, _, cx| this.t_back(cx)))
+            .on_action(cx.listener(|this, _: &NavBack, _, cx| this.go_back(cx)))
+            .on_action(cx.listener(|this, _: &NavForward, _, cx| this.go_forward(cx)))
+            // a mouse's side buttons
+            .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Back), cx.listener(|this, _, _, cx| this.go_back(cx)))
+            .on_mouse_down(gpui::MouseButton::Navigate(gpui::NavigationDirection::Forward), cx.listener(|this, _, _, cx| this.go_forward(cx)))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
                 let input = if this.page == Page::Booth { &this.crate_.input } else { &this.search };
                 let f = gpui::Focusable::focus_handle(input.read(cx), cx);
@@ -642,7 +687,7 @@ impl Render for WetOwl {
                     return this.crate_load(None, cx);
                 }
                 if let Some(i) = this.selected.filter(|_| this.page.is_list()) {
-                    music::play_row(this, i);
+                    music::play_row(this, i, cx);
                     cx.notify();
                 }
             }))
@@ -738,7 +783,7 @@ fn main() {
     crash::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.windows(2).find(|w| w[0] == name).map(|w| w[1].clone());
-    let page = flag("--page").as_deref().and_then(Page::named).unwrap_or(Page::ListenNow);
+    let page = flag("--page").as_deref().and_then(Page::named).unwrap_or(Page::Home);
     let autoplay = args.iter().any(|a| a == "--autoplay");
     let smoke: Option<f64> = flag("--smoke").and_then(|s| s.parse().ok());
     let (w, h) = flag("--size")
@@ -843,6 +888,8 @@ fn main() {
             gpui::KeyBinding::new("ctrl-right", NextTrack, Some("WetOwl")),
             gpui::KeyBinding::new("ctrl-left", PrevTrack, Some("WetOwl")),
             gpui::KeyBinding::new("ctrl-f", FocusSearch, Some("WetOwl")),
+            gpui::KeyBinding::new("alt-left", NavBack, Some("WetOwl")),
+            gpui::KeyBinding::new("alt-right", NavForward, Some("WetOwl")),
         ]);
         cx.on_action(|_: &Quit, cx| cx.quit());
         open_main(desk.clone(), page, w, h, cx);
@@ -875,7 +922,7 @@ fn main() {
                             return true;
                         }
                         if cx.windows().is_empty() && wake::raise_pending() {
-                            open_main(desk.clone(), Page::ListenNow, w, h, cx);
+                            open_main(desk.clone(), Page::Home, w, h, cx);
                             cx.activate(true);
                         }
                         false

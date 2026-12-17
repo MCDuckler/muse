@@ -728,12 +728,12 @@ fn panel(body: AnyElement, cx: &mut Context<WetOwl>) -> AnyElement {
 // ---- the jam page ------------------------------------------------------------------------
 
 pub fn jam_page(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
-    let _ = window;
+    let head = crate::people::together(this, window, cx);
     let body = match this.link.jam.clone() {
         Some(j) => in_jam(this, &j, snap, cx),
         None => lobby(this, cx),
     };
-    div().id("jam-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(div().flex().flex_col().gap(px(24.)).p(px(26.)).max_w(px(900.)).child(body)).into_any_element()
+    div().id("jam-page").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(div().flex().flex_col().gap(px(24.)).p(px(26.)).max_w(px(900.)).child(head).child(body)).into_any_element()
 }
 
 fn lobby(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {

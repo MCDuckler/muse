@@ -76,7 +76,7 @@ jobs:
           failed=0
           for look in dark light; do
             for size in 1400x900 900x700; do
-              for page in listen songs albums artists history discover now eq jam people services downloads settings booth; do
+              for page in home playlists songs albums artists history discover now eq jam people services downloads settings booth; do
                 out=$(LUMEN_UI_MODE=$look timeout 90 ./target/release/wetowl.exe --page $page --size $size --smoke 4 2>&1)
                 rc=$?
                 if [ $rc -eq 124 ]; then

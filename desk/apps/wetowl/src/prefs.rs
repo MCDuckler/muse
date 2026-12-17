@@ -34,9 +34,18 @@ pub fn word(key: &str) -> Option<String> {
 }
 
 pub fn set_word(key: &str, value: &str) {
+    set_value(key, serde_json::json!(value));
+}
+
+/// Anything else kept in app.json under `key`.
+pub fn value(key: &str) -> Option<serde_json::Value> {
+    read().get(key).cloned()
+}
+
+pub fn set_value(key: &str, value: serde_json::Value) {
     let Some(f) = file() else { return };
     let mut v = read();
-    v[key] = serde_json::json!(value);
+    v[key] = value;
     if let Some(dir) = f.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

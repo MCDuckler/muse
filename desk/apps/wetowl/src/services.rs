@@ -163,7 +163,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         }
         col = col.child(card);
     }
-    div().id("services-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col).into_any_element()
+    div().id("services-page").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(col).into_any_element()
 }
 
 fn remote_rows(provider: &str, lists: &[RemoteList], cx: &mut Context<WetOwl>) -> AnyElement {

@@ -70,7 +70,7 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut gpui::Window, cx: &
             .gap(px(12.))
             .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child("Nothing playing"))
             .child(dim("Pick something on Listen Now, or double-click a song.", 14.))
-            .child(lumen_ui::controls::button("np-home", None, "Listen Now").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::ListenNow, cx))))
+            .child(lumen_ui::controls::button("np-home", None, "Home").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Home, cx))))
             .into_any_element();
     };
     this.want_favs(cx);

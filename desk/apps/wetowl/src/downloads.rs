@@ -9,7 +9,7 @@ use lumen_ui::theme::pal;
 use wo_deskcore::{Record, Snapshot};
 use wo_house::{Track, offline};
 
-use crate::library::{dim, h1, track_rows};
+use crate::library::{dim, track_rows};
 use crate::{WetOwl, lock};
 
 #[derive(Default)]
@@ -59,6 +59,12 @@ impl Downloads {
         let ids = offline::index().into_iter().map(|t| t.id).collect();
         d.st.lock().unwrap_or_else(|e| e.into_inner()).ids = ids;
         d
+    }
+
+    /// Another answer once a song came in or went.
+    pub fn mark(&self) -> (usize, usize, Option<String>) {
+        let s = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        (s.ids.len(), s.queue.len(), s.now.clone())
     }
 
     pub fn kept(&self, id: i64) -> bool {
@@ -186,7 +192,7 @@ impl WetOwl {
 
 /// The house's queue: what it is fetching now, what waits (first / not at all), what failed.
 fn house_queue(this: &mut WetOwl, tabs: AnyElement, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
-    let top = |line: String, tabs: AnyElement| div().flex().items_end().gap(px(14.)).child(div().flex_1().flex().flex_col().gap(px(4.)).child(h1("Downloads")).child(dim(line, 13.))).child(tabs);
+    let top = |line: String, tabs: AnyElement| div().flex().items_end().gap(px(14.)).child(div().flex_1().flex().flex_col().gap(px(4.)).child(dim(line, 13.))).child(tabs);
     this.want_house_queue(cx, false);
     // read again while it is shown
     window.request_animation_frame();
@@ -267,6 +273,7 @@ fn house_queue(this: &mut WetOwl, tabs: AnyElement, window: &mut Window, cx: &mu
 
 pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     this.want_favs(cx);
+    let lib_tabs = div().flex().child(crate::mylib::tabs(this, window, cx));
     let tab = this.dl_house.on as usize;
     let me = cx.entity();
     let tabs = lumen_ui::controls::segmented_text("dl-tab", &["On This Computer", "The House's Queue"], 140., tab, move |i, _, cx| {
@@ -281,8 +288,9 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
             .id("dl-page")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&this.nav.scroll)
             .pt(px(crate::TOP))
-            .child(div().flex().flex_col().gap(px(18.)).p(px(26.)).child(body))
+            .child(div().flex().flex_col().gap(px(18.)).px(px(28.)).pt(px(10.)).pb(px(26.)).child(lib_tabs).child(body))
             .into_any_element();
     }
     let (now, left, done, failed) = {
@@ -302,9 +310,9 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
     let ids: Vec<i64> = recs.iter().map(|r| r.id).collect();
     let head = div()
         .flex()
-        .items_end()
+        .items_center()
         .gap(px(14.))
-        .child(div().flex().flex_col().gap(px(4.)).child(h1("Downloads")).child(dim(format!("{} · {} on this computer · they play without a connection", songs(recs.len()), human_bytes(bytes)), 13.)))
+        .child(div().flex().flex_col().gap(px(4.)).child(dim(format!("{} · {} on this computer · they play without a connection", songs(recs.len()), human_bytes(bytes)), 13.)))
         .child(div().flex_1())
         .child(tabs)
         .when(!recs.is_empty(), |d| {
@@ -340,13 +348,17 @@ pub fn view(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Co
         .id("dl-page")
         .size_full()
         .overflow_y_scroll()
+            .track_scroll(&this.nav.scroll)
         .pt(px(crate::TOP))
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap(px(18.))
-                .p(px(26.))
+                .px(px(28.))
+                .pt(px(10.))
+                .pb(px(26.))
+                .child(lib_tabs)
                 .child(head)
                 .children(progress.map(|p| dim(p, 12.)))
                 .children(failed.last().map(|f| dim(format!("Not downloaded: {f}"), 12.)))

@@ -124,8 +124,17 @@ fn what_on(p: &Someone) -> String {
     }
 }
 
+/// The head of Listen Together's two pages: the jam, and who is here.
+pub fn together(this: &WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> gpui::Div {
+    let me = cx.entity();
+    let at = (this.page == Page::People) as usize;
+    let seg = lumen_ui::controls::segmented_text("together", &["Jam", "People"], 84., at, move |i, _, cx| {
+        me.update(cx, |this, cx| this.set_page(if i == 0 { Page::Jam } else { Page::People }, cx))
+    }, window);
+    div().flex().mb(px(10.)).child(seg)
+}
+
 pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
-    let _ = window;
     this.want_people(cx);
     let all = match this.people.list.clone() {
         None => return placeholder("Loading…"),
@@ -138,6 +147,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         .gap(px(6.))
         .p(px(26.))
         .max_w(px(900.))
+        .child(together(this, window, cx))
         .child(h1("People"))
         .child(dim(format!("{} on this house · what each has on, and any jam to join", if all.people.len() == 1 { "1 person".to_string() } else { format!("{} people", all.people.len()) }), 13.).mb(px(12.)));
     // who is listening now first, then by name (the house's order)
@@ -185,7 +195,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         }
         col = col.child(row);
     }
-    div().id("people-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col).into_any_element()
+    div().id("people-page").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(col).into_any_element()
 }
 
 pub fn person(this: &mut WetOwl, id: i64, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
@@ -288,5 +298,5 @@ pub fn person(this: &mut WetOwl, id: i64, snap: &Snapshot, window: &mut Window, 
                 .child(track_rows(this, snap, "person-songs", &name, &recs, true, window, cx)),
         );
     }
-    div().id("person-page").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col).into_any_element()
+    div().id("person-page").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(col).into_any_element()
 }

@@ -210,10 +210,12 @@ impl WetOwl {
             items.push(Item::new(if busy { format!("Cue on Deck {} (playing)", k + 1) } else { format!("Cue on Deck {}", k + 1) }, TrackDo(Do::Load(k))).enabled(!busy));
         }
         if house && !playlists.is_empty() {
+            // (theirs cannot be added to; those opened last first)
+            let mut lists: Vec<_> = playlists.iter().filter(|p| crate::places::takes_songs(p) && Some(p.id) != playlist).collect();
+            lists.sort_by(|a, b| b.last_opened_at.cmp(&a.last_opened_at));
+            let lists: Vec<Item> = lists.into_iter().take(20).map(|p| Item::new(p.name.clone(), TrackDo(Do::AddToPlaylist(p.id)))).collect();
             items.push(Item::Separator);
-            for p in playlists.iter().filter(|p| p.kind.as_deref() != Some("station") && Some(p.id) != playlist).take(10) {
-                items.push(Item::new(format!("Add to “{}”", p.name), TrackDo(Do::AddToPlaylist(p.id))));
-            }
+            items.push(Item::Submenu { label: "Add to Playlist".into(), enabled: !lists.is_empty(), items: lists });
         }
         if let Some(id) = playlist.filter(|_| house) {
             items.push(Item::Separator);
@@ -259,12 +261,18 @@ pub fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> Any
 /// The songs table of the open shelf. Double-click (or Enter later) plays the shelf from
 /// that record, in order.
 pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+    this.songs_filtered();
     let (n, total, loading, error) = {
         let d = lock(&this.desk);
         let l = d.library();
         (l.rows.len(), l.total, l.loading, l.error.clone())
     };
     if n == 0 {
+        // (the filter stays to be typed in)
+        if this.page == crate::Page::Songs && !this.filter_q.trim().is_empty() {
+            let said = if loading { "Looking…".to_string() } else { error.unwrap_or_else(|| format!("No songs match “{}”", this.filter_q.trim())) };
+            return div().size_full().flex().flex_col().child(list_head(this, window, cx)).child(placeholder(said)).into_any_element();
+        }
         if loading {
             return placeholder("Loading…".to_string());
         }
@@ -282,7 +290,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                 Some(big_button("empty-signin", "go-next", "Open the Booth", true).on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::Booth, cx)))),
             ),
             crate::Page::Playlist { name, .. } => {
-                let hint = format!("Right-click a song › Add to “{name}”, or drag songs onto it in the sidebar.");
+                let hint = format!("Right-click a song › Add to Playlist › {name}, or drag songs onto it in the sidebar.");
                 empty_state("view-list", "This playlist is empty", &hint, Some(browse("empty-browse", "Browse Songs")))
             }
             crate::Page::Smart { .. } => empty_state("emblem-system", "Nothing fits yet", "A smart list fills itself in as you play and keep songs.", Some(browse("empty-browse", "Browse Songs"))),
@@ -299,7 +307,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
     this.want_favs(cx);
     this.pick_tick();
     // the whole library orders by its columns (a playlist keeps its own order)
-    let whole = this.page == crate::Page::Songs;
+    let whole = this.page == crate::Page::Songs && this.filter_q.trim().is_empty();
     let wide = window.viewport_size().width.as_f32() > 1180.;
     let rail = if whole { crate::pick::rail(this, cx) } else { None };
     let header = list::header()
@@ -406,7 +414,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                             let m = e.modifiers();
                             this.pick_click(i, m.control || m.platform, m.shift);
                             if e.click_count() >= 2 && !m.shift && !m.control {
-                                play_from(this, i);
+                                play_row(this, i, cx);
                             }
                             cx.notify();
                         }))
@@ -474,8 +482,7 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
         Some(p) => gpui::img(p).size(px(160.)).rounded(px(12.)).object_fit(ObjectFit::Cover).into_any_element(),
         None => art,
     };
-    // the whole library is a page, not an album: its name alone, as Music's Songs
-    let art = if matches!(this.page, crate::Page::Songs) { None } else { Some(div().flex_none().rounded(px(12.)).shadow_lg().child(art)) };
+    let art = div().flex_none().rounded(px(12.)).shadow_lg().child(art);
     let (kind, playlist) = match &this.page {
         crate::Page::Playlist { id, name } => ("PLAYLIST", Some((*id, name.clone()))),
         crate::Page::SearchSongs(_) => ("SEARCH", None),
@@ -484,6 +491,34 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
     };
     let title = this.page.title();
     let shuffle_name = title.clone();
+    // every song: one of the Library's tabs
+    if this.page == crate::Page::Songs {
+        let seg = {
+            let me = cx.entity();
+            lumen_ui::controls::segmented("lh-view", &["view-list", "media-optical"], this.grouped.on as usize, move |i, _, cx| {
+                me.update(cx, |this, cx| {
+                    this.grouped.on = i == 1;
+                    cx.notify();
+                });
+            }, window)
+            .flex_none()
+            .tooltip(lumen_ui::controls::tip("Songs · By album"))
+        };
+        let round = |id: &'static str, sym: &str, what: &'static str| lumen_ui::controls::round_button(id, sym, 30., 14.).tooltip(lumen_ui::controls::tip(what));
+        let field = this.filter_field(cx);
+        return crate::mylib::bar(this, crate::library::count(total, "song"), window, cx)
+            .child(field)
+            .child(round("lh-play", "media-playback-start", "Play").on_click(cx.listener(|this, _, _, cx| {
+                play_from(this, 0);
+                cx.notify();
+            })))
+            .child(round("lh-shuffle", "media-playlist-shuffle", "Shuffle").on_click(cx.listener(move |this, _, _, cx| {
+                let rows = shown_records(this);
+                this.play_records(shuffle_name.clone(), rows, 0, true, cx);
+            })))
+            .child(seg)
+            .into_any_element();
+    }
     div()
         .flex()
         .items_end()
@@ -491,7 +526,7 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
         .px(px(28.))
         .pt(px(10.))
         .pb(px(16.))
-        .children(art)
+        .child(art)
         .child(
             div()
                 .flex_1()
@@ -525,7 +560,7 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
                             cx.notify();
                         })))
                         .child(div().flex_1())
-                        .children(filter_field(this, cx))
+                        .when(matches!(this.page, crate::Page::Playlist { .. } | crate::Page::Smart { .. }), |d| d.child(this.filter_field(cx)))
                         .child({
                             let me = cx.entity();
                             lumen_ui::controls::segmented("lh-view", &["view-list", "media-optical"], this.grouped.on as usize, move |i, _, cx| {
@@ -644,30 +679,45 @@ fn suggested_strip(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
 }
 
 /// The filter's field on a playlist's (or smart list's) head.
-fn filter_field(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyElement> {
-    if !matches!(this.page, crate::Page::Playlist { .. } | crate::Page::Smart { .. }) {
-        return None;
+impl WetOwl {
+    /// Nothing was typed in the filter for a moment: the house can be asked.
+    pub fn filter_rested(&self) -> bool {
+        self.filter_at.is_none_or(|t| t.elapsed() >= FILTER_REST)
     }
-    let field = match &this.list_filter {
-        Some(f) => f.clone(),
-        None => {
-            let f = cx.new(|cx| lumen_ui::input::TextInput::new("", "Filter", cx).bare());
-            cx.subscribe(&f, |this, f, ev: &lumen_ui::input::InputEvent, cx| {
-                if matches!(ev, lumen_ui::input::InputEvent::Cancel) {
-                    f.update(cx, |f, cx| f.set_text("", cx));
-                }
-                this.filter_q = f.read(cx).text().to_lowercase();
-                this.selected = None;
-                this.pick.set.clear();
-                cx.notify();
-            })
-            .detach();
-            this.list_filter = Some(f.clone());
-            f
-        }
-    };
-    Some(
+
+    /// The field that narrows the open list, or a tab of the Library.
+    pub fn filter_field(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let field = match &self.list_filter {
+            Some(f) => f.clone(),
+            None => {
+                let f = cx.new(|cx| lumen_ui::input::TextInput::new("", "Filter", cx).bare());
+                cx.subscribe(&f, |this, f, ev: &lumen_ui::input::InputEvent, cx| {
+                    if matches!(ev, lumen_ui::input::InputEvent::Cancel) {
+                        f.update(cx, |f, cx| f.set_text("", cx));
+                    }
+                    let q = f.read(cx).text().to_lowercase();
+                    if q == this.filter_q {
+                        return;
+                    }
+                    this.filter_q = q;
+                    this.selected = None;
+                    this.pick.set.clear();
+                    this.filter_at = Some(std::time::Instant::now());
+                    cx.notify();
+                    // drawn again once it has rested
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(FILTER_REST + std::time::Duration::from_millis(10)).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                })
+                .detach();
+                self.list_filter = Some(f.clone());
+                f
+            }
+        };
         div()
+            .flex_none()
             .w(px(180.))
             .h(px(28.))
             .px(px(8.))
@@ -678,9 +728,27 @@ fn filter_field(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyElemen
             .items_center()
             .child(symbol("edit-find", 12., pal().text_dim))
             .child(div().flex_1().min_w_0().child(field))
-            .into_any_element(),
-    )
+            .into_any_element()
+    }
+
+    /// The Songs tab's shelf as its filter says: the whole library, or what the house finds.
+    fn songs_filtered(&mut self) {
+        if self.page != crate::Page::Songs || !self.filter_rested() {
+            return;
+        }
+        let q = self.filter_q.trim();
+        let want = if q.is_empty() { wo_deskcore::Shelf::All } else { wo_deskcore::Shelf::Search(q.to_owned()) };
+        let mut d = lock(&self.desk);
+        if d.library().shelf != want {
+            d.open_shelf(want);
+            drop(d);
+            self.songs_scroll = gpui::UniformListScrollHandle::new();
+        }
+    }
 }
+
+/// How long the filter rests before the house is asked.
+const FILTER_REST: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// The open list's songs, as its filter leaves them.
 fn shown_records(this: &WetOwl) -> Vec<Record> {
@@ -709,10 +777,14 @@ pub fn shown_rows(this: &WetOwl) -> Option<Vec<usize>> {
     )
 }
 
-/// The open shelf played in order from row `i`.
-/// Plays the open shelf from row `i` (Enter, double-click).
-pub fn play_row(this: &mut WetOwl, i: usize) {
-    play_from(this, i)
+/// Plays the open shelf in order from row `i` (Enter, double-click); one the house has not
+/// fetched yet is fetched first.
+pub fn play_row(this: &mut WetOwl, i: usize, cx: &mut Context<WetOwl>) {
+    let rec = lock(&this.desk).library().rows.get(i).cloned();
+    match rec.filter(|r| !r.playable() && r.id > 0) {
+        Some(r) => this.fetch_to_play(&r, cx),
+        None => play_from(this, i),
+    }
 }
 
 fn play_from(this: &mut WetOwl, i: usize) {
@@ -730,8 +802,10 @@ fn play_from(this: &mut WetOwl, i: usize) {
     }
     let rows = d.library().rows.clone();
     let name = this.page.title();
+    let page = this.page.clone();
     // filtered: the songs shown, from this one
     drop(d);
+    this.remember(&page, &rows);
     if let Some(vis) = shown_rows(this) {
         let at = vis.iter().position(|&k| k == i).unwrap_or(0);
         let rows: Vec<Record> = vis.iter().filter_map(|&k| rows.get(k).cloned()).collect();

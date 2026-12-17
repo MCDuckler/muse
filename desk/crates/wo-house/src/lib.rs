@@ -433,6 +433,9 @@ pub struct PlaylistSummary {
     pub cover_url: Option<String>,
     #[serde(default)]
     pub cover_version: Option<String>,
+    /// When this person last opened it, on any of their devices (ISO 8601).
+    #[serde(default)]
+    pub last_opened_at: Option<String>,
 }
 
 impl PlaylistSummary {
@@ -490,6 +493,16 @@ pub struct MadeList {
     pub blurb: String,
     #[serde(default)]
     pub tracks: Vec<Track>,
+    /// Why each song is on it, by its id in words (the lists that say so).
+    #[serde(default)]
+    why: serde_json::Value,
+}
+
+impl MadeList {
+    /// Why song `id` is on the list, when the house said.
+    pub fn why(&self, id: i64) -> Option<&str> {
+        self.why.get(id.to_string())?.as_str().filter(|s| !s.is_empty())
+    }
 }
 
 /// Where the listening diary stands (GET /scrobbling): ListenBrainz connected, as whom,
@@ -1682,6 +1695,12 @@ impl House {
         Ok(self.json::<L>("/discover/lists")?.items)
     }
 
+    /// A made list kept as a playlist of this person's, as it is now: the playlist's id.
+    pub fn keep_made(&self, slug: &str) -> Result<i64> {
+        let v = self.send("POST", &format!("/discover/lists/{}/keep", enc(slug)), Some(&serde_json::json!({})))?;
+        v.get("playlist_id").and_then(|i| i.as_i64()).ok_or_else(|| Error::Net("no playlist came back".into()))
+    }
+
     /// Where the listening diary stands.
     pub fn diary(&self) -> Result<Diary> {
         #[derive(Deserialize)]
@@ -2029,7 +2048,7 @@ impl House {
     }
 
     pub fn add_to_playlist(&self, id: i64, tracks: &[i64]) -> Result<()> {
-        self.post_json(&format!("/playlists/{id}/items"), &serde_json::json!({ "track_ids": tracks })).map(|_| ())
+        self.post_said(&format!("/playlists/{id}/items"), &serde_json::json!({ "track_ids": tracks })).map(|_| ())
     }
 
     /// A set built by the house from a pool to a shape (POST /booth/set): the raw

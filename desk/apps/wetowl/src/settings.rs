@@ -431,7 +431,7 @@ pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window
             server,
             button("st-signout", None, "Sign Out").on_click(cx.listener(|this, _, _, cx| {
                 lock(&this.desk).sign_out();
-                this.lib = Default::default();
+                this.lib = crate::library::Lib::saved();
                 this.link = Default::default();
                 cx.notify();
             })),

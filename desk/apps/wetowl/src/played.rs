@@ -275,7 +275,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
                             Ok(()) => {
                                 this.toast("History cleared");
                                 this.played_stale();
-                                this.lib.recent = Load::Idle;
+                                this.recent_stale();
                             }
                             Err(e) => this.toast(format!("History kept: {e}")),
                         });
@@ -288,7 +288,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
             "document-open-recent",
             "Nothing played yet",
             "What you play shows up here, day by day, with how much and what most.",
-            Some(crate::library::big_button("empty-listen", "audio-x-generic", "Listen Now", true).on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::ListenNow, cx)))),
+            Some(crate::library::big_button("empty-listen", "go-home", "Home", true).on_click(cx.listener(|this, _, _, cx| this.set_page(crate::Page::Home, cx)))),
         );
     }
     let col = div().flex().flex_col().pb(px(40.)).child(head).child(stats_card(this, window, cx));
@@ -340,7 +340,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         );
     }
     let _ = SharedString::default();
-    div().id("history").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(col.child(list)).into_any_element()
+    div().id("history").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(col.child(list)).into_any_element()
 }
 
 #[cfg(test)]

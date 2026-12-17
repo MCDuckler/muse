@@ -173,7 +173,7 @@ fn block(this: &mut WetOwl, g: usize, start: usize, recs: &[Record], first: Opti
             .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                 this.selected = Some(i);
                 if e.click_count() >= 2 {
-                    crate::music::play_row(this, i);
+                    crate::music::play_row(this, i, cx);
                 }
                 cx.notify();
             }));

@@ -1,16 +1,14 @@
-//! Discover: the house's cards, one song after another from the lists it made (this
-//! week's finds, the daily mixes, what is trending, the radar of people followed), each
-//! with why it is here. Played from where it was clicked, as one list; more read in
-//! at the foot.
-use gpui::{AnyElement, Context, FontWeight, MouseButton, MouseDownEvent, Window, div, prelude::*, px, rgb, rgba};
+//! Discover: only what is new to this person — what those they follow brought out, this
+//! week's finds and what is trending (a card a list), then single songs, each with why it
+//! is here.
+use gpui::{AnyElement, Context, Window, div, prelude::*, px};
 use lumen_ui::controls::placeholder;
-use lumen_ui::theme::pal;
-use wo_deskcore::Record;
+use wo_deskcore::{Record, Snapshot};
 use wo_house::Card;
 
-use crate::library::{big_button, dim, h1};
-use crate::music::{cover, mmss};
-use crate::{WetOwl, lock};
+use crate::WetOwl;
+use crate::home::{block_head, song_rows, strip};
+use crate::library::{big_button, h1};
 
 #[derive(Default)]
 pub struct DiscoverUi {
@@ -19,6 +17,8 @@ pub struct DiscoverUi {
     busy: bool,
     asked: bool,
     error: Option<String>,
+    /// Rows of songs shown (more with Show More).
+    rows: usize,
 }
 
 impl WetOwl {
@@ -46,91 +46,76 @@ impl WetOwl {
     }
 }
 
-pub fn view(this: &mut WetOwl, _: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
+/// As many rows of songs as show before Show More.
+const ROWS: usize = 5;
+
+pub fn view(this: &mut WetOwl, snap: &Snapshot, _: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     if !this.discover.asked {
         this.more_cards(cx);
     }
-    if this.discover.cards.is_empty() {
+    this.want_home(cx);
+    let new: Vec<_> = this.all_made().into_iter().filter(|m| m.is_new() && !m.recs.is_empty()).collect();
+    if this.discover.cards.is_empty() && new.is_empty() {
         return placeholder(match (&this.discover.error, this.discover.asked) {
             (Some(e), _) => format!("Nothing to discover: {e}"),
             (None, true) => "Nothing new yet: the house makes its lists overnight from what you play.".into(),
             _ => "Loading…".into(),
         });
     }
-    let recs: Vec<Record> = this.discover.cards.iter().map(|c| Record::from_house(&c.track)).collect();
-    let (r1, r2) = (recs.clone(), recs.clone());
-    let head = div()
-        .flex()
-        .items_end()
-        .gap(px(14.))
-        .px(px(28.))
-        .pt(px(10.))
-        .pb(px(16.))
-        .child(div().flex_1().flex().flex_col().gap(px(4.)).child(h1("Discover").text_size(px(28.))).child(dim("New to you: from the lists the house made, each with why it is here", 13.)))
-        .child(big_button("disc-play", "media-playback-start", "Play", true).on_click(cx.listener(move |this, _, _, cx| this.play_records("Discover".into(), r1.clone(), 0, false, cx))))
-        .child(big_button("disc-shuffle", "media-playlist-shuffle", "Shuffle", false).on_click(cx.listener(move |this, _, _, cx| this.play_records("Discover".into(), r2.clone(), 0, true, cx))));
-    let playing = lock(&this.desk).player().map(|p| p.record.id);
-    let mut list = div().px(px(16.)).flex().flex_col().gap(px(2.));
-    for (i, (c, r)) in this.discover.cards.clone().into_iter().zip(recs.iter().cloned()).enumerate() {
-        let thumb = this.covers.get(&mut lock(&this.desk), &r);
-        let now = playing == Some(r.id);
-        let fav = this.lib.favs.contains(&r.id);
-        let (all, r2, id) = (recs.clone(), r.clone(), r.id);
-        list = list.child(
-            div()
-                .id(("disc", i))
-                .flex()
-                .items_center()
-                .gap(px(14.))
-                .p(px(8.))
-                .rounded(px(10.))
-                .hover(|d| d.bg(rgba(pal().hover)))
-                .cursor_pointer()
-                .child(cover(thumb, &r, 52., 6.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(div().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).when(now, |d| d.text_color(rgb(pal().accent))).child(r.title.clone()))
-                        .child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(r.artist.clone()))
-                        .child(div().truncate().text_size(px(11.)).text_color(rgb(pal().accent)).child(if c.why.is_empty() { format!("from {}", c.list_name) } else { c.why.clone() })),
-                )
-                .child(
-                    div()
-                        .id(("disc-heart", i))
-                        .w(px(26.))
-                        .flex()
-                        .justify_center()
-                        .child(crate::library::heart(fav, 14.))
-                        .when(!fav, |d| d.opacity(0.4).hover(|d| d.opacity(1.)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_fav(id, cx);
-                        })),
-                )
-                .child(div().w(px(44.)).flex().justify_end().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(if r.seconds > 0 { mmss(r.seconds as f64) } else { String::new() }))
-                .on_click(cx.listener(move |this, _, _, cx| this.play_records("Discover".into(), all.clone(), i, false, cx)))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.record_menu(r2.clone(), None, e.position, window, cx))),
-        );
+    let (radar, lists): (Vec<_>, Vec<_>) = new.into_iter().partition(|m| m.slug == "radar");
+    let mut col = div().flex().flex_col().gap(px(30.)).pt(px(10.)).pb(px(40.)).child(h1("Discover").text_size(px(28.)).px(px(28.)));
+    // out lately, by those you follow
+    if let Some(m) = radar.first() {
+        let rows = song_rows(this, snap, "disc-radar", &m.name, &m.recs, &m.whys, 3, Some(m.source()), cx);
+        let all = block_head("disc-radar-head", "New Releases", &m.blurb, Some(|this: &mut WetOwl, cx: &mut Context<WetOwl>| {
+            if let Some(m) = this.made("radar") {
+                this.set_page(m.page(), cx);
+            }
+        }), cx);
+        col = col.child(div().flex().flex_col().gap(px(8.)).child(all).child(rows));
     }
-    let more = (this.discover.cards.len() as i64) < this.discover.total;
-    if more {
-        list = list.child(
-            div().py(px(14.)).flex().justify_center().child(
-                crate::library::pill("disc-more")
-                    .px(px(14.))
-                    .child(div().text_size(px(12.)).child(if this.discover.busy { "Loading…" } else { "Show More" }))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.more_cards(cx);
+    // the lists of new songs, each one card
+    if !lists.is_empty() {
+        let cards = crate::made::cards(this, "disc-new", &lists, cx);
+        let cards = strip(this, "disc-new-strip", crate::made::CARD, cards, cx);
+        col = col.child(div().flex().flex_col().gap(px(8.)).child(block_head("disc-new", "New to You", "This week's finds, and what is trending in your genres", None, cx)).child(cards));
+    }
+    // one by one, each with why
+    let (mut recs, mut whys): (Vec<Record>, Vec<String>) = (vec![], vec![]);
+    for c in &this.discover.cards {
+        if !radar.iter().any(|m| m.recs.iter().any(|r| r.id == c.track.id)) {
+            recs.push(Record::from_house(&c.track));
+            whys.push(if c.why.is_empty() { format!("from {}", c.list_name) } else { c.why.clone() });
+        }
+    }
+    if !recs.is_empty() {
+        let r2 = recs.clone();
+        let rows = this.discover.rows.max(ROWS);
+        let cols = crate::places::columns(this.page_w(28.), 250., 14., 3).0;
+        let head = div()
+            .flex()
+            .items_center()
+            .pr(px(28.))
+            .child(block_head("disc-songs", "Picked Song by Song", "Each with why it is here", None, cx).flex_1())
+            .child(big_button("disc-play", "media-playback-start", "Play", true).on_click(cx.listener(move |this, _, _, cx| this.play_records("Discover".into(), r2.clone(), 0, false, cx))));
+        let list = song_rows(this, snap, "disc", "Discover", &recs, &whys, rows, None, cx);
+        let more = recs.len() > rows * cols || (this.discover.cards.len() as i64) < this.discover.total;
+        col = col.child(div().flex().flex_col().gap(px(8.)).child(head).child(list).when(more, |d| {
+            let n = recs.len();
+            d.child(
+                div().pt(px(10.)).flex().justify_center().child(
+                    crate::library::pill("disc-more").px(px(14.)).child(div().text_size(px(12.)).child(if this.discover.busy { "Loading…" } else { "Show More" })).on_click(cx.listener(move |this, _, _, cx| {
+                        this.discover.rows = rows + 2 * ROWS;
+                        if n < this.discover.rows * cols {
+                            this.more_cards(cx);
+                        }
                         cx.notify();
                     })),
-            ),
-        );
+                ),
+            )
+        }));
     }
-    div().id("discover").size_full().overflow_y_scroll().pt(px(crate::TOP)).child(div().flex().flex_col().pb(px(40.)).child(head).child(list)).into_any_element()
+    div().id("discover").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(col).into_any_element()
 }
 
 /// The songs said Not For Me, as Settings lists them (read once when it opens).

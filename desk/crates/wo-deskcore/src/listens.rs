@@ -208,6 +208,10 @@ impl Listens {
     /// signed in and none is on its way. What it would not take for a reason of its own
     /// (a record it no longer has) is let go; what did not get there waits.
     pub(crate) fn send(&mut self, ended: Vec<Listen>, house: Option<&wo_house::House>) {
+        // WETOWL_NO_REPORT: a test on a copy of a real account reads, never writes
+        if std::env::var_os("WETOWL_NO_REPORT").is_some() {
+            return;
+        }
         self.load_waiting();
         let path = self.path();
         let pending = {
