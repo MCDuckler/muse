@@ -308,6 +308,20 @@ final class API: @unchecked Sendable {
                            json: ["cursor_index": index, "position_ms": positionMs], timeout: 10)
     }
 
+    /// The queue written whole (no rev: this phone's order wins), each row's origin kept.
+    func replaceQueueRows(_ id: Int, rows: [Track], cursor: Int) async throws -> QueueState {
+        try await send("PUT", "/queues/\(id)", json: ["items": QueueState.body(rows), "cursor_index": cursor])
+    }
+
+    /// Every row of one origin taken out (`radio`: what a station put on the end).
+    func clearQueue(_ id: Int, origin: String) async throws -> QueueState {
+        try await send("POST", "/queues/\(id)/clear", json: ["origin": origin])
+    }
+
+    func saveQueueAsPlaylist(_ id: Int, name: String) async throws -> Playlist {
+        try await send("POST", "/queues/\(id)/save-as-playlist", json: ["name": name])
+    }
+
     /// More songs on the end of a station's queue.
     func extendStation(_ stationId: Int, queueId: Int) async throws -> QueueState? {
         let d = try await data("POST", "/stations/\(stationId)/extend",

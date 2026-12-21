@@ -180,7 +180,9 @@ struct NowPlayingView: View {
             } label: {
                 Label(sleepLabel, systemImage: "moon")
             }
-            Button { player.shuffleUpcoming() } label: { Label("Shuffle what's next", systemImage: "shuffle") }
+            Button { player.toggleShuffle() } label: {
+                Label(player.isShuffled ? "Shuffle Off" : "Shuffle", systemImage: "shuffle")
+            }
         }
         Section {
             if let t = player.current {
@@ -397,13 +399,14 @@ struct TransportRow: View {
     var body: some View {
         let mode = player.queue?.repeatMode ?? .off
         HStack {
-            Button { player.shuffleUpcoming() } label: {
+            Button { player.toggleShuffle() } label: {
                 Image(systemName: "shuffle")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(Theme.soft)
+                    .foregroundColor(player.isShuffled ? Theme.high : Theme.faint)
                     .frame(width: 44, height: 44)
+                    .background(Circle().fill(player.isShuffled ? Color.white.opacity(0.12) : Color.clear).frame(width: 34, height: 34))
             }
-            .accessibilityLabel("Shuffle what's next")
+            .accessibilityLabel(player.isShuffled ? "Shuffle on" : "Shuffle off")
             Spacer()
             Button { player.previous() } label: {
                 Image(systemName: "backward.fill")
@@ -452,25 +455,24 @@ struct TransportRow: View {
     }
 }
 
-/// The queue: what played, what plays, what is next. Tap to go there, hold and drag
-/// to move, swipe to take out.
+/// The queue, laid out as the desktop app's Playing Next panel: what has played (folded
+/// away), the Play Nexts, the rest of the list, what Autoplay or a station put on the
+/// end. Tap to go there, hold for the row's menu, drag to move, swipe to take off. The
+/// head holds Shuffle, Repeat, Autoplay and the queue's menu.
 struct QueueList: View {
     @EnvironmentObject private var player: Player
     @EnvironmentObject private var room: Room
     @EnvironmentObject private var store: Store
     @EnvironmentObject private var app: AppModel
 
-    private struct Row: Identifiable {
-        let id: String
-        let index: Int
-        let track: Track
-    }
+    @State private var showHistory = false
+    @State private var naming = false
+    @State private var saveName = ""
 
     var body: some View {
         if let q = player.queue {
-            let rows = q.items.enumerated().map { i, t in
-                Row(id: t.itemId.map { "i\($0)" } ?? "p\(i)", index: i + q.windowFrom, track: t)
-            }
+            let history = q.history(before: player.index)
+            let sections = q.sections(after: player.index)
             ScrollViewReader { proxy in
                 List {
                     queueHeader(q)
@@ -478,73 +480,241 @@ struct QueueList: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 8))
                         .moveDisabled(true)
-                    ForEach(rows) { row in
-                        Button { player.jump(to: row.index) } label: {
-                            TrackRow(track: row.track,
-                                     playing: row.index == player.index,
-                                     dimmed: row.index < player.index || !player.isPlayable(row.track))
+                    if !history.isEmpty {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) { showHistory.toggle() }
+                        } label: {
+                            HStack(spacing: 5) {
+                                sectionTitle("History · \(history.count)")
+                                Image(systemName: showHistory ? "chevron.down" : "chevron.right")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .foregroundColor(Theme.faint)
+                                Spacer()
+                            }
+                            .frame(minHeight: 32)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .id(row.index)
-                        .listRowBackground(row.index == player.index ? Color.white.opacity(0.06) : Color.clear)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 12))
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if !(room.isGuest && row.index == player.index) {
-                                Button(role: .destructive) { player.remove(at: row.index) } label: {
-                                    Label("Remove", systemImage: "minus.circle")
-                                }
+                        .sectionRow()
+                        if showHistory {
+                            ForEach(history.reversed()) { r in
+                                row(q, r.index, r.track, past: true)
                             }
                         }
                     }
-                    .onMove { from, to in
-                        guard let f = from.first else { return }
-                        // List counts the destination before the row is lifted out;
-                        // the house counts it after.
-                        let dest = to > f ? to - 1 : to
-                        player.move(from: f + q.windowFrom, to: dest + q.windowFrom)
+                    if let t = q.track(at: player.index) {
+                        sectionTitle("Now Playing").sectionRow()
+                        row(q, player.index, t, past: false).id("now")
+                    }
+                    ForEach(sections) { sec in
+                        sectionTitle(title(sec.origin, q)).sectionRow()
+                        ForEach(sec.rows) { r in
+                            row(q, r.index, r.track, past: false)
+                        }
+                        .onMove { from, to in
+                            guard let f = from.first else { return }
+                            // List counts the destination before the row is lifted out;
+                            // the house counts it after.
+                            let first = sec.rows.first?.index ?? 0
+                            let dest = to > f ? to - 1 : to
+                            player.move(from: first + f, to: first + dest)
+                        }
+                    }
+                    if sections.isEmpty {
+                        Text(player.autoplay && q.id > 0 && !room.isGuest
+                             ? "Nothing after this one: Autoplay puts a station on near the end."
+                             : "Nothing after this one. Play Next or Add to Queue puts songs here.")
+                            .font(.system(size: 13))
+                            .foregroundColor(Theme.muted)
+                            .padding(.vertical, 12)
+                            .sectionRow()
                     }
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
-                .environment(\.defaultMinListRowHeight, 44)
-                .onAppear {
-                    proxy.scrollTo(max(q.windowFrom, player.index - 1), anchor: .top)
-                }
+                .environment(\.defaultMinListRowHeight, 30)
+                .onAppear { proxy.scrollTo("now", anchor: .top) }
+            }
+            .alert("Save as Playlist", isPresented: $naming) {
+                TextField("Name", text: $saveName)
+                Button("Save") { player.saveQueueAsPlaylist(name: saveName) }
+                Button("Cancel", role: .cancel) {}
             }
         } else {
             EmptyNote(icon: "list.bullet", title: "Nothing queued")
         }
     }
 
-    private func queueHeader(_ q: QueueState) -> some View {
-        HStack {
-            if room.isGuest, let j = room.jam {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 5) {
-                        LiveDot(size: 6)
-                        Text("\(j.hostName.uppercased())'S JAM")
-                            .font(Theme.label(10))
-                            .tracking(1.1)
-                            .foregroundColor(Theme.red)
-                    }
-                    Text(q.name)
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundColor(Theme.text)
-                        .lineLimit(1)
-                }
-            } else {
-                queueMenu(q)
-            }
-            Spacer()
-            Text("\(player.index + 1) of \(q.total)")
-                .font(.system(size: 13, weight: .medium).monospacedDigit())
-                .foregroundColor(Theme.muted)
+    private func title(_ o: QueueOrigin, _ q: QueueState) -> String {
+        switch o {
+        case .next: return "Playing Next"
+        case .list: return "Continue from \(q.name)"
+        case .radio: return q.isStation ? "From the Station" : "Autoplay"
         }
-        .frame(minHeight: 36)
     }
 
+    private func sectionTitle(_ s: String) -> some View {
+        Text(s.uppercased())
+            .font(Theme.label(10))
+            .tracking(1.1)
+            .foregroundColor(Theme.faint)
+            .lineLimit(1)
+            .padding(.top, 8)
+    }
+
+    private func row(_ q: QueueState, _ i: Int, _ t: Track, past: Bool) -> some View {
+        let playing = i == player.index
+        let canTakeOff = !past && !(room.isGuest && playing)
+        return Button { player.jump(to: i) } label: {
+            TrackRow(track: t, playing: playing, dimmed: past || !player.isPlayable(t)) {
+                if QueueOrigin(house: t.origin) == .next && !past && !playing {
+                    Image(systemName: "text.line.first.and.arrowtriangle.forward")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.faint)
+                        .accessibilityLabel("Play Next")
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .opacity(past ? 0.6 : 1)
+        .listRowBackground(playing ? Color.white.opacity(0.06) : Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 12))
+        .moveDisabled(past || playing)
+        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+            if canTakeOff {
+                Button(role: .destructive) { player.remove(at: i) } label: {
+                    Label("Take Off", systemImage: "minus.circle")
+                }
+            }
+        }
+        .contextMenu {
+            if !playing {
+                Button { player.jump(to: i) } label: { Label("Play Now", systemImage: "play") }
+            }
+            if !past && i > player.index + 1 {
+                Button { player.playNext(at: i) } label: {
+                    Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+            }
+            if canTakeOff {
+                Button(role: .destructive) { player.remove(at: i) } label: {
+                    Label("Take off Up Next", systemImage: "minus.circle")
+                }
+            }
+            Divider()
+            if let album = t.album, !album.isEmpty {
+                Button { app.go(.album(AlbumRef(name: album, artist: t.artists.first ?? "", remoteId: nil))) } label: {
+                    Label("Go to Album", systemImage: "square.stack")
+                }
+            }
+            if let artist = t.artists.first, !artist.isEmpty {
+                Button { app.go(.artist(artist)) } label: { Label("Go to Artist", systemImage: "music.mic") }
+            }
+        }
+    }
+
+    private func queueHeader(_ q: QueueState) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                if room.isGuest, let j = room.jam {
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(spacing: 5) {
+                            LiveDot(size: 6)
+                            Text("\(j.hostName.uppercased())'S JAM")
+                                .font(Theme.label(10))
+                                .tracking(1.1)
+                                .foregroundColor(Theme.red)
+                        }
+                        Text(q.name)
+                            .font(.system(size: 17, weight: .bold))
+                            .foregroundColor(Theme.text)
+                            .lineLimit(1)
+                    }
+                } else {
+                    queueSwitcher(q)
+                }
+                Spacer(minLength: 8)
+            }
+            HStack(spacing: 4) {
+                Text(q.id > 0 ? "\(player.index + 1) of \(q.total) · kept on your account"
+                              : "\(player.index + 1) of \(q.total) · on this iPhone only")
+                    .font(.system(size: 12).monospacedDigit())
+                    .foregroundColor(Theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Spacer(minLength: 4)
+                toggle("shuffle", on: player.isShuffled, label: "Shuffle what comes next") { player.toggleShuffle() }
+                toggle(q.repeatMode == .one ? "repeat.1" : "repeat", on: q.repeatMode != .off,
+                       label: "Repeat \(q.repeatMode.rawValue)") { player.cycleRepeat() }
+                toggle("infinity", on: player.autoplay,
+                       label: "Autoplay: when the list runs out, a station from its last song plays on") {
+                    Haptics.tap()
+                    player.autoplay.toggle()
+                }
+                .disabled(room.isGuest)
+                Menu { queueMenu(q) } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Theme.soft)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("The queue")
+            }
+        }
+    }
+
+    private func toggle(_ icon: String, on: Bool, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundColor(on ? Theme.high : Theme.faint)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(on ? Color.white.opacity(0.12) : Color.clear).frame(width: 30, height: 30))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(on ? .isSelected : [])
+    }
+
+    @ViewBuilder
     private func queueMenu(_ q: QueueState) -> some View {
+        Button {
+            saveName = q.name
+            naming = true
+        } label: { Label("Save as Playlist", systemImage: "music.note.list") }
+        .disabled(q.id <= 0)
+        Button { player.clearUpNext(radioOnly: false) } label: {
+            Label("Clear Up Next", systemImage: "text.badge.minus")
+        }
+        .disabled(!player.canClearUpNext)
+        if q.hasRadio {
+            Button { player.clearUpNext(radioOnly: true) } label: {
+                Label("Clear Autoplay Songs", systemImage: "infinity")
+            }
+            .disabled(room.isGuest)
+        }
+        let others = store.queues.filter { $0.sharedFrom == nil }
+        if !room.isGuest, others.count > 1 || (others.count == 1 && others[0].id != q.id) {
+            Divider()
+            Menu("Play Another Queue") {
+                ForEach(others.prefix(16)) { other in
+                    Button { player.switchTo(other.id) } label: {
+                        let n = other.id == q.id ? q.total : other.total
+                        if other.id == q.id {
+                            Label("\(other.name) · \(n) songs", systemImage: "checkmark")
+                        } else {
+                            Text("\(other.name) · \(n) songs")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func queueSwitcher(_ q: QueueState) -> some View {
         Menu {
             ForEach(store.queues) { other in
                 Button {
@@ -568,5 +738,15 @@ struct QueueList: View {
                     .foregroundColor(Theme.muted)
             }
         }
+    }
+}
+
+private extension View {
+    /// A section head or note inside the queue list: no background, no separator, not moved.
+    func sectionRow() -> some View {
+        self.listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 8))
+            .moveDisabled(true)
     }
 }

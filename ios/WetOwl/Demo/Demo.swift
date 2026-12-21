@@ -160,7 +160,9 @@ enum DemoData {
             var t = tracks[i]
             t["pos"] = pos
             t["item_id"] = 1000 + pos
-            t["origin"] = "user"
+            // As the desktop's panel shows it: two Play Nexts after the song playing,
+            // the list, then what Autoplay put on the end.
+            t["origin"] = (4...5).contains(pos) ? "next" : (pos >= 14 ? "radio" : "user")
             return t
         }
     }

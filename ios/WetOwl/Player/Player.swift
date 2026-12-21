@@ -34,6 +34,19 @@ final class Player: ObservableObject {
     @Published private(set) var silentRoom = false
     /// Whether the room is playing, for a phone following it without sound.
     @Published private(set) var roomPlaying = false
+    /// Shuffle on (the desktop's toggle): the queue it was dealt for, and the order
+    /// before, to put back when it goes off.
+    @Published private(set) var shuffledFor: Int?
+    private var unshuffledKeys: [String] = []
+    /// Autoplay: a list run out goes on with a station from its last song (on unless
+    /// switched off in Settings, as on the desktop).
+    @Published var autoplay: Bool = UserDefaults.standard.object(forKey: Keys.autoplay) as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoplay, forKey: Keys.autoplay) }
+    }
+    /// The station Autoplay started for a queue, topped up from then on.
+    private var autoStation: [Int: Int] = [:]
+    /// Autoplay asked (or told to hold off) for this queue already.
+    private var autoplayed: Set<Int> = []
     let clock = Clock()
     /// The jam, when there is one; a guest's buttons reach the host through it.
     weak var room: Room?
@@ -828,13 +841,32 @@ final class Player: ObservableObject {
     /// next part.
     private func keepUp() {
         guard let q = queue, q.id > 0, !demoMode else { return }
-        if q.isStation, let sid = q.station?.id, q.total - 1 - index < 5, extendingAt != index {
+        if let sid = q.station?.id ?? autoStation[q.id], q.total - 1 - index < 5, extendingAt != index {
             extendingAt = index
             let id = q.id
             enqueue { [weak self] in
                 guard let self = self else { return }
                 if let fresh = try? await self.api.extendStation(sid, queueId: id), self.queue?.id == id {
                     self.adopt(fresh)
+                }
+            }
+        }
+        if autoplay, !asGuest, !q.isStation, autoStation[q.id] == nil, !autoplayed.contains(q.id),
+           q.repeatMode == .off, q.windowFrom + q.items.count >= q.total, q.total - 1 - index <= 2,
+           let seed = q.items.last(where: { $0.id > 0 })?.id {
+            autoplayed.insert(q.id)
+            let id = q.id
+            enqueue { [weak self] in
+                guard let self = self else { return }
+                do {
+                    let p = try await self.api.startStation(kind: "track", trackId: seed)
+                    guard let sid = p.station?.id, self.queue?.id == id else { return }
+                    self.autoStation[id] = sid
+                    if let fresh = try await self.api.extendStation(sid, queueId: id), self.queue?.id == id {
+                        self.adopt(fresh)
+                    }
+                } catch {
+                    Log.shared.add("autoplay: \(APIError.from(error).message)")
                 }
             }
         }
@@ -884,6 +916,10 @@ final class Player: ObservableObject {
             room?.putOn(pick)
             return
         }
+        // A list played anew: Autoplay may start again, shuffle starts off.
+        autoplayed.removeAll()
+        autoStation.removeAll()
+        shuffledFor = nil
         Haptics.tap()
         var list = tracks
         var at = max(0, min(from, tracks.count - 1))
@@ -1101,20 +1137,111 @@ final class Player: ObservableObject {
         }
     }
 
-    /// Shuffle what is coming, once (the house's way: it rearranges the rows).
-    func shuffleUpcoming() {
+    /// Shuffle on or off, as the desktop's toggle: on deals what is coming (the house
+    /// rearranges the rows); off puts it back in the order it had before.
+    var isShuffled: Bool { shuffledFor != nil && shuffledFor == queue?.id }
+
+    func toggleShuffle() {
         guard let q = queue, q.id > 0 else { return }
         Haptics.tap()
         let id = q.id
         let i = index
         let ms = Int(clock.elapsed * 1000)
         let guest = asGuest
+        if isShuffled {
+            shuffledFor = nil
+            let rows = q.unshuffled(at: i, before: unshuffledKeys)
+            unshuffledKeys = []
+            // Only a whole queue can be written back; a long one stays as dealt.
+            guard !q.isWindowed, !guest else { return }
+            var local = q
+            local.items = rows
+            queue = local
+            prepareNext()
+            enqueue { [weak self] in
+                guard let self = self else { return }
+                if let state = try? await self.api.replaceQueueRows(id, rows: rows, cursor: i), self.queue?.id == id {
+                    self.adopt(state)
+                }
+            }
+            return
+        }
+        shuffledFor = id
+        unshuffledKeys = q.items.map(QueueState.key)
         enqueue { [weak self] in
             guard let self = self else { return }
             if !guest { try? await self.api.setCursor(id, index: i, positionMs: ms) }
             if let state = try? await self.api.shuffleQueue(id), self.queue?.id == id {
                 self.adopt(state)
-                AppModel.shared.say("Shuffled what's next", icon: "shuffle")
+            }
+        }
+    }
+
+    /// The old one-shot shuffle, kept for the Now Playing menu: the same toggle.
+    func shuffleUpcoming() { toggleShuffle() }
+
+    /// Clear Up Next: everything after the song playing taken off; with [radioOnly],
+    /// only what a station or Autoplay put there. Autoplay holds off for this queue
+    /// afterwards, as on the desktop.
+    func clearUpNext(radioOnly: Bool) {
+        guard let q = queue, q.id > 0, !asGuest else { return }
+        Haptics.tap()
+        let id = q.id
+        let i = index
+        autoplayed.insert(id)
+        if radioOnly { autoStation[id] = nil }
+        shuffledFor = nil
+        if q.isWindowed {
+            // Only part of it here: the house takes out the station's rows itself.
+            guard radioOnly else { return }
+            enqueue { [weak self] in
+                guard let self = self else { return }
+                if let state = try? await self.api.clearQueue(id, origin: "radio"), self.queue?.id == id {
+                    self.adopt(state)
+                }
+            }
+            AppModel.shared.say("Autoplay's songs taken off", icon: "infinity")
+            return
+        }
+        let rows = q.keptByClear(at: i, radioOnly: radioOnly)
+        var local = q
+        local.items = rows
+        local.total = rows.count
+        queue = local
+        prepareNext()
+        enqueue { [weak self] in
+            guard let self = self else { return }
+            if let state = try? await self.api.replaceQueueRows(id, rows: rows, cursor: i), self.queue?.id == id {
+                self.adopt(state)
+            }
+        }
+        AppModel.shared.say(radioOnly ? "Autoplay's songs taken off" : "Up Next cleared", icon: "text.badge.minus")
+    }
+
+    /// Can Clear Up Next run here (a long queue's slice can't be cut short)?
+    var canClearUpNext: Bool {
+        guard let q = queue, q.id > 0, !asGuest else { return false }
+        return !q.isWindowed && q.total > index + 1
+    }
+
+    /// The row at [i] moved to play right after the song playing.
+    func playNext(at i: Int) {
+        guard i > index + 1 else { return }
+        move(from: i, to: index + 1)
+    }
+
+    /// The queue kept as a playlist on the house.
+    func saveQueueAsPlaylist(name: String) {
+        guard let q = queue, q.id > 0 else { return }
+        let id = q.id
+        let n = name.trimmingCharacters(in: .whitespaces).isEmpty ? q.name : name
+        Task {
+            do {
+                let p = try await api.saveQueueAsPlaylist(id, name: n)
+                AppModel.shared.say("Saved as \(p.name)", icon: "music.note.list")
+                await AppModel.shared.store.refreshPlaylists()
+            } catch {
+                AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
             }
         }
     }
@@ -1287,6 +1414,9 @@ final class Player: ObservableObject {
 
     /// Everything off: signed out.
     func reset() {
+        autoplayed.removeAll()
+        autoStation.removeAll()
+        shuffledFor = nil
         av.pause()
         av.removeAllItems()
         forgetAllBut([])

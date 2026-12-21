@@ -11,6 +11,7 @@ enum Keys {
     static let recentSearches = "wo.recentSearches"
     static let jamListening = "wo.jamListening"
     static let jamHostedHere = "wo.jamHostedHere"
+    static let autoplay = "wo.autoplay"
 }
 
 @MainActor

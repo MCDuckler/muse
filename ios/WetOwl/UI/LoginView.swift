@@ -109,6 +109,7 @@ struct SettingsView: View {
     @EnvironmentObject private var offline: Offline
     @EnvironmentObject private var updates: Updates
     @EnvironmentObject private var live: Live
+    @EnvironmentObject private var player: Player
     @Environment(\.dismiss) private var dismiss
     @State private var coverBytes: Int64 = 0
     @State private var confirmSignOut = false
@@ -136,6 +137,14 @@ struct SettingsView: View {
                         }
                     }
                     .padding(.vertical, 6)
+                }
+                Section {
+                    Toggle("Autoplay", isOn: $player.autoplay)
+                        .tint(Theme.ok)
+                } header: {
+                    Text("Playing")
+                } footer: {
+                    Text("When the queue runs out, a station from its last song plays on.")
                 }
                 Section {
                     row("Kept songs", "\(offline.files.count) · \(formatBytes(offline.totalBytes))")

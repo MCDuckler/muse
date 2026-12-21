@@ -245,4 +245,47 @@ final class JamTests: XCTestCase {
         XCTAssertTrue(RoomClock.justAhead(hostOn: 200, hostAt: 195, hereAt: 2))
         XCTAssertFalse(RoomClock.justAhead(hostOn: 200, hostAt: 120, hereAt: 2))
     }
+
+    // MARK: The queue panel's sections (as the desktop's)
+
+    private func row(_ id: Int, _ origin: String?, item: Int? = nil) -> Track {
+        var t = Track(id: id, title: "\(id)", artists: [])
+        t.origin = origin
+        t.itemId = item ?? 100 + id
+        return t
+    }
+
+    func testTheQueueIsCutWhereTheOriginChanges() {
+        let q = QueueState(id: 1, name: "Mix", items: [
+            row(1, "user"), row(2, "user"), row(3, "next"), row(4, "next"),
+            row(5, nil), row(6, "user"), row(7, "radio"), row(8, "station"),
+        ], cursorIndex: 1)
+        XCTAssertEqual(q.history(before: 1).map { $0.track.id }, [1])
+        let s = q.sections(after: 1)
+        XCTAssertEqual(s.map { $0.origin }, [.next, .list, .radio])
+        XCTAssertEqual(s.map { $0.rows.map { $0.index } }, [[2, 3], [4, 5], [6, 7]])
+        XCTAssertTrue(q.hasRadio)
+        XCTAssertTrue(q.sections(after: 7).isEmpty)
+    }
+
+    func testClearKeepsWhatHasPlayedAndTheSongPlaying() {
+        let q = QueueState(id: 1, name: "Mix", items: [
+            row(1, "user"), row(2, "user"), row(3, "next"), row(4, "radio"), row(5, "user"), row(6, "radio"),
+        ], cursorIndex: 1)
+        XCTAssertEqual(q.keptByClear(at: 1, radioOnly: false).map { $0.id }, [1, 2])
+        XCTAssertEqual(q.keptByClear(at: 3, radioOnly: true).map { $0.id }, [1, 2, 3, 4, 5],
+                       "a station's row already played (or playing) stays")
+        let body = QueueState.body(q.keptByClear(at: 1, radioOnly: true))
+        XCTAssertEqual(body.compactMap { $0["origin"] as? String }, ["user", "user", "next", "user"])
+    }
+
+    func testShuffleOffPutsTheOrderBack() {
+        let before = [row(1, "user"), row(2, "user"), row(3, "user"), row(4, "user"), row(5, "user")]
+        let keys = before.map(QueueState.key)
+        // dealt after the song playing (row 1), and a song added since
+        let q = QueueState(id: 1, name: "Mix", items: [before[0], before[1], before[4], before[2], row(9, "next"), before[3]],
+                           cursorIndex: 1)
+        XCTAssertEqual(q.unshuffled(at: 1, before: keys).map { $0.id }, [1, 2, 3, 4, 5, 9])
+    }
 }
+
