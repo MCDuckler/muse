@@ -1,0 +1,42 @@
+{
+  "name": "WetOwl (native)",
+  "identifier": "dance.duckduck.wetowl.source",
+  "subtitle": "The native WetOwl app for iPhone",
+  "website": "https://github.com/MCDuckler/muse",
+  "iconURL": "https://raw.githubusercontent.com/MCDuckler/muse/ios-source/icon.png",
+  "tintColor": "#E4002B",
+  "apps": [
+    {
+      "name": "WetOwl (native)",
+      "bundleIdentifier": "dance.duckduck.wetowl",
+      "developerName": "MCDuckler",
+      "subtitle": "Your own music server, on your phone.",
+      "localizedDescription": "The native WetOwl client: your library, playlists and jams from your own server. Installs beside the older Flutter app.",
+      "iconURL": "https://raw.githubusercontent.com/MCDuckler/muse/ios-source/icon.png",
+      "tintColor": "#E4002B",
+      "category": "entertainment",
+      "version": "0.3.0",
+      "versionDate": "2026-11-07T18:08:26Z",
+      "downloadURL": "https://github.com/MCDuckler/muse/releases/download/ios2-0.3.0-202611071751/WetOwl.ipa",
+      "size": 3277157,
+      "versions": [
+        {
+          "version": "0.3.0",
+          "buildVersion": "202611071751",
+          "date": "2026-11-07T18:08:26Z",
+          "localizedDescription": "Build 202611071751",
+          "downloadURL": "https://github.com/MCDuckler/muse/releases/download/ios2-0.3.0-202611071751/WetOwl.ipa",
+          "size": 3277157,
+          "sha256": "ad4c690c67da822fa4a1870f54f71cd32d3f41cac3b0d557ada818dcb7f80a94",
+          "minOSVersion": "16.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {}
+      },
+      "screenshots": []
+    }
+  ],
+  "news": []
+}
