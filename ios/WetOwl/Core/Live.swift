@@ -15,6 +15,10 @@ enum Route: Hashable {
     case smart(id: String, name: String)
     /// A record or a list found elsewhere.
     case found(Found)
+    /// A list the house made (its slug, its name); the home's own picks are "home:<id>".
+    case made(slug: String, name: String)
+    /// Everything played lately.
+    case recent
 }
 
 /// Each tab's navigation, so anything (the player sheet, a menu) can open a page.
@@ -23,12 +27,14 @@ final class Router: ObservableObject {
     @Published var home = NavigationPath()
     @Published var search = NavigationPath()
     @Published var library = NavigationPath()
+    @Published var discover = NavigationPath()
 
     func push(_ r: Route, on tab: AppModel.Tab) {
         switch tab {
         case .home: home.append(r)
         case .search: search.append(r)
         case .library: library.append(r)
+        case .discover: discover.append(r)
         }
     }
 
@@ -37,6 +43,7 @@ final class Router: ObservableObject {
         case .home: home = NavigationPath()
         case .search: search = NavigationPath()
         case .library: library = NavigationPath()
+        case .discover: discover = NavigationPath()
         }
     }
 }

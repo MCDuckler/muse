@@ -19,6 +19,9 @@ final class Store: ObservableObject {
     /// This person's playlist folders, and the lists that fill themselves in.
     @Published private(set) var folders: [PlaylistFolder] = []
     @Published private(set) var smartLists: [SmartList] = []
+    /// The lists the house made overnight, and the records that came in last.
+    @Published private(set) var made: [MadeList] = []
+    @Published private(set) var newAlbums: [AlbumSummary] = []
 
     private let api: API
     private var lastRefresh = Date.distantPast
@@ -29,6 +32,7 @@ final class Store: ObservableObject {
         if let d = DiskCache.read("home"), let v: HomePicks = try? API.decode(d) { home = v }
         if let d = DiskCache.read("history"), let v: Lossy<Track> = try? API.decode(d) { history = v.items }
         if let d = DiskCache.read("queues"), let v: Lossy<QueueState> = try? API.decode(d) { queues = v.items }
+        if let d = DiskCache.read("made"), let v: MadeLists = try? API.decode(d) { made = v.items }
         if let d = DiskCache.read("favourites"), let v: Favourites = try? API.decode(d) {
             favourites = Set(v.trackIds)
             favouritesPlaylistId = v.playlistId
@@ -45,7 +49,8 @@ final class Store: ObservableObject {
         async let d: Void = refreshHistory()
         async let e: Void = refreshHome()
         async let f: Void = refreshShelves()
-        _ = await (a, b, c, d, e, f)
+        async let g: Void = refreshMade()
+        _ = await (a, b, c, d, e, f, g)
     }
 
     /// Fetch, decode off the main thread, keep the bytes for next time.
@@ -80,6 +85,19 @@ final class Store: ObservableObject {
     func refreshHome() async {
         if let v: HomePicks = try? await fetch("/recommend/home", key: "home") { home = v }
     }
+
+    /// The made lists (Home's Made for You, Discover's New to You) and the newest records.
+    func refreshMade() async {
+        if let v: MadeLists = try? await fetch("/discover/lists", key: "made") { made = v.items }
+        if let p = try? await api.libraryAlbums(offset: 0, q: nil, sort: "added") { newAlbums = Array(p.items.prefix(16)) }
+    }
+
+    /// Every made list as the pages show them: the home's picks first, then the house's.
+    var allMade: [Made] {
+        home.sections.map(Made.init).filter { !$0.tracks.isEmpty } + made.map(Made.init).filter { !$0.tracks.isEmpty }
+    }
+
+    func madeList(_ slug: String) -> Made? { allMade.first { $0.slug == slug } }
 
     func refreshFavourites() async {
         if let v: Favourites = try? await fetch("/favourites", key: "favourites") {
@@ -362,5 +380,15 @@ final class Store: ObservableObject {
         favourites = []
         favouritesPlaylistId = nil
         lastRefresh = .distantPast
+    }
+}
+
+/// The house's made lists as GET /discover/lists sends them.
+struct MadeLists: Decodable {
+    var items: [MadeList]
+    enum CodingKeys: String, CodingKey { case items }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = c.opt(Lossy<MadeList>.self, .items)?.items ?? []
     }
 }

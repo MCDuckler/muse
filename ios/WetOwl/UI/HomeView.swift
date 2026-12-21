@@ -36,10 +36,9 @@ struct HomeView: View {
                         SkeletonRows(count: 5)
                             .padding(.horizontal, Theme.gutter)
                     }
-                    ForEach(store.home.sections) { s in
-                        PickShelf(section: s)
-                    }
+                    madeForYou
                     recent
+                    recentlyAdded
                 }
                 .padding(.bottom, 28)
                 .animation(.easeInOut(duration: 0.25), value: room.jam?.id)
@@ -204,14 +203,25 @@ struct HomeView: View {
         }
     }
 
+    /// The lists the house made of what you play: one card each (as the desktop's).
+    @ViewBuilder
+    private var madeForYou: some View {
+        let made = store.allMade.filter { !$0.isNew }
+        if !made.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                BlockHead(title: "Made for You", hint: "Remade overnight from what you play")
+                MadeStrip(lists: made)
+            }
+        }
+    }
+
     @ViewBuilder
     private var recent: some View {
         if !store.history.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
-                SectionTitle(text: "Played lately")
-                    .padding(.horizontal, Theme.gutter)
+                BlockHead(title: "Recently Played") { app.go(.recent) }
                     .padding(.bottom, 4)
-                ForEach(store.history.prefix(12)) { t in
+                ForEach(store.history.prefix(5)) { t in
                     Button { player.playNow(t) } label: {
                         TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t)) {
                             TrackMenu(track: t)
@@ -220,6 +230,31 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                     .padding(.horizontal, Theme.gutter)
                     .contextMenu { TrackMenuItems(track: t) }
+                }
+            }
+        }
+    }
+
+    /// The records that came in last.
+    @ViewBuilder
+    private var recentlyAdded: some View {
+        if !store.newAlbums.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                BlockHead(title: "Recently Added") {
+                    UserDefaults.standard.set("albums", forKey: "wo.libraryTab")
+                    app.tab = .library
+                }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(store.newAlbums) { a in
+                            Button { app.go(.album(AlbumRef(name: a.name, artist: a.artist, remoteId: nil))) } label: {
+                                ShelfCard(url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, title: a.name,
+                                          subtitle: a.artist, round: false)
+                            }
+                            .buttonStyle(PressStyle())
+                        }
+                    }
+                    .padding(.horizontal, Theme.gutter)
                 }
             }
         }

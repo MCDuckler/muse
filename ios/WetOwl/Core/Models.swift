@@ -368,14 +368,16 @@ struct Pick: Decodable, Hashable, Identifiable {
 struct PickSection: Decodable, Hashable, Identifiable {
     var id: String
     var name: String
+    var blurb: String
     var items: [Pick]
 
-    enum CodingKeys: String, CodingKey { case id, name, items }
+    enum CodingKeys: String, CodingKey { case id, name, blurb, items }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         name = c.opt(String.self, .name) ?? ""
+        blurb = c.opt(String.self, .blurb) ?? ""
         items = c.opt(Lossy<Pick>.self, .items)?.items ?? []
     }
 }

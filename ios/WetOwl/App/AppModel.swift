@@ -30,7 +30,7 @@ final class AppModel: ObservableObject {
     /// A song whose tags are being put right (Edit Details).
     @Published var editing: Track?
 
-    enum Tab: Hashable { case home, search, library }
+    enum Tab: Hashable { case home, search, library, discover }
 
     private var lastActive = Date.distantPast
     private var lastReport = Date.distantPast

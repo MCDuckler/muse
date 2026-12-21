@@ -44,6 +44,12 @@ struct DemoTransport: Transport {
             body = DemoData.queue
         case ("GET", "/recommend/home"):
             body = DemoData.home
+        case ("GET", "/discover/lists"):
+            body = DemoData.madeLists
+        case ("GET", "/discover/cards"):
+            body = DemoData.discoverCards
+        case ("POST", _) where path.hasPrefix("/discover/lists/"):
+            body = ["playlist_id": 9]
         case ("GET", "/history"):
             body = Array(DemoData.tracks.shuffledStable().prefix(12))
         case ("GET", "/favourites"):
@@ -219,10 +225,34 @@ enum DemoData {
             ["where": "library", "why": "loved, then left", "track": t]
         }
         let sections: [[String: Any]] = [
-            ["id": "mix", "name": "Made for you", "items": mix],
-            ["id": "again", "name": "Back in the box", "items": again],
+            ["id": "mix", "name": "Made for you", "blurb": "Your favourites and their neighbours", "items": mix],
+            ["id": "again", "name": "Back in the box", "blurb": "Loved once, not played in a while", "items": again],
         ]
         return ["sections": sections]
+    }
+
+    static var madeLists: [String: Any] {
+        func list(_ slug: String, _ name: String, _ blurb: String, _ from: Int, _ why: String) -> [String: Any] {
+            let ts = Array(tracks.shuffledStable().dropFirst(from).prefix(10))
+            var whys: [String: String] = [:]
+            for t in ts { whys[String(t["id"] as? Int ?? 0)] = why }
+            return ["slug": slug, "name": name, "blurb": blurb, "tracks": ts, "why": whys]
+        }
+        return ["items": [
+            list("daily:1", "daily mix 1", "Mira Holt, Kanto Sun and more", 0, ""),
+            list("daily:2", "daily mix 2", "The Low Arches, Felt Engine and more", 4, ""),
+            list("radar", "release radar", "Out lately, by those you follow", 2, "new from an artist you follow"),
+            list("weekly", "this week's finds", "Songs new to you, picked overnight", 6, "like Signal Fire"),
+            list("trend:indie", "trending in indie", "What is played most this week", 8, "trending in indie"),
+        ]]
+    }
+
+    static var discoverCards: [String: Any] {
+        let whys = ["like Paper Moons", "fans of Kanto Sun play it", "from a record you kept", "new on a label you play"]
+        let items: [[String: Any]] = tracks.reversed().enumerated().map { i, t in
+            ["track": t, "why": whys[i % whys.count], "list_name": "this week's finds"]
+        }
+        return ["items": Array(items.prefix(20)), "total": items.count]
     }
 
     static func search(_ q: String) -> [String: Any] {
@@ -430,6 +460,10 @@ enum DemoScreen {
         }
         switch screen {
         case "search": app.tab = .search
+        case "discover": app.tab = .discover
+        case "made":
+            app.tab = .discover
+            app.router.push(.made(slug: "weekly", name: "This Week's Finds"), on: .discover)
         case "library", "playlist": app.tab = .library
         case "nowplaying", "queue", "lyrics": app.nowPlayingOpen = true
         case "settings": app.showSettings = true

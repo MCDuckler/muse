@@ -19,7 +19,7 @@ struct RootView: View {
     }
 }
 
-/// Three tabs, each with its own navigation kept alive; the player above the bar.
+/// Four tabs, each with its own navigation kept alive; the player above the bar.
 struct Shell: View {
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var player: Player
@@ -32,6 +32,7 @@ struct Shell: View {
                 HomeView().tabbed(app.tab == .home)
                 SearchView().tabbed(app.tab == .search)
                 LibraryView().tabbed(app.tab == .library)
+                DiscoverView().tabbed(app.tab == .discover)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             if player.hasSomething {
@@ -92,6 +93,8 @@ struct RouteView: View {
         case .songs: SongsList()
         case let .smart(id, name): SmartListView(id: id, name: name)
         case .found(let f): FoundListView(found: f)
+        case let .made(slug, name): MadeListView(slug: slug, name: name)
+        case .recent: RecentView()
         }
     }
 }
@@ -129,6 +132,7 @@ struct TabBar: View {
             item(.home, "Home", "house", "house.fill")
             item(.search, "Search", "magnifyingglass", "magnifyingglass")
             item(.library, "Library", "square.stack", "square.stack.fill")
+            item(.discover, "Discover", "sparkles", "sparkles")
         }
         .frame(height: 49)
         .background(

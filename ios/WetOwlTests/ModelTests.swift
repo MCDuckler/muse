@@ -339,5 +339,26 @@ final class JamTests: XCTestCase {
         XCTAssertTrue(b.isList)
         XCTAssertEqual(b.id, "library:album:42")
     }
+
+    func testMadeListsReadAsTheDesktopDoes() throws {
+        let j = """
+        {"slug": "weekly", "name": "this week's finds", "blurb": "b",
+         "tracks": [{"id": 4, "title": "A"}, {"id": 5, "title": "B"}], "why": {"5": "like X"}}
+        """
+        let l: MadeList = try API.decode(Data(j.utf8))
+        let m = Made(l)
+        XCTAssertEqual(m.name, "This Week's Finds")
+        XCTAssertEqual(m.whys, ["", "like X"])
+        XCTAssertTrue(m.isNew)
+        XCTAssertTrue(m.keepable)
+        XCTAssertFalse(Made(try API.decode(Data(#"{"slug": "daily:1", "name": "daily mix 1"}"#.utf8)) as MadeList).isNew)
+        XCTAssertEqual(Made.titled("songs of the week"), "Songs of the Week")
+        let s: PickSection = try API.decode(Data(#"{"id": "mix", "name": "made for you", "items": [{"where": "library", "why": "w", "track": {"id": 1, "title": "T"}}]}"#.utf8))
+        let h = Made(s)
+        XCTAssertEqual(h.name, "Your Mix")
+        XCTAssertEqual(h.slug, "home:mix")
+        XCTAssertFalse(h.keepable)
+        XCTAssertEqual(h.whys, ["w"])
+    }
 }
 
