@@ -91,6 +91,7 @@ struct RouteView: View {
         case .albums: AlbumsGrid()
         case .songs: SongsList()
         case let .smart(id, name): SmartListView(id: id, name: name)
+        case .found(let f): FoundListView(found: f)
         }
     }
 }

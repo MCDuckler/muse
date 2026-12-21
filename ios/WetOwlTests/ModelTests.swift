@@ -311,5 +311,33 @@ final class JamTests: XCTestCase {
         let t: Track = try API.decode(Data(#"{"id": 3, "title": "T", "release_year": 1997}"#.utf8))
         XCTAssertEqual(t.releaseYear, 1997)
     }
+
+    // MARK: Search
+
+    func testTheTopResultIsTheBestFitArtistsFirst() {
+        XCTAssertEqual(SearchFit.score("Light Years", "light"), 3)
+        XCTAssertEqual(SearchFit.score("Into the Light", "light"), 2)
+        XCTAssertEqual(SearchFit.score("Lightning", "light"), 3)
+        XCTAssertEqual(SearchFit.score("light", "Light "), 4)
+        XCTAssertEqual(SearchFit.score("Twilight", "light"), 1)
+        XCTAssertEqual(SearchFit.score("Dark", "light"), 0)
+        XCTAssertEqual(SearchFit.top("light", artists: ["Twilight Choir"], playlists: ["Light"], albums: ["Light"], songs: []),
+                       .playlist(0), "a whole-name playlist beats a record of the same name, and an artist that only contains it")
+        XCTAssertEqual(SearchFit.top("mira", artists: ["Mira Holt"], playlists: [], albums: ["Mira Holt Live"], songs: ["Mira"]),
+                       .song(0), "an exact song beats a start-of-name artist")
+        XCTAssertEqual(SearchFit.top("mira", artists: ["Mira Holt"], playlists: [], albums: ["Mira Holt Live"], songs: []),
+                       .artist(0))
+        XCTAssertNil(SearchFit.top("zzz", artists: ["Mira"], playlists: [], albums: [], songs: []))
+    }
+
+    func testAFoundRowDecodesWhateverItsIdIs() throws {
+        let a: Found = try API.decode(Data(#"{"kind": "song", "place": "ytmusic", "id": "abc", "title": "T"}"#.utf8))
+        XCTAssertEqual(a.foundId, "abc")
+        XCTAssertTrue(a.plays)
+        let b: Found = try API.decode(Data(#"{"kind": "album", "place": "library", "id": 42}"#.utf8))
+        XCTAssertEqual(b.foundId, "42")
+        XCTAssertTrue(b.isList)
+        XCTAssertEqual(b.id, "library:album:42")
+    }
 }
 

@@ -13,6 +13,8 @@ enum Route: Hashable {
     case songs
     /// A list that fills itself in (its id on the house, its name).
     case smart(id: String, name: String)
+    /// A record or a list found elsewhere.
+    case found(Found)
 }
 
 /// Each tab's navigation, so anything (the player sheet, a menu) can open a page.

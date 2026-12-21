@@ -48,6 +48,21 @@ struct DemoTransport: Transport {
             body = Array(DemoData.tracks.shuffledStable().prefix(12))
         case ("GET", "/favourites"):
             body = ["playlist_id": 1, "track_ids": [3, 5, 8, 13, 21]] as [String: Any]
+        case ("GET", "/search/everything"):
+            let q = (param("q") ?? "light").capitalized
+            body = ["items": [
+                ["kind": "song", "place": "ytmusic", "id": "y1", "title": "\(q) Years", "subtitle": "Halvard", "duration_ms": 251_000, "cover_url": "https://i.ytimg.com/a"],
+                ["kind": "song", "place": "soundcloud", "id": "s1", "title": "\(q) (Edit)", "subtitle": "nightcrate", "duration_ms": 312_000],
+                ["kind": "song", "place": "bandcamp", "id": "b1", "title": "Under \(q)", "subtitle": "Felt Engine", "duration_ms": 198_000,
+                 "unavailable": "Bandcamp streams it only once bought"],
+                ["kind": "album", "place": "ytmusic", "id": "ya1", "title": "\(q) Sessions", "subtitle": "The Low Arches", "tracks": 9, "cover_url": "https://i.ytimg.com/b"],
+                ["kind": "album", "place": "bandcamp", "id": "ba1", "title": "No \(q) Here", "subtitle": "Ida Brenner", "tracks": 7, "cover_url": "https://f4.bcbits.com/c"],
+                ["kind": "playlist", "place": "soundcloud", "id": "sp1", "title": "\(q) & Low", "subtitle": "a mix by joe", "tracks": 24],
+            ], "notes": ["spotify": "not linked"]] as [String: Any]
+        case ("GET", "/search/album"):
+            body = ["title": "Demo Sessions", "artist": "The Low Arches", "tracks": (1...7).map { i in
+                ["kind": "song", "place": "ytmusic", "id": "t\(i)", "title": "Session \(i)", "subtitle": "The Low Arches", "duration_ms": 180_000 + i * 7_000] as [String: Any]
+            }] as [String: Any]
         case ("GET", "/search"):
             body = DemoData.search(param("q") ?? "")
         case ("GET", "/library/artists/detail"):
@@ -426,6 +441,14 @@ enum DemoScreen {
         case "artists":
             app.tab = .library
             app.router.push(.artists, on: .library)
+        case "found":
+            app.tab = .search
+            if let d = try? JSONSerialization.data(withJSONObject: ["kind": "album", "place": "ytmusic", "id": "ya1",
+                                                                     "title": "Light Sessions", "subtitle": "The Low Arches",
+                                                                     "cover_url": "https://i.ytimg.com/b"]),
+               let f: Found = try? API.decode(d) {
+                app.router.push(.found(f), on: .search)
+            }
         case "songs":
             UserDefaults.standard.set("title", forKey: "wo.songsSort")
             app.tab = .library

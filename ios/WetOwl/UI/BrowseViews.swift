@@ -701,7 +701,9 @@ struct LetterRail: View {
             }.onEnded { _ in last = nil })
         }
         .frame(width: 20)
-        .padding(.vertical, 12)
+        // (below the Play / Shuffle row, above the list's end)
+        .padding(.top, 72)
+        .padding(.bottom, 12)
         .padding(.trailing, 2)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Jump to a letter")
