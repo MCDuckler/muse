@@ -473,13 +473,14 @@ struct QueueList: View {
         if let q = player.queue {
             let history = q.history(before: player.index)
             let sections = q.sections(after: player.index)
+            VStack(spacing: 0) {
+            // The head stays put, as on the desktop: name, toggles, the queue's menu.
+            queueHeader(q)
+                .padding(.leading, 16)
+                .padding(.trailing, 8)
+                .padding(.bottom, 4)
             ScrollViewReader { proxy in
                 List {
-                    queueHeader(q)
-                        .listRowBackground(Color.clear)
-                        .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 8))
-                        .moveDisabled(true)
                     if !history.isEmpty {
                         Button {
                             withAnimation(.easeInOut(duration: 0.2)) { showHistory.toggle() }
@@ -503,8 +504,8 @@ struct QueueList: View {
                         }
                     }
                     if let t = q.track(at: player.index) {
-                        sectionTitle("Now Playing").sectionRow()
-                        row(q, player.index, t, past: false).id("now")
+                        sectionTitle("Now Playing").sectionRow().id("now")
+                        row(q, player.index, t, past: false)
                     }
                     ForEach(sections) { sec in
                         sectionTitle(title(sec.origin, q)).sectionRow()
@@ -534,6 +535,7 @@ struct QueueList: View {
                 .scrollContentBackground(.hidden)
                 .environment(\.defaultMinListRowHeight, 30)
                 .onAppear { proxy.scrollTo("now", anchor: .top) }
+            }
             }
             .alert("Save as Playlist", isPresented: $naming) {
                 TextField("Name", text: $saveName)
