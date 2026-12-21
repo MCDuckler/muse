@@ -287,5 +287,29 @@ final class JamTests: XCTestCase {
                            cursorIndex: 1)
         XCTAssertEqual(q.unshuffled(at: 1, before: keys).map { $0.id }, [1, 2, 3, 4, 5, 9])
     }
+
+    // MARK: The Library's shelves
+
+    func testAPlaylistKnowsItsFolderSortAndCover() throws {
+        let d = #"{"id": 7, "name": "Moods", "kind": "local", "items": 12, "folder_id": 3, "sort": "manual", "custom_cover": true}"#
+        let p: Playlist = try API.decode(Data(d.utf8))
+        XCTAssertEqual(p.folderId, 3)
+        XCTAssertEqual(p.sort, "manual")
+        XCTAssertTrue(p.customCover)
+        XCTAssertEqual(p.count, 12)
+        let bare: Playlist = try API.decode(Data(#"{"id": 8}"#.utf8))
+        XCTAssertNil(bare.folderId)
+        XCTAssertFalse(bare.customCover)
+    }
+
+    func testSmartListsAndFoldersDecode() throws {
+        let s: SmartList = try API.decode(Data(#"{"id": "d1990", "name": "1990s", "count": 31}"#.utf8))
+        XCTAssertEqual(s.id, "d1990")
+        XCTAssertEqual(s.blurb, "")
+        let f: PlaylistFolder = try API.decode(Data(#"{"id": 1, "name": "Moods"}"#.utf8))
+        XCTAssertEqual(f.count, 0)
+        let t: Track = try API.decode(Data(#"{"id": 3, "title": "T", "release_year": 1997}"#.utf8))
+        XCTAssertEqual(t.releaseYear, 1997)
+    }
 }
 

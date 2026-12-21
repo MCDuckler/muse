@@ -157,7 +157,7 @@ final class API: @unchecked Sendable {
 
     func data(_ method: String = "GET", _ path: String, query: [String: String] = [:],
               json: Any? = nil, form: [String: String]? = nil,
-              timeout: TimeInterval? = nil) async throws -> Data {
+              raw: Data? = nil, timeout: TimeInterval? = nil) async throws -> Data {
         guard let u = url(path, query) else { throw APIError(status: -1, message: "Bad address") }
         var r = authorized(u)
         r.httpMethod = method
@@ -165,6 +165,9 @@ final class API: @unchecked Sendable {
         if let json = json {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.httpBody = try JSONSerialization.data(withJSONObject: json)
+        } else if let raw = raw {
+            r.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+            r.httpBody = raw
         } else if let form = form {
             r.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
             r.httpBody = API.formBody(form).data(using: .utf8)

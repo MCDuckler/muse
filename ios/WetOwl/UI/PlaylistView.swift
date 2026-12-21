@@ -13,10 +13,11 @@ struct PlaylistView: View {
     @State private var error: String?
     @State private var filter = ""
     @State private var confirmKeep = false
-    @State private var renaming = false
-    @State private var newName = ""
-    @State private var confirmDelete = false
     @State private var extending = false
+    @StateObject private var ask = PlaylistAsk()
+    @State private var selecting = false
+    @State private var picked: Set<String> = []
+    @State private var suggested: [Track] = []
 
     struct PRow: Identifiable {
         let id: String
@@ -34,6 +35,16 @@ struct PlaylistView: View {
 
     private var tracks: [Track] { playlist?.tracks ?? [] }
     private var canEdit: Bool { playlist?.canEdit ?? false }
+    /// Kept in its own order: rows can be dragged.
+    private var canReorder: Bool {
+        canEdit && playlist?.sort == "manual" && filter.trimmingCharacters(in: .whitespaces).isEmpty && !selecting
+    }
+    private var pickedTracks: [Track] { rows.filter { picked.contains($0.id) }.map(\.track) }
+    /// Songs that would fit a list of one's own (not Favourites, not a station).
+    private var wantsSuggestions: Bool {
+        guard let p = playlist else { return false }
+        return p.canEdit && !p.isFavourites && !p.isStation && !p.saved
+    }
 
     var body: some View {
         List {
@@ -61,11 +72,22 @@ struct PlaylistView: View {
             }
             ForEach(shown) { row in
                 Button {
-                    player.play(tracks, from: row.index, name: playlistName, stationId: playlist?.station?.id)
+                    if selecting {
+                        if picked.contains(row.id) { picked.remove(row.id) } else { picked.insert(row.id) }
+                    } else {
+                        player.play(tracks, from: row.index, name: playlistName, stationId: playlist?.station?.id)
+                    }
                 } label: {
-                    TrackRow(track: row.track, playing: player.current?.id == row.track.id,
-                             dimmed: !player.isPlayable(row.track)) {
-                        TrackMenu(track: row.track)
+                    HStack(spacing: 10) {
+                        if selecting {
+                            Image(systemName: picked.contains(row.id) ? "checkmark.circle.fill" : "circle")
+                                .font(.system(size: 21))
+                                .foregroundColor(picked.contains(row.id) ? Theme.high : Theme.faint)
+                        }
+                        TrackRow(track: row.track, playing: player.current?.id == row.track.id,
+                                 dimmed: !player.isPlayable(row.track)) {
+                            if !selecting { TrackMenu(track: row.track) }
+                        }
                     }
                 }
                 .buttonStyle(.plain)
@@ -84,6 +106,24 @@ struct PlaylistView: View {
                     Button { player.add(row.track, next: false) } label: { Label("Queue", systemImage: "text.append") }
                         .tint(Theme.edge)
                 }
+                .moveDisabled(!canReorder)
+            }
+            .onMove { from, to in
+                guard canReorder, let f = from.first else { return }
+                // List counts the destination before the row is lifted out; the house after.
+                let dest = to > f ? to - 1 : to
+                var list = rows
+                let r = list.remove(at: f)
+                list.insert(r, at: dest)
+                rows = list.enumerated().map { i, r in PRow(id: r.id, index: i, track: r.track) }
+                Task { await store.move(in: ref.id, from: f, to: dest) }
+            }
+            if wantsSuggestions && !suggested.isEmpty && !selecting {
+                suggestionsStrip
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 18, leading: 0, bottom: 8, trailing: 0))
+                    .moveDisabled(true)
             }
             if playlist?.isStation == true, let sid = playlist?.station?.id {
                 Button {
@@ -116,17 +156,42 @@ struct PlaylistView: View {
         .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Filter")
         .refreshable { await load() }
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
-                if canEdit && playlist?.isFavourites == false {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                if playlist != nil && !rows.isEmpty {
+                    Button(selecting ? "Done" : "Select") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selecting.toggle()
+                            picked = []
+                        }
+                    }
+                }
+                if let p = playlist, !selecting {
                     Menu {
-                        Button { newName = playlistName; renaming = true } label: { Label("Rename", systemImage: "pencil") }
-                        Button(role: .destructive) { confirmDelete = true } label: { Label("Delete playlist", systemImage: "trash") }
+                        PlaylistMenuItems(playlist: p, ask: ask)
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
+                    .accessibilityLabel("The playlist")
                 }
             }
         }
+        .safeAreaInset(edge: .bottom) {
+            if selecting {
+                SelectionBar(picked: pickedTracks, removable: canEdit, onRemove: {
+                    let ids = pickedTracks.map(\.id)
+                    Task {
+                        await store.remove(ids, from: ref.id)
+                        if let p = store.details[ref.id] { set(p) }
+                    }
+                }, onDone: {
+                    selecting = false
+                    picked = []
+                })
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .playlistAsks(ask)
+        .onAppear { ask.onDeleted = { id in if id == ref.id { dismiss() } } }
         .task { await open() }
         .onChange(of: store.readyTick) { _ in
             if let p = store.details[ref.id] { set(p) }
@@ -135,28 +200,9 @@ struct PlaylistView: View {
             Button("Keep on this iPhone") { offline.keep(ref.id, name: playlistName) }
             Button("Cancel", role: .cancel) {}
         }
-        .confirmationDialog("Delete \(playlistName)? The songs stay in your library.", isPresented: $confirmDelete,
-                            titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                Task {
-                    if await store.delete(ref.id) {
-                        offline.unkeep(ref.id)
-                        dismiss()
-                    }
-                }
-            }
-        }
-        .alert("Rename", isPresented: $renaming) {
-            TextField("Name", text: $newName)
-            Button("Save") {
-                let n = newName.trimmingCharacters(in: .whitespaces)
-                guard !n.isEmpty else { return }
-                Task {
-                    await store.rename(ref.id, to: n)
-                    if let p = store.details[ref.id] { set(p) }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
+        .onChange(of: store.details[ref.id]) { p in
+            // renamed, sorted, a new cover, a song's tags put right
+            if let p = p { set(p) }
         }
     }
 
@@ -234,6 +280,53 @@ struct PlaylistView: View {
         }
     }
 
+    /// Songs from the library that would fit, each put on with its +.
+    private var suggestionsStrip: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(text: "Suggested Songs").padding(.horizontal, Theme.gutter)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(suggested) { t in
+                        VStack(alignment: .leading, spacing: 4) {
+                            ZStack(alignment: .bottomTrailing) {
+                                Button { player.play([t], name: "Now") } label: {
+                                    CoverView(url: app.api.coverURL(t, small: false), color: t.coverColor, size: 112, radius: 6)
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    Haptics.tap()
+                                    suggested.removeAll { $0.id == t.id }
+                                    Task {
+                                        if await store.setOn(ref.id, trackIds: [t.id], true) { await load() }
+                                    }
+                                } label: {
+                                    Image(systemName: "plus")
+                                        .font(.system(size: 14, weight: .bold))
+                                        .foregroundColor(Theme.ground)
+                                        .frame(width: 30, height: 30)
+                                        .background(Circle().fill(Theme.high))
+                                        .padding(6)
+                                }
+                                .accessibilityLabel("Add \(t.name)")
+                            }
+                            Text(t.name)
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundColor(Theme.text)
+                                .lineLimit(1)
+                            Text(t.artistLine)
+                                .font(.system(size: 12))
+                                .foregroundColor(Theme.muted)
+                                .lineLimit(1)
+                        }
+                        .frame(width: 112)
+                        .contextMenu { TrackMenuItems(track: t) }
+                    }
+                }
+                .padding(.horizontal, Theme.gutter)
+            }
+        }
+    }
+
     /// What is known at once (memory, disk, the kept copy), then the house.
     private func open() async {
         if playlist == nil {
@@ -251,6 +344,7 @@ struct PlaylistView: View {
             let p = try await store.refreshPlaylist(ref.id)
             set(p)
             error = nil
+            if wantsSuggestions { suggested = (try? await app.api.suggested(for: ref.id)) ?? [] }
         } catch {
             if playlist == nil { self.error = APIError.from(error).message }
         }
@@ -260,6 +354,10 @@ struct PlaylistView: View {
         playlist = p
         rows = (p.tracks ?? []).enumerated().map { i, t in
             PRow(id: "\(t.pos ?? i)-\(t.id)", index: i, track: t)
+        }
+        if DemoScreen.name == "select" && !selecting {
+            selecting = true
+            picked = Set(rows.prefix(3).map(\.id))
         }
     }
 }

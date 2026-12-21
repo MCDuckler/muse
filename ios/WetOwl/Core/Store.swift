@@ -16,6 +16,9 @@ final class Store: ObservableObject {
     @Published private(set) var playlistsError: String?
     /// Moves on when a song arrives, so open lists can redraw it as playable.
     @Published private(set) var readyTick = 0
+    /// This person's playlist folders, and the lists that fill themselves in.
+    @Published private(set) var folders: [PlaylistFolder] = []
+    @Published private(set) var smartLists: [SmartList] = []
 
     private let api: API
     private var lastRefresh = Date.distantPast
@@ -41,7 +44,8 @@ final class Store: ObservableObject {
         async let c: Void = refreshFavourites()
         async let d: Void = refreshHistory()
         async let e: Void = refreshHome()
-        _ = await (a, b, c, d, e)
+        async let f: Void = refreshShelves()
+        _ = await (a, b, c, d, e, f)
     }
 
     /// Fetch, decode off the main thread, keep the bytes for next time.
@@ -168,6 +172,109 @@ final class Store: ObservableObject {
     }
 
     // MARK: Playlists of your own
+
+    /// Folders and smart lists (the Library's other groups).
+    func refreshShelves() async {
+        async let f = try? api.folders()
+        async let l = try? api.smartLists()
+        if let v = await f { folders = v }
+        if let v = await l { smartLists = v }
+    }
+
+    private func said(_ error: Error) {
+        AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+    }
+
+    /// A house change to the Library's shelves, then the lists read again.
+    private func shelf(_ op: () async throws -> Void) async -> Bool {
+        do {
+            try await op()
+            await refreshPlaylists()
+            await refreshShelves()
+            return true
+        } catch {
+            said(error)
+            return false
+        }
+    }
+
+    func pin(_ id: Int, _ on: Bool) async {
+        if await shelf({ try await api.pinPlaylist(id, on) }) { Haptics.tap() }
+    }
+
+    func place(_ id: Int, in folder: Int?) async {
+        _ = await shelf { try await api.placePlaylist(id, folder: folder) }
+    }
+
+    /// A new folder; with [filing], that playlist put in it.
+    func createFolder(_ name: String, filing: Int? = nil) async {
+        _ = await shelf {
+            let f = try await api.createFolder(name)
+            if let p = filing { try await api.placePlaylist(p, folder: f.id) }
+        }
+    }
+
+    func renameFolder(_ id: Int, _ name: String) async {
+        _ = await shelf { try await api.renameFolder(id, name) }
+    }
+
+    func deleteFolder(_ id: Int) async {
+        _ = await shelf { try await api.deleteFolder(id) }
+    }
+
+    /// Shown in another order; the open copy is read again.
+    func sort(_ id: Int, _ sort: String) async {
+        do {
+            try await api.sortPlaylist(id, sort)
+            _ = try? await refreshPlaylist(id)
+            await refreshPlaylists()
+        } catch { said(error) }
+    }
+
+    func setCover(_ id: Int, image: Data?) async {
+        do {
+            if let d = image { try await api.setPlaylistCover(id, image: d) } else { try await api.clearPlaylistCover(id) }
+            _ = try? await refreshPlaylist(id)
+            await refreshPlaylists()
+            AppModel.shared.say(image == nil ? "The drawn cover is back" : "New cover", icon: "photo")
+        } catch { said(error) }
+    }
+
+    /// A drag in a playlist in its own order.
+    func move(in id: Int, from: Int, to: Int) async {
+        do {
+            try await api.movePlaylistItem(id, from: from, to: to)
+            _ = try? await refreshPlaylist(id)
+        } catch {
+            said(error)
+            _ = try? await refreshPlaylist(id)
+        }
+    }
+
+    /// The songs the house has not got yet, fetched.
+    func fetchMissing(_ id: Int) async {
+        do {
+            let n = try await api.fetchPlaylist(id)
+            AppModel.shared.say(n > 0 ? "Fetching \(n) song\(n == 1 ? "" : "s")" : "Every song is here already",
+                                icon: "arrow.down")
+        } catch { said(error) }
+    }
+
+    /// A song's tags put right; every open copy of it redrawn.
+    func edited(_ t: Track) {
+        for (id, var p) in details {
+            guard var list = p.tracks, list.contains(where: { $0.id == t.id }) else { continue }
+            for i in list.indices where list[i].id == t.id {
+                var n = t
+                n.pos = list[i].pos
+                n.itemId = list[i].itemId
+                list[i] = n
+            }
+            p.tracks = list
+            details[id] = p
+        }
+        readyTick += 1
+    }
 
     func createPlaylist(_ name: String) async -> Int? {
         do {

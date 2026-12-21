@@ -60,6 +60,9 @@ struct Shell: View {
             NowPlayingView(mode: DemoScreen.name == "queue" ? .queue : (DemoScreen.name == "lyrics" ? .lyrics : .cover))
                 .models(app)
         }
+        .sheet(item: Binding(get: { app.nowPlayingOpen ? nil : app.editing }, set: { app.editing = $0 })) { t in
+            EditDetailsSheet(track: t).models(app)
+        }
         .sheet(item: Binding(get: { app.nowPlayingOpen ? nil : app.adding }, set: { app.adding = $0 })) { b in
             AddToPlaylistSheet(batch: b).models(app)
         }
@@ -87,6 +90,7 @@ struct RouteView: View {
         case .artists: ArtistsList()
         case .albums: AlbumsGrid()
         case .songs: SongsList()
+        case let .smart(id, name): SmartListView(id: id, name: name)
         }
     }
 }

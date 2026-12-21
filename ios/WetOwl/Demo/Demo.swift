@@ -25,6 +25,16 @@ struct DemoTransport: Transport {
             body = ["key": "demo", "expires_at": 4_000_000_000] as [String: Any]
         case ("GET", "/playlists"):
             body = DemoData.playlists.map { $0.summary }
+        case ("GET", "/playlist-folders"):
+            body = ["items": [["id": 1, "name": "Moods", "count": 2]]] as [String: Any]
+        case ("GET", "/library/smart"):
+            body = ["lists": [["id": "never", "name": "Never Played", "blurb": "here, never on", "count": 42],
+                              ["id": "lost", "name": "Loved and Lost", "blurb": "hearted, gone quiet", "count": 17]],
+                    "decades": [["id": "d1990", "name": "1990s", "blurb": "", "count": 31]]] as [String: Any]
+        case ("GET", _) where path.hasPrefix("/library/smart/"):
+            body = ["items": Array(DemoData.tracks.prefix(14))] as [String: Any]
+        case ("GET", _) where path.hasPrefix("/playlists/") && path.hasSuffix("/suggested"):
+            body = ["items": Array(DemoData.tracks.suffix(6))] as [String: Any]
         case ("GET", _) where path.hasPrefix("/playlists/"):
             let id = Int(path.split(separator: "/").last ?? "") ?? 1
             body = DemoData.playlist(id)
@@ -128,8 +138,11 @@ enum DemoData {
         let kind: String
         let range: Range<Int>
         var summary: [String: Any] {
-            let d: [String: Any] = ["id": id, "name": name, "kind": kind, "items": range.count, "cover_url": "/playlists/\(id)/cover",
-             "cover_version": "p\(id)", "pinned": id == 2, "saved": false, "waiting": 0]
+            var d: [String: Any] = ["id": id, "name": name, "kind": kind, "items": range.count, "cover_url": "/playlists/\(id)/cover",
+             "cover_version": "p\(id)", "pinned": id == 2, "saved": false, "waiting": 0,
+             "sort": id == 2 ? "manual" : "added_desc", "last_opened_at": "2026-12-\(10 + id)T20:00:00Z"]
+            // two of them filed in the demo's folder
+            if id == 6 || id == 7 { d["folder_id"] = 1 }
             return d
         }
     }
@@ -396,6 +409,17 @@ enum DemoScreen {
         case "artists":
             app.tab = .library
             app.router.push(.artists, on: .library)
+        case "smart":
+            app.tab = .library
+            app.router.push(.smart(id: "lost", name: "Loved and Lost"), on: .library)
+        case "covers":
+            UserDefaults.standard.set(true, forKey: "wo.playlistsCovers")
+            app.tab = .library
+        case "select":
+            app.tab = .library
+            app.router.push(.playlist(PlaylistRef(id: 2, name: "Late night drives")), on: .library)
+        case "editdetails":
+            app.editing = app.player.current
         case "addto":
             if let t = app.player.current { app.adding = TrackBatch(tracks: [t]) }
         case "jam", "jamguest", "jamjoin":

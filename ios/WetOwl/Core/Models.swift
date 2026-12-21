@@ -61,10 +61,11 @@ struct Track: Codable, Identifiable, Hashable {
     var origin: String?
     // In the history
     var lastPlayed: String?
+    var releaseYear: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, title, displayTitle, artists, album, durationMs, state, coverUrl, coverColor,
-             coverVersion, streamUrl, gainDb, bytes, failReason, pos, itemId, origin, lastPlayed
+             coverVersion, streamUrl, gainDb, bytes, failReason, pos, itemId, origin, lastPlayed, releaseYear
     }
 
     init(id: Int, title: String, artists: [String], album: String? = nil, durationMs: Int? = nil,
@@ -101,6 +102,7 @@ struct Track: Codable, Identifiable, Hashable {
         itemId = c.opt(Int.self, .itemId)
         origin = c.opt(String.self, .origin)
         lastPlayed = c.opt(String.self, .lastPlayed)
+        releaseYear = c.opt(Int.self, .releaseYear)
     }
 
     /// The title without the artist's name or "(Official Video)" glued onto it.
@@ -145,9 +147,16 @@ struct Playlist: Decodable, Identifiable, Hashable {
     var station: StationRef?
     var lastOpenedAt: String?
     var editable: Bool?
+    /// The folder it is filed in (this person's).
+    var folderId: Int?
+    /// The order it is shown in (the house's sort name).
+    var sort: String?
+    /// A picture of its owner's rather than the drawn one.
+    var customCover: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, name, kind, items, coverUrl, coverVersion, pinned, saved, ownerName, waiting, station, lastOpenedAt, editable
+        case folderId, sort, customCover
     }
 
     init(from decoder: Decoder) throws {
@@ -174,6 +183,9 @@ struct Playlist: Decodable, Identifiable, Hashable {
         station = c.opt(StationRef.self, .station)
         lastOpenedAt = c.opt(String.self, .lastOpenedAt)
         editable = c.opt(Bool.self, .editable)
+        folderId = c.opt(Int.self, .folderId)
+        sort = c.opt(String.self, .sort)
+        customCover = c.opt(Bool.self, .customCover) ?? false
     }
 
     var isFavourites: Bool { kind == "favourites" }

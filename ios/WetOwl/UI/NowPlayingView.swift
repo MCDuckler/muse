@@ -56,6 +56,9 @@ struct NowPlayingView: View {
         }
         .preferredColorScheme(.dark)
         .sheet(isPresented: $showDevices) { DevicesSheet().models(app) }
+        .sheet(item: Binding(get: { app.nowPlayingOpen ? app.editing : nil }, set: { app.editing = $0 })) { t in
+            EditDetailsSheet(track: t).models(app)
+        }
         .sheet(item: Binding(get: { app.nowPlayingOpen ? app.adding : nil }, set: { app.adding = $0 })) { b in
             AddToPlaylistSheet(batch: b).models(app)
         }

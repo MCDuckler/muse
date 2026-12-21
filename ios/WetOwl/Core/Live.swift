@@ -11,6 +11,8 @@ enum Route: Hashable {
     case artists
     case albums
     case songs
+    /// A list that fills itself in (its id on the house, its name).
+    case smart(id: String, name: String)
 }
 
 /// Each tab's navigation, so anything (the player sheet, a menu) can open a page.

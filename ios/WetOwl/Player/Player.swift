@@ -1001,6 +1001,39 @@ final class Player: ObservableObject {
     }
 
     /// Play next / add to the end.
+    /// Several songs (a playlist, an album, a picked few) put next or on the end, in
+    /// their order. Nothing playing: they play as their own list.
+    func addAll(_ tracks: [Track], next: Bool, name: String = "Now") {
+        let list = tracks.filter { $0.id > 0 }
+        guard !list.isEmpty else { return }
+        if list.count == 1 { add(list[0], next: next); return }
+        guard let q = queue, q.id > 0 else {
+            play(list, name: name)
+            return
+        }
+        Haptics.tap()
+        var local = q
+        local.insert(list, at: next ? index + 1 : local.windowFrom + local.items.count)
+        if !local.isWindowed || next { queue = local; prepareNext() }
+        AppModel.shared.say(next ? "\(list.count) songs play next" : "\(list.count) songs added to the queue",
+                            icon: next ? "text.insert" : "text.append")
+        let id = q.id
+        let i = index
+        let ms = Int(clock.elapsed * 1000)
+        let guest = asGuest
+        enqueue { [weak self] in
+            guard let self = self else { return }
+            do {
+                if next && !guest { try? await self.api.setCursor(id, index: i, positionMs: ms) }
+                let state = try await self.api.addToQueue(id, trackIds: list.map(\.id), next: next)
+                guard self.queue?.id == id else { return }
+                self.adopt(state)
+            } catch {
+                AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+            }
+        }
+    }
+
     func add(_ t: Track, next: Bool) {
         guard let q = queue, q.id > 0 else {
             if isPlayable(t) { play([t], name: "Now") } else { AppModel.shared.say("Getting it…", icon: "arrow.down") }

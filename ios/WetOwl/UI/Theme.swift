@@ -242,6 +242,9 @@ struct TrackMenuItems: View {
                 Label("Start a station", systemImage: "dot.radiowaves.left.and.right")
             }
         }
+        Section {
+            Button { app.editing = track } label: { Label("Edit Details…", systemImage: "pencil") }
+        }
         Button(role: .destructive) { app.player.notForMe(track) } label: {
             Label("Not for me", systemImage: "hand.thumbsdown")
         }

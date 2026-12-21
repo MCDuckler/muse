@@ -27,6 +27,8 @@ final class AppModel: ObservableObject {
     @Published var tab: Tab = .home
     /// Songs waiting for the "which playlist?" sheet.
     @Published var adding: TrackBatch?
+    /// A song whose tags are being put right (Edit Details).
+    @Published var editing: Track?
 
     enum Tab: Hashable { case home, search, library }
 
