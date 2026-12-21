@@ -143,7 +143,6 @@ struct ArtistDetail: Decodable {
             image = c.opt(String.self, .image)
             fans = c.opt(Int.self, .fans)
             unavailable = c.opt(String.self, .unavailable)
-            remoteId = c.opt(String.self, .remoteId)
         }
     }
 
@@ -197,7 +196,6 @@ struct ArtistDetail: Decodable {
             cover = c.opt(String.self, .cover)
             durationMs = c.opt(Int.self, .durationMs)
             track = c.opt(Track.self, .track)
-            remoteId = c.opt(String.self, .remoteId)
         }
     }
 
@@ -237,6 +235,7 @@ struct AlbumDetail: Decodable {
             releaseDate = c.opt(String.self, .releaseDate)
             recordType = c.opt(String.self, .recordType)
             unavailable = c.opt(String.self, .unavailable)
+            remoteId = c.opt(String.self, .remoteId)
         }
     }
 
@@ -260,6 +259,7 @@ struct AlbumDetail: Decodable {
             artists = (c.opt([String?].self, .artists) ?? []).compactMap { $0 }
             durationMs = c.opt(Int.self, .durationMs)
             track = c.opt(Track.self, .track)
+            remoteId = c.opt(String.self, .remoteId)
         }
     }
 
