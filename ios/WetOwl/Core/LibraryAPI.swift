@@ -174,4 +174,15 @@ extension API {
         let i: I = try await get("\(path)/index", query: ["sort": sort, "ready_only": "true"])
         return i.letters
     }
+
+    /// The parts of a record the house has not got, fetched: (queued, not matched).
+    func fillAlbum(album: String?, artist: String?, remoteId: String?) async throws -> (queued: Int, unmatched: Int) {
+        var body: [String: Any] = [:]
+        if let a = album { body["album"] = a }
+        if let a = artist { body["artist"] = a }
+        if let r = remoteId { body["remote_id"] = r }
+        let d = try await data("POST", "/library/albums/fill", json: body, timeout: 120)
+        let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+        return (o?["queued"] as? Int ?? 0, o?["not_matched"] as? Int ?? 0)
+    }
 }

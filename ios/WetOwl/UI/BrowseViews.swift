@@ -224,6 +224,7 @@ struct AlbumView: View {
     @EnvironmentObject private var player: Player
     @State private var detail: AlbumDetail?
     @State private var error: String?
+    @State private var filling = false
 
     private var title: String { detail?.album.name ?? ref.name ?? "Record" }
     private var artist: String? { detail?.album.artist ?? ref.artist }
@@ -246,6 +247,22 @@ struct AlbumView: View {
                     .contextMenu {
                         if let t = row.track { TrackMenuItems(track: t) }
                     }
+                }
+                let missing = d.tracks.filter { $0.track == nil && $0.remoteId != nil }.count
+                if missing > 0 && d.album.remoteId != nil {
+                    Button { fill(d) } label: {
+                        HStack {
+                            Spacer()
+                            if filling { ProgressView().tint(Theme.muted) }
+                            Text(filling ? "Asking for them…" : "Get the \(missing) Missing Song\(missing == 1 ? "" : "s")")
+                            Spacer()
+                        }
+                    }
+                    .buttonStyle(PillButton(filled: false))
+                    .disabled(filling)
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+                    .padding(.vertical, 10)
                 }
                 if !d.extra.isEmpty {
                     Section {
@@ -284,6 +301,23 @@ struct AlbumView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
+    }
+
+    /// The record's missing songs fetched to the house (each matched as an import is).
+    private func fill(_ d: AlbumDetail) {
+        filling = true
+        Task {
+            do {
+                let r = try await app.api.fillAlbum(album: ref.name ?? d.album.name, artist: artist, remoteId: d.album.remoteId)
+                var said = "Fetching \(r.queued) song\(r.queued == 1 ? "" : "s")"
+                if r.unmatched > 0 { said += " · \(r.unmatched) not found" }
+                AppModel.shared.say(said, icon: "arrow.down")
+                await load()
+            } catch {
+                AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+            }
+            filling = false
+        }
     }
 
     private var coverURL: URL? {
@@ -420,6 +454,20 @@ final class Pager<Item: Decodable & Identifiable>: ObservableObject {
             total = p.total
         }
     }
+
+    /// Pages read on until row [n] is here (a letter of the rail tapped far down).
+    func load(through n: Int) async {
+        // one reader at a time, or two would append the same page
+        while loading { try? await Task.sleep(nanoseconds: 50_000_000) }
+        let g = generation
+        loading = true
+        defer { if g == generation { loading = false } }
+        while items.count <= n, !done, g == generation, !Task.isCancelled {
+            guard let p = try? await fetch(items.count), g == generation, !p.items.isEmpty else { return }
+            items += p.items
+            total = p.total
+        }
+    }
 }
 
 struct ArtistsList: View {
@@ -543,44 +591,120 @@ struct SongsList: View {
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var player: Player
     @StateObject private var pager = Pager<Track>(fetch: { _ in Page<Track>.empty })
+    @AppStorage("wo.songsSort") private var sort = "added"
+    @State private var letters: [LetterMark] = []
+    @State private var jumping: String?
+    @State private var jump: Task<Void, Never>?
+
+    private static let sorts: [(key: String, label: String)] = [
+        ("added", "Recently Added"), ("title", "Title"), ("artist", "Artist"), ("album", "Album"),
+    ]
 
     var body: some View {
-        List {
-            PlayShuffleRow(enabled: !pager.items.isEmpty) {
-                player.play(pager.items, name: "Songs")
-            } shuffle: {
-                player.play(pager.items, name: "Songs", shuffle: true)
-            } extra: {
-                EmptyView()
+        ScrollViewReader { proxy in
+            List {
+                PlayShuffleRow(enabled: !pager.items.isEmpty) {
+                    player.play(pager.items, name: "Songs")
+                } shuffle: {
+                    player.play(pager.items, name: "Songs", shuffle: true)
+                } extra: {
+                    EmptyView()
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 8, leading: Theme.gutter, bottom: 8, trailing: Theme.gutter))
+                ForEach(Array(pager.items.enumerated()), id: \.offset) { i, t in
+                    Button { player.play(pager.items, from: i, name: "Songs") } label: {
+                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t)) {
+                            TrackMenu(track: t)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .rowStyle()
+                    .padding(.trailing, letters.isEmpty ? 0 : 14)
+                    .contextMenu { TrackMenuItems(track: t) }
+                    .task { await pager.more(after: t) }
+                }
+                ListFooter(loading: pager.loading, empty: pager.items.isEmpty, error: pager.error, emptyText: "No songs yet")
             }
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 8, leading: Theme.gutter, bottom: 8, trailing: Theme.gutter))
-            ForEach(Array(pager.items.enumerated()), id: \.offset) { i, t in
-                Button { player.play(pager.items, from: i, name: "Songs") } label: {
-                    TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t)) {
-                        TrackMenu(track: t)
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .background(Theme.ground)
+            .overlay(alignment: .trailing) {
+                if !letters.isEmpty {
+                    LetterRail(letters: letters, current: jumping) { l in
+                        jumping = l.letter
+                        jump?.cancel()
+                        jump = Task {
+                            await pager.load(through: l.offset)
+                            guard !Task.isCancelled else { return }
+                            proxy.scrollTo(l.offset, anchor: .top)
+                            jumping = nil
+                        }
                     }
                 }
-                .buttonStyle(.plain)
-                .rowStyle()
-                .contextMenu { TrackMenuItems(track: t) }
-                .task { await pager.more(after: t) }
             }
-            ListFooter(loading: pager.loading, empty: pager.items.isEmpty, error: pager.error, emptyText: "No songs yet")
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .background(Theme.ground)
         .navigationTitle(pager.total > 0 ? "\(pager.total.formatted()) songs" : "Songs")
         .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await pager.reload() }
-        .task {
-            guard pager.items.isEmpty else { return }
-            let api = app.api
-            pager.replaceFetch { offset in try await api.librarySongs(offset: offset) }
-            await pager.reload()
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Picker("Sort", selection: $sort) {
+                        ForEach(Self.sorts, id: \.key) { Text($0.label).tag($0.key) }
+                    }
+                } label: { Image(systemName: "arrow.up.arrow.down.circle") }
+                .accessibilityLabel("Sort")
+            }
         }
+        .refreshable { await start() }
+        .task { if pager.items.isEmpty { await start() } }
+        .onChange(of: sort) { _ in Task { await start() } }
+    }
+
+    private func start() async {
+        let api = app.api
+        let order = sort
+        pager.replaceFetch { offset in try await api.librarySongs(offset: offset, sort: order) }
+        letters = []
+        async let marks = order == "added" ? [] : ((try? await api.letters("/library/tracks", sort: order)) ?? [])
+        await pager.reload()
+        letters = await marks
+    }
+}
+
+/// The A–Z down the side of a long list: a letter tapped (or slid over) jumps there.
+struct LetterRail: View {
+    let letters: [LetterMark]
+    var current: String?
+    let jump: (LetterMark) -> Void
+    @State private var last: String?
+
+    var body: some View {
+        GeometryReader { g in
+            let step = g.size.height / CGFloat(max(letters.count, 1))
+            VStack(spacing: 0) {
+                ForEach(letters) { l in
+                    Text(l.letter)
+                        .font(.system(size: min(11, step * 0.8), weight: .bold))
+                        .foregroundColor(l.letter == current ? Theme.high : Theme.muted)
+                        .frame(width: 20, height: step)
+                }
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let i = Int(v.location.y / max(step, 1))
+                guard letters.indices.contains(i), letters[i].letter != last else { return }
+                last = letters[i].letter
+                Haptics.tap()
+                jump(letters[i])
+            }.onEnded { _ in last = nil })
+        }
+        .frame(width: 20)
+        .padding(.vertical, 12)
+        .padding(.trailing, 2)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Jump to a letter")
     }
 }
 

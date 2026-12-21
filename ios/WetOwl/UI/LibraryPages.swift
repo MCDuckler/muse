@@ -17,11 +17,11 @@ struct EditDetailsSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Title", text: $title)
-                    TextField("Artists, with commas between", text: $artists)
+                    field("Title", $title, hint: "Title")
+                    field("Artists", $artists, hint: "With commas between")
                         .textInputAutocapitalization(.words)
-                    TextField("Record", text: $album)
-                    TextField("Year", text: $year)
+                    field("Record", $album, hint: "None")
+                    field("Year", $year, hint: "Unknown")
                         .keyboardType(.numberPad)
                 } footer: {
                     if let p = problem {
@@ -48,6 +48,16 @@ struct EditDetailsSheet: View {
             artists = track.artists.joined(separator: ", ")
             album = track.album ?? ""
             year = track.releaseYear.map(String.init) ?? ""
+        }
+    }
+
+    private func field(_ label: String, _ text: Binding<String>, hint: String) -> some View {
+        HStack(spacing: 12) {
+            Text(label)
+                .font(.system(size: 15))
+                .foregroundColor(Theme.muted)
+                .frame(width: 64, alignment: .leading)
+            TextField(hint, text: text)
         }
     }
 

@@ -143,6 +143,7 @@ struct ArtistDetail: Decodable {
             image = c.opt(String.self, .image)
             fans = c.opt(Int.self, .fans)
             unavailable = c.opt(String.self, .unavailable)
+            remoteId = c.opt(String.self, .remoteId)
         }
     }
 
@@ -196,6 +197,7 @@ struct ArtistDetail: Decodable {
             cover = c.opt(String.self, .cover)
             durationMs = c.opt(Int.self, .durationMs)
             track = c.opt(Track.self, .track)
+            remoteId = c.opt(String.self, .remoteId)
         }
     }
 
@@ -223,8 +225,9 @@ struct AlbumDetail: Decodable {
         var releaseDate: String?
         var recordType: String?
         var unavailable: String?
+        var remoteId: String?
 
-        enum CodingKeys: String, CodingKey { case name, releaseName, artist, cover, releaseDate, recordType, unavailable }
+        enum CodingKeys: String, CodingKey { case name, releaseName, artist, cover, releaseDate, recordType, unavailable, remoteId }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -244,10 +247,11 @@ struct AlbumDetail: Decodable {
         var artists: [String]
         var durationMs: Int?
         var track: Track?
+        var remoteId: String?
 
         var id: Int { pos }
 
-        enum CodingKeys: String, CodingKey { case pos, title, artists, durationMs, track }
+        enum CodingKeys: String, CodingKey { case pos, title, artists, durationMs, track, remoteId }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -369,8 +373,12 @@ extension API {
         return try await get("/library/albums", query: query)
     }
 
-    func librarySongs(offset: Int) async throws -> Page<Track> {
-        try await get("/library/tracks", query: ["offset": String(offset), "limit": "200", "sort": "added"])
+    /// The library's songs in `sort` order (added, title, artist, album). The lettered
+    /// orders hold only songs the house has, so their offsets match `letters`.
+    func librarySongs(offset: Int, sort: String = "added") async throws -> Page<Track> {
+        var q = ["offset": String(offset), "limit": "200", "sort": sort]
+        if sort != "added" { q["ready_only"] = "true" }
+        return try await get("/library/tracks", query: q)
     }
 
     /// A playlist the house writes from a song, a record or an act.

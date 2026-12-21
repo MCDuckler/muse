@@ -54,6 +54,8 @@ struct DemoTransport: Transport {
             body = DemoData.artistDetail(param("artist") ?? "Mira Holt")
         case ("GET", "/library/albums/detail"):
             body = DemoData.albumDetail(param("album") ?? "Demo Record 1")
+        case ("GET", "/library/tracks/index"):
+            body = ["letters": DemoData.letters] as [String: Any]
         case ("GET", "/library/tracks"):
             body = ["items": DemoData.tracks, "total": DemoData.tracks.count] as [String: Any]
         case ("GET", "/library/albums"):
@@ -250,12 +252,27 @@ enum DemoData {
             rows.append(["pos": i * 2 + 1, "title": t["title"] ?? "", "artists": t["artists"] ?? [String](),
                          "duration_ms": t["duration_ms"] ?? 0, "track": t] as [String: Any])
             rows.append(["pos": i * 2 + 2, "title": "Interlude \(i + 1)", "artists": t["artists"] ?? [String](),
-                         "duration_ms": 94_000] as [String: Any])
+                         "duration_ms": 94_000, "remote_id": "r\(i)"] as [String: Any])
         }
         let album: [String: Any] = ["name": name, "artist": (here.first?["artists"] as? [String])?.first ?? "Various",
                                     "cover": "https://cdn-images.dzcdn.net/album/\(name.count)",
-                                    "release_date": "2023-05-12", "record_type": "album"]
+                                    "release_date": "2023-05-12", "record_type": "album", "remote_id": "a\(name.count)"]
         return ["album": album, "tracks": rows, "extra": [[String: Any]](), "missing": here.count]
+    }
+
+    /// Where each letter starts among the demo songs ordered by title.
+    static var letters: [[String: Any]] {
+        let titles = tracks.compactMap { $0["title"] as? String }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+        var out: [[String: Any]] = []
+        for (i, t) in titles.enumerated() {
+            let l = String(t.prefix(1)).uppercased()
+            if let last = out.last, last["letter"] as? String == l {
+                out[out.count - 1]["count"] = (last["count"] as? Int ?? 0) + 1
+            } else {
+                out.append(["letter": l, "offset": i, "count": 1])
+            }
+        }
+        return out
     }
 
     static var albums: [String: Any] {
@@ -409,6 +426,10 @@ enum DemoScreen {
         case "artists":
             app.tab = .library
             app.router.push(.artists, on: .library)
+        case "songs":
+            UserDefaults.standard.set("title", forKey: "wo.songsSort")
+            app.tab = .library
+            app.router.push(.songs, on: .library)
         case "smart":
             app.tab = .library
             app.router.push(.smart(id: "lost", name: "Loved and Lost"), on: .library)
