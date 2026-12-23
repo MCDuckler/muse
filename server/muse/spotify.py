@@ -299,6 +299,27 @@ def playlists(cfg, user_id: int) -> list[dict]:
         "owner": "you",
         "image": None,
     }]
+    out += my_playlists(cfg, user_id)
+
+    # Shazam's own list, straight after Liked Songs.
+    #
+    # Matched on the word rather than on the exact title: Spotify names it in the
+    # account's own language — this one has both "My Shazam Tracks" and "Meine
+    # Shazam-Titel" — and the brand is the one part that is never translated.
+    liked_first, shazam, rest = out[:1], [], []
+    for entry in out[1:]:
+        if "shazam" in entry["name"].lower():
+            entry["shazam"] = True
+            shazam.append(entry)
+        else:
+            rest.append(entry)
+    return liked_first + shazam + rest
+
+
+def my_playlists(cfg, user_id: int) -> list[dict]:
+    """The playlists this person has there, theirs and those they follow, in their order.
+    `snapshot` is a list's version: the same one, the same songs."""
+    out: list[dict] = []
     url, params = "/me/playlists", {"limit": 50}
     while url:
         page = _get(cfg, user_id, url, **params)
@@ -317,22 +338,12 @@ def playlists(cfg, user_id: int) -> list[dict]:
                 "count": total,
                 "owner": (p.get("owner") or {}).get("display_name"),
                 "image": images[0]["url"] if images else None,
+                "owner_id": (p.get("owner") or {}).get("id"),
+                "collaborative": bool(p.get("collaborative")),
+                "snapshot": p.get("snapshot_id"),
             })
         url, params = page.get("next"), {}
-
-    # Shazam's own list, straight after Liked Songs.
-    #
-    # Matched on the word rather than on the exact title: Spotify names it in the
-    # account's own language — this one has both "My Shazam Tracks" and "Meine
-    # Shazam-Titel" — and the brand is the one part that is never translated.
-    liked_first, shazam, rest = out[:1], [], []
-    for entry in out[1:]:
-        if "shazam" in entry["name"].lower():
-            entry["shazam"] = True
-            shazam.append(entry)
-        else:
-            rest.append(entry)
-    return liked_first + shazam + rest
+    return out
 
 
 def playlist(cfg, user_id: int, remote_id: str) -> dict:
@@ -394,9 +405,32 @@ def saved_tracks(cfg, user_id: int, offset: int = 0,
     return out, None
 
 
-def liked_total(cfg, user_id: int) -> int | None:
-    """How many songs are hearted there, songs or not."""
-    return _get(cfg, user_id, "/me/tracks", limit=1).get("total")
+def liked_head(cfg, user_id: int) -> tuple[int | None, str | None]:
+    """How many songs are hearted there, and the newest of them: together, whether the
+    list is still the one read last."""
+    page = _get(cfg, user_id, "/me/tracks", limit=1)
+    entry = (page.get("items") or [None])[0] or {}
+    item = entry.get("track") or {}
+    return page.get("total"), item.get("id") or item.get("uri")
+
+
+def saved_albums(cfg, user_id: int) -> list[dict]:
+    """The records saved there, the last saved first."""
+    out: list[dict] = []
+    url, params = "/me/albums", {"limit": 50}
+    while url:
+        page = _get(cfg, user_id, url, **params)
+        for entry in page.get("items", []):
+            a = (entry or {}).get("album") or {}
+            if not a.get("id") or not a.get("name"):
+                continue
+            out.append({"remote_id": a["id"], "title": a["name"],
+                        "artists": [x["name"] for x in a.get("artists") or [] if x.get("name")],
+                        "cover": ((a.get("images") or [{}])[0] or {}).get("url"),
+                        "release_date": a.get("release_date"),
+                        "tracks": a.get("total_tracks"), "added_at": entry.get("added_at")})
+        url, params = page.get("next"), {}
+    return out
 
 
 def followed_artists(cfg, user_id: int, limit: int = 50) -> list[dict]:
@@ -415,7 +449,7 @@ def followed_artists(cfg, user_id: int, limit: int = 50) -> list[dict]:
         page = (_get(cfg, user_id, "/me/following", **params) or {}).get("artists") or {}
         for a in page.get("items") or []:
             if a.get("name"):
-                out.append({"name": a["name"], "image": (a.get("images") or [{}])[0].get("url")})
+                out.append({"remote_id": a.get("id"), "name": a["name"], "image": (a.get("images") or [{}])[0].get("url")})
         after = (page.get("cursors") or {}).get("after")
         if not after or not page.get("items"):
             return out

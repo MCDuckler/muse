@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, Response
 from psycopg.types.json import Json
 
 from . import (catalog, db, images, jam, jobs, match, playlist_art, recommend, removal,
-               stations, ytm)
+               services, stations, ytm)
 from .deps import cfg, current_user, user_or_key
 
 router = APIRouter()
@@ -139,6 +139,7 @@ def list_playlists(user: dict = Depends(current_user)):
     drawn = playlist_art.signatures([r for r in rows if not r.get("cover_sig")])
     return [{**with_cover(r, drawn.get(r["id"])), "saved": bool(r["saved"]),
              "owner_name": r["owner_name"],
+             "source": services.source_of(r),
              "open_edit": bool(r.get("open_edit")),
              "auto_split": bool(r.get("auto_split")),
              "folder_id": r.get("folder_id"),
@@ -676,7 +677,14 @@ def get_playlist(playlist_id: int, user: dict = Depends(current_user)):
     saved = db.one(
         "select 1 from playlist_saves where user_id=%s and playlist_id=%s",
         (user["id"], playlist_id))
+    missing = db.all_(
+        """select pos, remote_id, title, artists, reason from playlist_unmatched
+            where playlist_id=%s order by pos""", (playlist_id,)) if unmatched else []
     return {**with_cover(p),
+            "source": services.source_of(p),
+            # The songs that are on it and are not here: each by name, where it stands in
+            # the list (over there, where it comes from a service), and why.
+            "missing": missing,
             "station": stations.by_playlist(playlist_id) if p["kind"] == stations.KIND else None,
             "unmatched": unmatched,
             "mine": p["owner_id"] == user["id"],

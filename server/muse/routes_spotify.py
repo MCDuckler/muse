@@ -16,7 +16,7 @@ import secrets
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 
-from . import catalog, db, jobs, match, playlist_covers, spotify, sync, ytm
+from . import catalog, db, jobs, match, playlist_covers, services, spotify, sync, ytm
 from .deps import cfg, current_user
 
 log = logging.getLogger("muse.spotify")
@@ -103,11 +103,20 @@ def callback(code: str | None = None, state: str | None = None,
 
 
 @router.delete("/account")
-def unlink(user: dict = Depends(current_user)):
+def unlink(lists: str = "remove", user: dict = Depends(current_user)):
+    """`lists=keep` leaves its playlists here as ordinary ones, with no way back to where
+    they came from; otherwise they go with the account."""
+    if lists not in ("keep", "remove"):
+        raise HTTPException(400, "lists: keep or remove")
     spotify.unlink(user["id"])
-    # The mirrors are meaningless without the account they came from.
-    db.run("delete from playlists where owner_id=%s and kind='spotify'", (user["id"],))
-    return {"unlinked": True}
+    services.forget(user["id"])
+    if lists == "keep":
+        db.run("""update playlists set kind='local', remote_id=null, sync_mode='off',
+                         source_name=null, last_error=null
+                   where owner_id=%s and kind='spotify'""", (user["id"],))
+    else:
+        db.run("delete from playlists where owner_id=%s and kind='spotify'", (user["id"],))
+    return {"unlinked": True, "lists": lists}
 
 
 @router.get("/playlists")
@@ -202,6 +211,22 @@ def _queue_mirrors(user: dict, remote_ids: list[str], names: dict | None = None,
 
 
 def run_mirror_job(payload: dict) -> dict:
+    """A `mirror` job, and what to do when the answer is no: a sign-in that has ended or a
+    list that may not be read says so on the list, and is not asked for twice more."""
+    try:
+        return _run_mirror(payload)
+    except (spotify.NotLinked, spotify.NotAllowed, spotify.NotConfigured) as e:
+        db.run("""update playlists set last_error=%s
+                   where owner_id=%s and kind='spotify' and remote_id=%s""",
+               (str(e), int(payload["user_id"]), payload["remote_id"]))
+        # Not tried at every check either, until the list changes again.
+        if payload.get("snapshot") and isinstance(e, spotify.NotAllowed):
+            services.read_done(int(payload["user_id"]), payload["remote_id"],
+                               payload["snapshot"])
+        return {"refused": str(e)}
+
+
+def _run_mirror(payload: dict) -> dict:
     """What the worker runs for a `mirror` job.
 
     Liked Songs can be twelve thousand tracks, which Spotify will not serve in one
@@ -212,14 +237,18 @@ def run_mirror_job(payload: dict) -> dict:
     remote_id = payload["remote_id"]
     if remote_id != spotify.LIKED:
         try:
-            return _mirror(user_id, {
+            out = _mirror(user_id, {
                 "remote_id": remote_id,
+                "image": payload.get("image"),
                 # A playlist row cannot have no name, and a queued mirror does not
                 # always carry one — a request that only had the id would fail on the
                 # insert, three times, and be written off as broken.
                 "name": (payload.get("name") or "").strip() or remote_id,
                 "owner": payload.get("owner"),
                 "count": payload.get("count")})
+            if payload.get("snapshot"):
+                services.read_done(user_id, remote_id, payload["snapshot"])
+            return out
         except spotify.SpotifyBusy:
             jobs.enqueue("mirror", payload, priority=jobs.PRIORITY_BULK,
                          delay_seconds=RATE_LIMIT_WAIT)
@@ -243,8 +272,8 @@ def run_mirror_job(payload: dict) -> dict:
     if offset == 0 or not payload.get("run"):
         # (one carrying on from before runs had names has not seen the start of the list:
         # no total, and so nothing is taken off by it)
-        payload = {**payload, "run": secrets.token_hex(8),
-                   "total": _liked_total(user_id) if offset == 0 else None}
+        total, head = _liked_head(user_id) if offset == 0 else (None, None)
+        payload = {**payload, "run": secrets.token_hex(8), "total": total, "head": head}
     added = _take_run(playlist_id, payload["run"], offset, items,
                       batch_id=f"spotify:{spotify.LIKED}",
                       batch_label="Spotify · Liked Songs")
@@ -258,12 +287,78 @@ def run_mirror_job(payload: dict) -> dict:
     return {**out, **_finish_liked(user_id, playlist_id, payload)}
 
 
-def _liked_total(user_id: int) -> int | None:
+def _liked_head(user_id: int) -> tuple[int | None, str | None]:
     try:
-        return spotify.liked_total(cfg(), user_id)
+        return spotify.liked_head(cfg(), user_id)
     except Exception as e:  # noqa: BLE001 — not known, and then nothing is taken off
         log.info("could not count the liked songs of %s: %s", user_id, e)
-        return None
+        return None, None
+
+
+def liked_on_top(playlist_id: int, items: list[dict]) -> None:
+    """New likes, newest first, put above the ones already here."""
+    new: list[tuple[int, object]] = []
+    lost: list[dict] = []
+    for n, item in enumerate(items):
+        try:
+            outcome = sync.resolve_item("spotify", item, download=False)
+        except Exception as e:  # noqa: BLE001 — the weekly reading of it all says what is missing
+            log.warning("liked item failed: %s", e)
+            outcome = {"track_id": None, "confidence": 0.0, "method": f"error: {e}"}
+        if outcome.get("track_id"):
+            new.append((outcome["track_id"], item.get("added_at")))
+        else:
+            lost.append({"pos": n, "remote_id": item.get("remote_id"),
+                         "title": item.get("title"), "artists": item.get("artists") or [],
+                         "reason": _reason(outcome)})
+    on = {t for t, _ in new}
+    rest = [(r["track_id"], r["added_at"]) for r in db.all_(
+        """select track_id, added_at from playlist_items where playlist_id=%s order by pos""",
+        (playlist_id,)) if r["track_id"] not in on]
+    missing = db.all_("""select pos + %s as pos, remote_id, title, artists, reason
+                           from playlist_unmatched where playlist_id=%s""",
+                      (len(items), playlist_id))
+    kept = db.one("select last_error from playlists where id=%s", (playlist_id,))
+    once = list(dict(reversed(new)).items())[::-1]
+    _write_list(playlist_id, once + rest, lost + missing, (kept or {}).get("last_error"))
+
+
+LOOKING = "Looking for this song…"
+# A list opened is read while somebody waits, up to this many songs of it.
+OPEN_MOST = 500
+
+
+def open_list(user_id: int, row: dict) -> int:
+    """A list on Spotify made one of this library's, with somebody waiting to see it: every
+    song is named straight away, those matched before are playable, and the rest are looked
+    for by the job queued behind it."""
+    have = db.one("""select id from playlists where owner_id=%s and kind='spotify'
+                        and remote_id=%s""", (user_id, row["remote_id"]))
+    if have:
+        return have["id"]
+    remote_id = row["remote_id"]
+    items = [] if (row.get("count") or 0) > OPEN_MOST \
+        else spotify.playlist_items(cfg(), user_id, remote_id)
+    known = {r["remote_id"]: r["track_id"] for r in db.all_(
+        """select remote_id, track_id from matches
+            where remote_kind='spotify' and remote_id = any(%s)
+              and track_id is not null""", ([i["remote_id"] for i in items],))}
+    playlist_id = db.one(
+        """insert into playlists(owner_id, name, kind, remote_id, sync_mode, source_name,
+                                 download_mode)
+           values(%s,%s,'spotify',%s,'pull',%s,'on_play') returning id""",
+        (user_id, row["name"], remote_id, row.get("owner")))["id"]
+    playlist_covers.take(playlist_id, row.get("image"))
+    _write_list(playlist_id,
+                [(known[i["remote_id"]], i.get("added_at")) for i in items
+                 if i["remote_id"] in known],
+                [{"pos": n, "remote_id": i["remote_id"], "title": i["title"],
+                  "artists": i["artists"], "reason": LOOKING}
+                 for n, i in enumerate(items) if i["remote_id"] not in known])
+    jobs.enqueue("mirror", {"user_id": user_id, "remote_id": remote_id, "name": row["name"],
+                            "owner": row.get("owner"), "image": row.get("image"),
+                            "snapshot": row.get("snapshot")}, priority=jobs.PRIORITY_NOW)
+    return playlist_id
 
 
 def _liked_playlist(user_id: int) -> int:
@@ -337,10 +432,12 @@ def _finish_liked(user_id: int, playlist_id: int, payload: dict) -> dict:
     seen = db.all_("""select n, remote_id, track_id, title, artists, added_at, reason
                         from mirror_seen where playlist_id=%s and run=%s order by n""",
                    (playlist_id, run))
-    before = _liked_total(user_id) if payload.get("total") is not None else None
+    before, head = (_liked_head(user_id) if payload.get("total") is not None
+                    else (None, None))
     # The count moved while it was being read: a page may have slid past unread. What was
     # seen is right; what was not seen proves nothing.
-    whole = before is not None and before == payload.get("total")
+    whole = (before is not None and before == payload.get("total")
+             and head == payload.get("head"))
 
     keep: list[tuple[int, object]] = []
     on: set[int] = set()
@@ -367,6 +464,8 @@ def _finish_liked(user_id: int, playlist_id: int, payload: dict) -> dict:
     # going: without them it would take what it has not seen for gone.
     db.run("""delete from mirror_seen where playlist_id=%s
                and (run=%s or seen_at < now() - interval '3 days')""", (playlist_id, run))
+    if whole:
+        services.liked_read(user_id, before, head, whole=True)
     return {"removed": 0 if stay else len(gone), "held": len(gone) if error else 0}
 
 

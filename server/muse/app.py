@@ -28,7 +28,7 @@ from . import (
                routes_folders, routes_library, routes_linked, routes_play, routes_recommend, routes_search,
                routes_devices, routes_scrobble, routes_social,
                routes_sources,
-               routes_spotify,
+               routes_services, routes_spotify, services,
                routes_sync, sleeve, pool, routes_pool, routes_booth,
                landing, match, storage, ytm)
 from . import deps
@@ -190,6 +190,11 @@ def create_app(configuration: config.Config, start_workers: bool = False) -> Fas
             except Exception as e:                     # never block startup on this
                 logging.getLogger("muse").warning(
                     "could not schedule the follow poll: %s", e)
+            try:
+                services.ensure_scheduled(delay=90)
+            except Exception as e:                     # never block startup on this
+                logging.getLogger("muse").warning(
+                    "could not schedule the services check: %s", e)
             try:
                 discover.ensure_scheduled()
             except Exception as e:
@@ -1028,6 +1033,7 @@ def create_app(configuration: config.Config, start_workers: bool = False) -> Fas
     app.include_router(routes_recommend.router)
     app.include_router(routes_scrobble.router)
     app.include_router(routes_social.router)
+    app.include_router(routes_services.router)     # before /linked/{provider}
     app.include_router(routes_linked.router)
     app.include_router(routes_follows.router)
     app.include_router(routes_library.router)

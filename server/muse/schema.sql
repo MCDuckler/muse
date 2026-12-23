@@ -1123,3 +1123,53 @@ create table if not exists mirror_seen (
   seen_at     timestamptz not null default now(),
   primary key (playlist_id, run, n)
 );
+
+-- What somebody has on a service, as it was when last asked (services.py): every list
+-- with its version, whether or not it is one of this library's. `read_snapshot` is the
+-- version the playlist here was read at; they differ, it is read again.
+create table if not exists service_lists (
+  user_id       int not null references users(id) on delete cascade,
+  provider      text not null,
+  remote_id     text not null,
+  name          text not null,
+  owner         text,
+  mine          boolean not null default false,
+  collaborative boolean not null default false,
+  count         int,
+  image         text,
+  snapshot      text,
+  read_snapshot text,
+  pos           int not null default 0,
+  gone          boolean not null default false,
+  primary key (user_id, provider, remote_id)
+);
+create table if not exists service_albums (
+  user_id      int not null references users(id) on delete cascade,
+  provider     text not null,
+  remote_id    text not null,
+  title        text not null,
+  artists      text[] not null default '{}',
+  cover        text,
+  release_date text,
+  tracks       int,
+  added_at     timestamptz,
+  primary key (user_id, provider, remote_id)
+);
+create table if not exists service_follows (
+  user_id   int not null references users(id) on delete cascade,
+  provider  text not null,
+  remote_id text not null,
+  name      text not null,
+  image     text,
+  primary key (user_id, provider, remote_id)
+);
+create table if not exists service_state (
+  user_id        int not null references users(id) on delete cascade,
+  provider       text not null,
+  checked_at     timestamptz,
+  error          text,
+  liked_total    int,
+  liked_head     text,
+  liked_whole_at timestamptz,
+  primary key (user_id, provider)
+);

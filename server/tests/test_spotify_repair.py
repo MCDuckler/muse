@@ -35,8 +35,8 @@ def liked(client, monkeypatch):
         return {"track_id": ids[item["title"]]}
 
     monkeypatch.setattr(spotify, "saved_tracks", saved)
-    monkeypatch.setattr(spotify, "liked_total",
-                        lambda cfg, u: len(there) if size["total"] is None else size["total"]())
+    monkeypatch.setattr(spotify, "liked_head", lambda cfg, u: (
+        len(there) if size["total"] is None else size["total"](), there[0] if there else None))
     monkeypatch.setattr(sync, "resolve_item", resolve)
 
     def read(**more):

@@ -17,7 +17,7 @@ import threading
 import time
 
 from . import (catalog, db, failures, follows, jobs, landing, progress, refind,
-               sources)
+               services, sources)
 
 log = logging.getLogger("muse.direct")
 
@@ -42,6 +42,8 @@ LANES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fetch", ("ingest_direct",)),
     ("fetch", ("ingest_direct",)),
     ("slow", ("mirror", "refind", "follow_poll", "follow_refresh")),
+    # Its own too: asking what changed takes seconds, and somebody just opened the app.
+    ("check", ("services_check",)),
     # Its own lane: a person opening Discover for the first time is waiting on it,
     # and should not be waiting behind a library import.
     ("make", ("discover_build",)),
@@ -92,6 +94,8 @@ class DirectWorker:
                             self._refind(job)
                         elif kind == "mirror":
                             self._mirror(job)
+                        elif kind == "services_check":
+                            self._services_check(job)
                         elif kind == "follow_poll":
                             self._follow_poll(job)
                         elif kind == "follow_refresh":
@@ -113,6 +117,20 @@ class DirectWorker:
                             pass
             if not worked:
                 self._stop.wait(IDLE_SLEEP)
+
+    # ------------------------------------------------------------- linked services
+    def _services_check(self, job: dict) -> None:
+        payload = job["payload"]
+        try:
+            who = services.run_job(self.cfg, payload)
+            if self.publish:
+                for user_id in who:
+                    self.publish("services_checked", {}, user_id)
+        finally:
+            # Finished whatever happened, and the round queued again: see _follow_poll.
+            jobs.finish(job["id"])
+            if not payload.get("user_id"):
+                services.ensure_scheduled()
 
     # ------------------------------------------------------------- followed artists
     def _follow_poll(self, job: dict) -> None:
@@ -240,7 +258,8 @@ class DirectWorker:
             result = self.mirror(payload)
             jobs.finish(job["id"])
             if self.publish:
-                self.publish("mirror_done", {**payload, **(result or {})})
+                self.publish("mirror_done", {**payload, **(result or {})},
+                             int(payload["user_id"]) if payload.get("user_id") else None)
             log.info("mirrored %s in %.0fs: %s", payload.get("remote_id"),
                      time.monotonic() - started, result)
         except Exception as e:
