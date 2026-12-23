@@ -160,6 +160,10 @@ pub(crate) enum Done {
     /// A record's cover, as the stage's cover ground takes it (None: none to be had).
     Cover { slot: usize, turn: u64, id: i64, cover: Option<Picture> },
     LoadFailed { slot: usize, turn: u64, why: String },
+    /// A song told to the house (away.rs), by the number it had here: what the house calls it.
+    Known { was: i64, got: Result<wo_house::Track, String> },
+    /// The song on a deck, played from where it was found, is on the house now, analysed.
+    Arrived { slot: usize, turn: u64, track: Box<wo_house::Track>, analysed: Box<Analysed> },
     /// A deck's record measured as it decoded (its loudness, LUFS; None: silent), and its
     /// key in the Auto Gain store.
     Measured { slot: usize, turn: u64, key: Option<String>, lufs: Option<f32> },
@@ -332,8 +336,16 @@ const COVER_SIDE: u32 = 512;
 
 /// A house record's cover, decoded and made small enough for the stage.
 pub(crate) fn cover(house: &House, id: i64) -> Result<Picture, String> {
-    let bytes = house.cover(id).map_err(|e| e.to_string())?;
-    let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+    picture(&house.cover(id).map_err(|e| e.to_string())?)
+}
+
+/// The same of a cover by its address.
+pub(crate) fn cover_at(house: &House, url: &str) -> Result<Picture, String> {
+    picture(&house.picture(url).map_err(|e| e.to_string())?)
+}
+
+fn picture(bytes: &[u8]) -> Result<Picture, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
     let img = if img.width().max(img.height()) > COVER_SIDE { img.resize(COVER_SIDE, COVER_SIDE, image::imageops::FilterType::Triangle) } else { img };
     let rgba = img.to_rgba8();
     Ok((rgba.width(), rgba.height(), rgba.into_raw()))

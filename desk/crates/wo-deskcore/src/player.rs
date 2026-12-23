@@ -56,13 +56,15 @@ pub(crate) struct Player {
     pub orig_rows: Vec<Row>,
     /// The list's turn (an answer from the house for an older list is not this one's).
     pub turn: u64,
+    /// To be kept on the house as a queue once it has a number for every song on it.
+    pub to_bind: bool,
     /// The house's queue it is kept on (none: here only).
     pub bound: Option<Bound>,
 }
 
 impl Player {
     pub(crate) fn new(name: String, list: Vec<Record>, rows: Vec<Row>, at: usize, fade: f64, turn: u64, bound: Option<Bound>) -> Player {
-        let mut p = Player { name, list, at, fade, shuffle: false, repeat: Repeat::Off, orig: Vec::new(), source: None, rows, orig_rows: Vec::new(), turn, bound };
+        let mut p = Player { name, list, at, fade, shuffle: false, repeat: Repeat::Off, orig: Vec::new(), source: None, rows, orig_rows: Vec::new(), turn, to_bind: false, bound };
         p.rows.resize(p.list.len(), Row::default());
         p
     }
@@ -124,6 +126,8 @@ pub struct PlayerView {
     /// The record playing, whether it plays (not paused), where in it and how long it is.
     pub record: Record,
     pub playing: bool,
+    /// It plays, but its sound is still on its way (held until it is in).
+    pub waiting: bool,
     pub position: f64,
     pub length: f64,
     pub shuffle: bool,
@@ -150,7 +154,7 @@ pub const ON_DECK: usize = usize::MAX;
 
 impl Player {
     /// The first playable record after `i` (with repeat: the same one, or round again).
-    fn after(&self, i: usize) -> Option<usize> {
+    pub(crate) fn after(&self, i: usize) -> Option<usize> {
         if self.repeat == Repeat::One && self.list.get(i).is_some_and(|r| r.playable()) {
             return Some(i);
         }
@@ -232,6 +236,7 @@ impl Desk {
     /// the next waiting on the other, the Auto DJ on and plain.
     pub fn play_list(&mut self, name: String, list: Vec<Record>, start: usize) {
         let fade = self.player.as_ref().map(|p| p.fade).unwrap_or(self.listen_fade);
+        let list = list.iter().map(|r| self.as_known(r)).collect();
         let mut p = Player::new(name, list, vec![], start, fade, 0, None);
         let Some(first) = (start..p.list.len()).find(|&j| p.list[j].playable()) else { return };
         p.at = first;
@@ -451,6 +456,7 @@ impl Desk {
             next: p.after(at).map(|j| p.list[j].clone()),
             record,
             playing: d.read().playing,
+            waiting: d.waiting(),
             position: d.position(),
             length,
             shuffle: p.shuffle,
@@ -531,6 +537,7 @@ impl Desk {
             next: upcoming.first().map(|x| x.1.clone()),
             record,
             playing: d.read().playing,
+            waiting: d.waiting(),
             position: d.position(),
             length,
             shuffle: false,
@@ -716,6 +723,7 @@ impl Desk {
     /// `rec` right after the record playing ("Play Next"); without a list playing, a list of
     /// just it, now.
     pub fn list_play_next(&mut self, rec: Record) {
+        let rec = self.as_known(&rec);
         let Some(p) = self.player.as_mut() else {
             return self.play_list(rec.title.clone(), vec![rec], 0);
         };
@@ -734,6 +742,13 @@ impl Desk {
     fn tell_add(&mut self, rec: &Record, next: bool) {
         if crate::listen_queue::house_ids(std::slice::from_ref(rec)).is_some() {
             self.tell(Op::Add { ids: vec![rec.id], next });
+        } else if rec.away() {
+            // put on a queue by hand it is this person's: the queue takes it once the house
+            // has a number for it
+            if self.player.as_ref().is_some_and(|p| p.bound.is_some()) {
+                self.away.late.push((rec.id, next));
+            }
+            self.away_know(rec);
         } else if let Some(p) = self.player.as_mut() {
             p.bound = None;
         }
@@ -771,6 +786,7 @@ impl Desk {
 
     /// `rec` at the end of the list ("Add to Up Next").
     pub fn list_add(&mut self, rec: Record) {
+        let rec = self.as_known(&rec);
         let Some(p) = self.player.as_mut() else {
             return self.play_list(rec.title.clone(), vec![rec], 0);
         };

@@ -133,6 +133,7 @@ impl crate::Desk {
             r.playable()
                 && match &r.audio {
                     crate::records::Audio::House { .. } => house,
+                    crate::records::Audio::Away { video, .. } => house || video.is_some(),
                     crate::records::Audio::Usb { path, .. } => path.is_file(),
                     _ => true,
                 }

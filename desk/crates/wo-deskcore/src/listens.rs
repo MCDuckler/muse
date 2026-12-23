@@ -99,7 +99,12 @@ fn keep(f: Option<&PathBuf>, waiting: &[Listen]) {
 
 /// A house record's id (the house's are positive; a stick's and the synth's are not).
 fn house_id(r: &Record) -> Option<i64> {
-    (r.id > 0 && matches!(r.audio, Audio::House { .. } | Audio::File { .. })).then_some(r.id)
+    (r.id > 0 && matches!(r.audio, Audio::House { .. } | Audio::File { .. } | Audio::Away { .. })).then_some(r.id)
+}
+
+/// Whether hearing `r` counts: a house record, or one that will be by the time it ends.
+fn counts(r: &Record) -> bool {
+    house_id(r).is_some() || r.away()
 }
 
 fn now_secs() -> f64 {
@@ -140,6 +145,11 @@ pub(crate) struct DeckNow<'a> {
 }
 
 impl Listens {
+    /// The records being counted (one gets its house's number while it plays).
+    pub(crate) fn records(&mut self) -> impl Iterator<Item = &mut Record> {
+        self.plays.iter_mut().flatten().map(|p| &mut p.record)
+    }
+
     fn path(&mut self) -> Option<PathBuf> {
         if self.path.is_none() {
             self.path = file();
@@ -168,7 +178,7 @@ impl Listens {
                 if let Some(l) = self.plays[d].take().and_then(|p| p.listen()) {
                     ended.push(l);
                 }
-                if house_id(now.record).is_some() {
+                if counts(now.record) {
                     self.plays[d] = Some(Play {
                         record: now.record.clone(),
                         load: now.load,

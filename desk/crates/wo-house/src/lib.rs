@@ -3,6 +3,9 @@
 //! and the booth's pads; the pads a hand set; the audio, kept in a cache.
 //!
 //! Blocking calls (ureq): the Desk makes them on its worker threads, never the UI's.
+pub mod growing;
+pub mod tube;
+
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -84,6 +87,9 @@ pub struct Track {
     /// how far (0..100 where the house knows).
     #[serde(default)]
     pub progress: Option<Progress>,
+    /// What the place it comes from calls it (YouTube's video id).
+    #[serde(default)]
+    pub provider_id: Option<String>,
     /// Why it failed, in words, when it did.
     #[serde(default)]
     pub fail_reason: Option<String>,
@@ -135,6 +141,9 @@ pub struct Found {
     /// The house knows it already (it may still be fetching).
     #[serde(default)]
     pub known: bool,
+    /// It is in this person's own library (none: an older house, which does not say).
+    #[serde(default, skip_serializing)]
+    pub mine: Option<bool>,
     /// Songs, for a record or a list.
     #[serde(default)]
     pub tracks: Option<i64>,
@@ -1266,6 +1275,13 @@ impl House {
         Ok((a.items, a.notes.into_iter().collect()))
     }
 
+    /// The app YouTube is to be asked as, where the house names another than this program was
+    /// built with (GET /search/tube).
+    pub fn tube_client(&self) -> Result<Option<tube::Client>> {
+        let v: serde_json::Value = self.get_said("/search/tube")?;
+        Ok(v.get("client").and_then(|c| serde_json::from_value(c.clone()).ok()))
+    }
+
     /// What is on a record or a list found elsewhere (GET /search/album).
     pub fn found_list(&self, f: &Found) -> Result<FoundList> {
         self.get_said(&format!("/search/album?place={}&id={}&kind={}", enc(&f.place), enc(&f.id), enc(&f.kind)))
@@ -2094,22 +2110,54 @@ impl House {
         Ok(parse_pads(row))
     }
 
-    /// The record's audio, from the WetOwl app's own fetched copy on this computer, else
-    /// the Desk's cache, else downloaded into the cache now.
+    /// The record's audio on this computer already: kept, the WetOwl app's own fetched
+    /// copy, or the Desk's cache.
+    pub fn audio_here(id: i64) -> Option<PathBuf> {
+        let app = || app_folder().map(|a| a.join("fetched").join(format!("{id}.m4a")));
+        offline::file(id).filter(|p| p.exists()).or_else(|| app().filter(|p| p.exists())).or_else(|| cache_file(id).filter(|p| p.exists()))
+    }
+
+    /// The record's audio to play now: here, or on its way from the house into the cache.
+    pub fn sound(&self, id: i64) -> Result<growing::Sound> {
+        if let Some(p) = House::audio_here(id) {
+            return Ok(growing::Sound::File(p));
+        }
+        let to = cache_file(id).ok_or_else(|| Error::Net("no cache folder".into()))?;
+        let house = self.clone();
+        let ask = move || -> growing::Ask {
+            Box::new(move |from, to| {
+                let r = house
+                    .get(&format!("/tracks/{id}/stream"))
+                    .config()
+                    .http_status_as_error(false)
+                    .build()
+                    .header("Range", &format!("bytes={from}-{to}"))
+                    .call()
+                    .map_err(|e| growing::Refused { why: e.to_string(), again: true })?;
+                match r.status().as_u16() {
+                    200 | 206 => Ok(growing::piece(r)),
+                    s => Err(growing::Refused { why: format!("the house said {s}"), again: s >= 500 }),
+                }
+            })
+        };
+        Ok(growing::Growing::start(&to, ask)?)
+    }
+
+    /// The record's audio whole, waited for: here already, else downloaded into the cache.
     pub fn audio(&self, id: i64) -> Result<PathBuf> {
-        if let Some(kept) = offline::file(id).filter(|p| p.exists()) {
-            return Ok(kept);
+        match self.sound(id)? {
+            growing::Sound::File(p) => Ok(p),
+            growing::Sound::Coming(g) => {
+                loop {
+                    match g.ended() {
+                        Some(Ok(())) => break,
+                        Some(Err(e)) => return Err(Error::Net(e)),
+                        None => std::thread::sleep(Duration::from_millis(30)),
+                    }
+                }
+                House::audio_here(id).ok_or_else(|| Error::Net("it is gone again".into()))
+            }
         }
-        if let Some(local) = app_folder().map(|a| a.join("fetched").join(format!("{id}.m4a"))).filter(|p| p.exists()) {
-            return Ok(local);
-        }
-        let file = cache_file(id).ok_or_else(|| Error::Net("no cache folder".into()))?;
-        if file.exists() {
-            return Ok(file);
-        }
-        std::fs::create_dir_all(file.parent().unwrap())?;
-        download(self.get(&format!("/tracks/{id}/stream")).call()?, &file)?;
-        Ok(file)
     }
 }
 

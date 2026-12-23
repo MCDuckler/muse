@@ -2,7 +2,7 @@
 //! the left, the "LCD" in the middle (the song, its cover, shuffle and repeat at its ends, a
 //! thin line of where it is that seeks when clicked), the volume and the side buttons (words,
 //! up next, devices, equalizer) at the right.
-use gpui::{AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size};
+use gpui::{Animation, AnimationExt, AnyElement, Bounds, Context, Div, FontWeight, MouseButton, Pixels, Window, canvas, div, fill, point, prelude::*, px, rgb, rgba, size};
 use lumen_ui::controls::{capsule, capsule_button, slider, symbol, tip};
 use lumen_ui::glass;
 use lumen_ui::theme::pal;
@@ -28,11 +28,17 @@ pub fn transport(this: &mut WetOwl, snap: &Snapshot, cx: &mut Context<WetOwl>) -
     let planned = snap.mix.as_ref().is_some_and(|m| !m.mixing);
     capsule("tb-transport")
         .child(capsule_button("tb-back", "media-skip-backward", has, false).on_click(cx.listener(|this, _, _, cx| this.t_back(cx))))
-        .child(
-            capsule_button("tb-play", if playing { "media-playback-pause" } else { "media-playback-start" }, !mixing, false)
+        .child({
+            let play = capsule_button("tb-play", if playing { "media-playback-pause" } else { "media-playback-start" }, !mixing, false)
                 .when(mixing, |b| b.tooltip(tip("The booth is mixing: it keeps playing (Perform takes the decks)")))
-                .on_click(cx.listener(|this, _, _, cx| this.t_toggle(cx))),
-        )
+                .on_click(cx.listener(|this, _, _, cx| this.t_toggle(cx)));
+            // told to play and its sound still on its way: it breathes until that is in
+            if snap.player.as_ref().is_some_and(|p| p.playing && p.waiting) {
+                play.tooltip(tip("Loading")).with_animation("tb-play-waits", Animation::new(std::time::Duration::from_millis(1100)).repeat(), |d, t| d.opacity(0.65 + 0.35 * (t * std::f32::consts::TAU).cos())).into_any_element()
+            } else {
+                play.into_any_element()
+            }
+        })
         .child(
             capsule_button("tb-next", "media-skip-forward", has || (mixing && planned), false)
                 .when(mixing, |b| b.tooltip(tip("Mix now: the next record comes in on the next bar")))
@@ -72,6 +78,8 @@ pub fn lcd(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Con
     };
     let path = this.covers.get(&mut lock(&this.desk), &p.record);
     let frac = if p.length > 0.0 { (p.position / p.length) as f32 } else { 0.0 };
+    // how much of it is in (a song streamed): the line behind the place in it
+    let into = snap.decks.iter().find(|k| k.record.id == p.record.id).map_or(1.0, |k| k.decoded.clamp(0.0, 1.0));
     let repeat_sym = if p.repeat == Repeat::One { "media-playlist-repeat-song" } else { "media-playlist-repeat" };
     let on_now = this.page == Page::NowPlaying;
     let sub = match (p.record.artist.is_empty(), p.record.tags.album.is_empty()) {
@@ -153,6 +161,9 @@ pub fn lcd(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Con
                     let h = px(2.);
                     let y = b.origin.y + b.size.height - h - px(1.);
                     window.paint_quad(fill(Bounds::new(point(b.origin.x, y), size(b.size.width, h)), rgba(pal().pressed)).corner_radii(px(1.)));
+                    if into < 0.999 {
+                        window.paint_quad(fill(Bounds::new(point(b.origin.x, y), size(b.size.width * into, h)), rgba(pal().pressed)).corner_radii(px(1.)));
+                    }
                     window.paint_quad(fill(Bounds::new(point(b.origin.x, y), size(b.size.width * frac.clamp(0.0, 1.0), h)), rgb(pal().text_dim)).corner_radii(px(1.)));
                 })
                 .size_full(),

@@ -9,6 +9,7 @@
 //! the front, the end is flushed to exactly in × ratio frames, and an AAC record's
 //! encoder priming and padding are cut the way ffmpeg cuts them (see [`edits`]).
 use std::fs::File;
+use std::io::{Read, Seek};
 use std::path::Path;
 
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
@@ -18,7 +19,7 @@ use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as SymError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
 mod edits;
@@ -115,14 +116,70 @@ pub fn decode_stems(path: &Path, rate: u32, sink: &mut impl Sink) -> Result<Info
     decode_as(path, rate, sink, 6, true)
 }
 
+/// Decodes a record while it is still coming in: `open` gives a reader from its start whose
+/// reads wait for what is not there yet. Sound comes out of the sink as soon as enough bytes
+/// are in for it, where the file can be read straight through (else once it is whole). The
+/// samples are the ones [`decode`] gives.
+pub fn decode_coming<R: Read + Seek + Send + Sync + 'static>(open: impl Fn() -> std::io::Result<R>, rate: u32, sink: &mut impl Sink) -> Result<Info, Error> {
+    let mut f = open()?;
+    let mut first = [0u8; 512];
+    let mut n = 0;
+    while n < first.len() {
+        match f.read(&mut first[n..])? {
+            0 => break,
+            k => n += k,
+        }
+    }
+    if opus::sniff(&first[..n]) {
+        f.rewind()?;
+        let mut bytes = vec![];
+        f.read_to_end(&mut bytes)?;
+        return decode_opus(&bytes, rate, sink, 2);
+    }
+    // read to its end before its first sound, if it says it can be sought in: a fragmented
+    // MP4 (YouTube's) is looked through for its parts, an MP3 for its length
+    let mp4 = edits::index_first(&mut f);
+    let through = mp4 != Some(false);
+    let coming = Coming { file: open()?, through };
+    let hint = Hint::new();
+    decode_open(MediaSourceStream::new(Box::new(coming), Default::default()), &hint, |rate_in| if mp4.is_some() { edits::read_in(&mut f, u64::MAX, rate_in) } else { Edit::default() }, rate, sink, true)
+}
+
+/// A reader as symphonia takes it: read straight through, or sought in.
+struct Coming<R> {
+    file: R,
+    through: bool,
+}
+
+impl<R: Read> Read for Coming<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.file.read(buf)
+    }
+}
+
+impl<R: Seek> Seek for Coming<R> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+impl<R: Read + Seek + Send + Sync> MediaSource for Coming<R> {
+    fn is_seekable(&self) -> bool {
+        !self.through
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        None
+    }
+}
+
 fn decode_as(path: &Path, rate: u32, sink: &mut impl Sink, out_ch: usize, gapless: bool) -> Result<Info, Error> {
     let mut first = [0u8; 512];
     let n = {
-        use std::io::Read;
         File::open(path)?.read(&mut first)?
     };
     if opus::sniff(&first[..n]) {
-        return decode_opus(path, rate, sink, out_ch);
+        return decode_opus(&std::fs::read(path)?, rate, sink, out_ch);
     }
     if out_ch != 2 {
         return Err(Error::Format("not a stems file (Ogg Opus, six channels)".into()));
@@ -133,8 +190,12 @@ fn decode_as(path: &Path, rate: u32, sink: &mut impl Sink, out_ch: usize, gaples
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
+    decode_open(mss, &hint, |rate_in| edits::read(path, rate_in), rate, sink, gapless)
+}
+
+fn decode_open(mss: MediaSourceStream<'static>, hint: &Hint, edit: impl FnOnce(u32) -> Edit, rate: u32, sink: &mut impl Sink, gapless: bool) -> Result<Info, Error> {
     let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, FormatOptions::default(), MetadataOptions::default())
+        .probe(hint, mss, FormatOptions::default(), MetadataOptions::default())
         .map_err(|e| Error::Format(e.to_string()))?;
     let track = format.default_track(TrackType::Audio).ok_or_else(|| Error::Format("no audio in it".into()))?;
     let track_id = track.id;
@@ -143,7 +204,7 @@ fn decode_as(path: &Path, rate: u32, sink: &mut impl Sink, out_ch: usize, gaples
         _ => return Err(Error::Format("no audio codec parameters".into())),
     };
     let rate_in = params.sample_rate.ok_or_else(|| Error::Format("no sample rate".into()))?;
-    let edit = edits::read(path, rate_in);
+    let edit = edit(rate_in);
     let mut skip = edit.skip;
     let mut keep = edit.keep.unwrap_or(u64::MAX);
     let mut decoder = symphonia::default::get_codecs()
@@ -192,11 +253,10 @@ fn decode_as(path: &Path, rate: u32, sink: &mut impl Sink, out_ch: usize, gaples
     Ok(Info { rate_in, channels_in, frames_in, frames_out, channels_out: 2, edit })
 }
 
-fn decode_opus(path: &Path, rate: u32, sink: &mut impl Sink, out_ch: usize) -> Result<Info, Error> {
-    let bytes = std::fs::read(path)?;
+fn decode_opus(bytes: &[u8], rate: u32, sink: &mut impl Sink, out_ch: usize) -> Result<Info, Error> {
     let mut stream = Stream::new(sink, opus::RATE, rate, out_ch)?;
     let mut stereo: Vec<f32> = vec![];
-    let (head, _) = opus::decode(&bytes, |pcm, ch| {
+    let (head, _) = opus::decode(bytes, |pcm, ch| {
         if ch == out_ch {
             return stream.push(pcm);
         }

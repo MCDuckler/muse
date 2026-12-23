@@ -43,6 +43,11 @@ impl Covers {
         if !rec.cover {
             return None;
         }
+        // one found elsewhere: its cover from there (the house may have its number already,
+        // and no picture yet)
+        if let Some(u) = &rec.tags.cover_url {
+            return self.url(desk, u);
+        }
         let path = dir()?.join(format!("{}{}.png", if rec.id < 0 { "n" } else { "" }, rec.id.unsigned_abs()));
         if path.exists() {
             self.files.insert(rec.id, path.clone());
@@ -114,11 +119,16 @@ impl Covers {
             return b.clone();
         }
         all.insert(rec.id, None);
-        let wo_deskcore::Audio::House { id } = rec.audio else { return None };
+        let at = match (&rec.audio, &rec.tags.cover_url) {
+            (_, Some(u)) => Some(u.clone()),
+            (wo_deskcore::Audio::House { .. } | wo_deskcore::Audio::Away { .. }, _) if rec.id > 0 => None,
+            _ => return None,
+        };
         if !rec.cover {
             return None;
         }
-        let path = dir()?.join(format!("lg{id}.png"));
+        let id = rec.id;
+        let path = dir()?.join(if id > 0 { format!("lg{id}.png") } else { format!("lgn{}.png", id.unsigned_abs()) });
         let house = desk.house_client();
         let (all, key) = (self.big.clone(), rec.id);
         std::thread::spawn(move || {
@@ -127,7 +137,10 @@ impl Covers {
                     let img = img.to_rgba8();
                     return Some(Big { side: img.width(), rgba: img.into_raw(), path });
                 }
-                let bytes = house?.cover(id).ok()?;
+                let bytes = match at {
+                    Some(u) => house?.picture(&u).ok()?,
+                    None => house?.cover(id).ok()?,
+                };
                 let img = image::load_from_memory(&bytes).ok()?;
                 let (w, h) = (img.width(), img.height());
                 let s = w.min(h);

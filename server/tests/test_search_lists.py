@@ -75,7 +75,8 @@ def test_a_soundcloud_set_opens_to_its_songs(client, hdr, monkeypatch):
     assert got["tracks"][0] == {
         "kind": "song", "place": "soundcloud", "id": "111", "title": "Track one",
         "subtitle": "dj", "album": None, "duration_ms": 200_000,
-        "url": "https://api.soundcloud.com/tracks/111", "track": None, "known": False}
+        "url": "https://api.soundcloud.com/tracks/111", "track": None, "known": False,
+        "mine": False}
 
 
 def test_a_bandcamp_record_opens_and_says_what_needs_buying(client, hdr, monkeypatch):

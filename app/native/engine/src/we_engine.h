@@ -237,6 +237,12 @@ typedef struct {
 } we_deck_state;
 
 WE_API void we_deck_read(int deck, we_deck_state* out);
+// Whether the deck plays but waits: its record is not in (decoded) as far as it has got.
+// It goes on by itself, from where it is, once more is in. `playing` stays 1 meanwhile.
+WE_API int we_deck_waiting(int deck);
+// The deck's speed; of one that waits, the speed it goes on at (its state's rate is 0: it
+// stands still).
+WE_API double we_deck_pace(int deck);
 
 // ---- what is heard, measured (tap.h) ----------------------------------------
 

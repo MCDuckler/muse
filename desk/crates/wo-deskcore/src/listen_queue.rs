@@ -279,7 +279,9 @@ impl Desk {
         if self.queue_tx.is_none() {
             return;
         }
-        let Some(ids) = house_ids(&p.list) else { return };
+        let ids = house_ids(&p.list);
+        p.to_bind = ids.is_none() && p.list.iter().all(|r| r.id > 0 || r.away());
+        let Some(ids) = ids else { return };
         if ids.is_empty() {
             return;
         }

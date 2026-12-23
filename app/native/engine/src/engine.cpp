@@ -133,6 +133,9 @@ struct Deck {
   Voice voices[2];
   int active = 0;
   bool playing = false, keylock = true;
+  // Told to play and its record not in that far yet (still being decoded, or fetched):
+  // parked until enough of it is, then on from there. It counts as playing meanwhile.
+  bool starved = false;
   double rate = 1, bend = 1, trim = 1, pitch = 1;
   double head = 0;           // where it is when parked
   // loop, in record frames
@@ -324,6 +327,8 @@ struct Engine {
   std::array<Pad, WE_PADS> pads;
   Ramp padsLevel;
   float padBuf[kBlock * 2];
+  std::atomic<int32_t> starved[WE_DECKS]{};   // a deck waiting for its record to come in
+  std::atomic<double> pace[WE_DECKS]{};       // and the speed it goes on at
   std::atomic<int32_t> padOn[WE_PADS]{};
   std::atomic<double> padPos[WE_PADS]{};
   Ramp master;
@@ -666,6 +671,7 @@ void jump(Deck& d, double at, int fadeFrames = -1) {
 }
 
 void play(Deck& d, bool on, int fromFrame = 0) {
+  if (on) d.starved = false;
   if (on == d.playing) return;
   // the motor under the hand: what it does is heard once the hand lets go
   if (d.hand) { d.playing = on; return; }
@@ -1048,7 +1054,11 @@ void apply(const Cmd& c) {
       s.gain.set(c.f0, ramp); s.pair[0].set(c.f1, ramp); s.pair[1].set(c.f2, ramp); s.pair[2].set(c.f3, ramp);
       break;
     }
-    case kPlay: play(d, c.i0 != 0); if (!c.i0) d.braking = false; break;
+    case kPlay:
+      if (d.starved) { if (!c.i0) d.starved = false; }   // (still to play: once it is in)
+      else play(d, c.i0 != 0);
+      if (!c.i0) d.braking = false;
+      break;
     case kSeek: jump(d, secToFrame(c.d0)); break;
     case kRate: if (d.master < 0) d.rate = std::clamp(c.d0, kRateMin, kRateMax); break;
     case kBend: d.bend = std::clamp(c.d0, kRateMin, kRateMax); break;
@@ -1217,6 +1227,37 @@ void runUnits(int target, float* lr, int n) {
   }
 }
 
+// ------------------------------------------------------------------ a record still coming in
+constexpr double kStarveAt = 0.12;   // seconds decoded ahead of the reading head: fewer, it waits
+constexpr double kFedAt = 0.4;       // and goes on once this many are in (or all of it)
+
+// Whether the deck, reading at `head`, has less than `ahead` seconds of its record in and
+// more to come. A loop whose end is in never runs dry.
+bool runsDry(const Deck& d, double head, double ahead) {
+  int64_t in = 0; bool any = false, whole = true;
+  for (auto& sl : d.slots) {
+    if (!sl.src || sl.gain.target <= 0) continue;
+    any = true;
+    whole = whole && sl.src->done.load(std::memory_order_acquire);
+    in = std::max(in, sl.src->frames.load(std::memory_order_acquire));
+  }
+  if (!any || whole) return false;
+  if (d.looping && head < d.loopB && (double)in >= d.loopB) return false;
+  return head + ahead * E->rate > (double)in;
+}
+
+// Holds a playing deck that has caught up with its record's decoding, and lets it go.
+// (A hand on the record reads what there is.)
+void waitForRecord(Deck& d) {
+  if (d.hand || d.handLive || d.braking) return;
+  if (d.starved) {
+    if (!runsDry(d, d.head, kFedAt)) { d.starved = false; play(d, true); }
+  } else if (d.playing) {
+    // (the stretcher reads ahead of what is heard: its reading head is what runs dry)
+    if (runsDry(d, activeVoice(d).head, kStarveAt)) { play(d, false); d.starved = true; }
+  }
+}
+
 // ------------------------------------------------------------------ a block
 void renderDeck(Deck& d, int n) {
   std::memset(d.buf, 0, sizeof(float) * (size_t)n * 2);
@@ -1251,6 +1292,9 @@ void renderDeck(Deck& d, int n) {
     d.bend = 0.02 + 0.98 * k * k;
     if (d.brakeLeft <= 0) { play(d, false); d.braking = false; d.bend = 1; }
   }
+  waitForRecord(d);
+  E->pace[(size_t)d.index].store(effRate(d), std::memory_order_relaxed);
+  E->starved[(size_t)d.index].store(d.starved, std::memory_order_release);
   // (a deck stopped still sounds while an effect on it rings out)
   const bool fxHere = unitOn(0, d.index) || unitOn(1, d.index) || d.color.busy();
   if (!d.playing && !d.handLive && !d.voices[0].used && !d.voices[1].used && !fxHere) return;
@@ -1322,7 +1366,7 @@ void publish(Deck& d, double at) {
   s.loop_a = frameToSec(d.loopA); s.loop_b = frameToSec(d.loopB);
   s.phase_error = d.phaseError;
   s.moves = d.moves;
-  s.playing = d.playing || d.startWaiting; s.looping = d.looping; s.synced = d.master >= 0; s.braking = d.braking;
+  s.playing = d.playing || d.startWaiting || d.starved; s.looping = d.looping; s.synced = d.master >= 0; s.braking = d.braking;
   s.ended = d.ended;
   s.peak_l = std::max(s.peak_l, d.peakL); s.peak_r = std::max(s.peak_r, d.peakR);
   d.peakL = d.peakR = 0;
@@ -2158,6 +2202,17 @@ WE_API int we_scope(int bus, double at, float* out, int n) {
   const float* ring = t.ring[(size_t)bus].data();
   for (int k = 0; k < n; k++) out[k] = ring[(size_t)((first + k) & (kTap - 1))];
   return n;
+}
+
+WE_API int we_deck_waiting(int deck) {
+  return E && deck >= 0 && deck < WE_DECKS ? E->starved[(size_t)deck].load(std::memory_order_acquire) : 0;
+}
+
+WE_API double we_deck_pace(int deck) {
+  if (we_deck_waiting(deck)) return E->pace[(size_t)deck].load(std::memory_order_relaxed);
+  we_deck_state s{};
+  we_deck_read(deck, &s);
+  return s.rate;
 }
 
 WE_API double we_deck_position(int deck) {

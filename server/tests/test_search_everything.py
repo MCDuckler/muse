@@ -337,3 +337,40 @@ def test_your_playlists_and_folders_are_found_by_name(client, hdr, mine, monkeyp
     assert not any(r["title"] == "Favourites" for r in client.get(
         "/search/everything", headers=hdr,
         params={"q": "favour", "kind": "playlist"}).json()["items"])
+
+
+def test_a_song_found_elsewhere_says_whose_library_it_is_in(client, hdr, mine, monkeypatch):
+    """`known` is anybody's here; `mine` is the asker's, and the row carries the house's
+    own record of the song either way."""
+    me = db.one("select id from users where name='chris'")["id"]
+    theirs = _song("Hallelujah", ["Leonard Cohen"])
+    ids = [catalog.track_row(t["id"])["provider_id"] for t in (mine[0], theirs)] + ["NEVERSEEN01"]
+    names = ["Bohemian Rhapsody", "Hallelujah", "Something New"]
+    monkeypatch.setattr(ytm, "search_songs", lambda q, limit=10: [
+        {"video_id": i, "title": n, "artists": ["x"], "album": None, "duration_ms": 1000, "raw": {}}
+        for i, n in zip(ids, names)])
+    got = client.get("/search/everything", headers=hdr,
+                     params={"q": "song", "where": "ytmusic", "kind": "song"}).json()["items"]
+    by = {r["title"]: r for r in got}
+    assert (by["Bohemian Rhapsody"]["mine"], by["Bohemian Rhapsody"]["track"]["id"]) == (True, mine[0]["id"])
+    assert (by["Hallelujah"]["mine"], by["Hallelujah"]["known"]) == (False, True)
+    assert by["Hallelujah"]["track"]["provider_id"] == ids[1]
+    assert by["Something New"]["mine"] is False and "track" not in by["Something New"]
+
+    monkeypatch.setattr(ytm, "album_tracks", lambda i: {
+        "title": "A", "artist": "Queen", "year": "1975", "thumbnail": None,
+        "tracks": [{"video_id": ids[0], "title": "Bohemian Rhapsody", "artists": [], "duration_ms": 1}]})
+    row = client.get("/search/album", headers=hdr,
+                     params={"place": "ytmusic", "id": "x"}).json()["tracks"][0]
+    assert row["mine"] is True and row["track"]["id"] == mine[0]["id"]
+    catalog.remember(me, theirs["id"])
+
+
+def test_which_app_to_ask_youtube_as(client, hdr, cfg):
+    assert client.get("/search/tube", headers=hdr).json() == {"client": None}
+    f = cfg.data_dir / "tube-client.json"
+    f.write_text('{"context": {"clientName": "X"}, "number": "1", "user_agent": "u"}')
+    assert client.get("/search/tube", headers=hdr).json()["client"]["number"] == "1"
+    f.write_text("not json")
+    assert client.get("/search/tube", headers=hdr).json() == {"client": None}
+    f.unlink()

@@ -407,6 +407,27 @@ impl WetOwl {
         l
     }
 
+    /// Songs of an artist's found on YouTube Music, asked once: what their page has beside
+    /// (or without) the library's.
+    fn want_found_by(&mut self, name: &str, cx: &mut Context<Self>) -> Vec<Record> {
+        let key = format!("found by {name}");
+        if let Some(l) = self.lib.detail.get(&key) {
+            let d = lock(&self.desk);
+            return l.ok().map(|l| l.iter().map(|r| d.as_known(r)).collect()).unwrap_or_default();
+        }
+        let (n, k) = (name.to_owned(), key.clone());
+        let asked = self.ask_house(cx, move |h| h.everything(&n, "song", "ytmusic"), {
+            let n = crate::search::plain(name);
+            move |this: &mut WetOwl, r: Result<(Vec<wo_house::Found>, Vec<(String, String)>), String>| {
+                let theirs = |r: &Record| r.artist.split(", ").any(|a| crate::search::plain(a) == n);
+                let got = r.map(|(l, _)| l.iter().filter(|f| f.plays()).map(Record::from_found).filter(theirs).collect());
+                this.lib.detail.insert(k, got.map_or_else(Load::Err, Load::Ok));
+            }
+        });
+        self.lib.detail.insert(key, if asked { Load::Busy } else { Load::Idle });
+        vec![]
+    }
+
     /// The lyrics of record `id`, asked once.
     pub fn want_lyrics(&mut self, id: i64, cx: &mut Context<Self>) -> Load<Lyrics> {
         if let Some(l) = self.lib.lyrics.get(&id) {
@@ -461,7 +482,7 @@ impl WetOwl {
         let i = recs.iter().take(i).filter(|r| r.playable()).count();
         let recs: Vec<Record> = recs.into_iter().filter(Record::playable).collect();
         if recs.is_empty() {
-            return self.toast(format!("The house is still fetching the songs of “{name}”"));
+            return self.toast(format!("Nothing in “{name}” can be played"));
         }
         let mut d = lock(&self.desk);
         d.list_set_shuffle(shuffle);
@@ -948,22 +969,43 @@ impl WetOwl {
 pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     this.want_favs(cx);
     let page = this.page.clone();
-    let recs = match this.want_detail(&page, cx) {
+    let found = this.found.open.clone().map(|o| o.0).filter(|_| matches!(page, Page::Found { .. }));
+    let recs = match if found.is_some() { this.found_records() } else { this.want_detail(&page, cx) } {
         Load::Ok(r) => r,
         Load::Err(e) => return placeholder(e),
+        // (found elsewhere: its cover and name are here already, its songs come)
+        _ if found.is_some() => vec![],
         _ => return placeholder("Loading…"),
     };
+    // an artist's songs: the library's, and after them those found
+    let own = recs.len();
+    let mut recs = recs;
+    if let Page::Artist { name } = &page {
+        for r in this.want_found_by(name, cx) {
+            let new = |x: &Record| x.id != r.id && !crate::search::same((&x.title, &x.artist, x.seconds as i64), (&r.title, &r.artist, r.seconds as i64));
+            if recs.iter().all(new) {
+                recs.push(r);
+            }
+        }
+    }
     let title = page.title();
     let (kind, sub) = match &page {
         Page::Album { artist, .. } => {
             let secs: u32 = recs.iter().map(|r| r.seconds).sum();
             ("ALBUM", format!("{artist} · {} · {} min", count(recs.len() as i64, "song"), secs / 60))
         }
+        Page::Artist { .. } if own == 0 => ("ARTIST", "Not in your library yet".to_owned()),
         Page::Artist { .. } => {
-            let mut albums: Vec<&str> = recs.iter().map(|r| r.tags.album.as_str()).filter(|a| !a.is_empty()).collect();
+            let mut albums: Vec<&str> = recs[..own].iter().map(|r| r.tags.album.as_str()).filter(|a| !a.is_empty()).collect();
             albums.sort_unstable();
             albums.dedup();
-            ("ARTIST", format!("{} · {}", count(recs.len() as i64, "song"), count(albums.len() as i64, "album")))
+            ("ARTIST", format!("{} · {}", count(own as i64, "song"), count(albums.len() as i64, "album")))
+        }
+        Page::Found { .. } if found.is_some() => {
+            let f = found.as_ref().unwrap();
+            let by = this.found.by().unwrap_or_else(|| f.subtitle.clone());
+            let of = if recs.is_empty() { String::new() } else { format!(" · {} · {} min", count(recs.len() as i64, "song"), recs.iter().map(|r| r.seconds).sum::<u32>() / 60) };
+            (if f.kind == "album" { "ALBUM" } else { "PLAYLIST" }, format!("{by}{of}"))
         }
         _ => ("", count(recs.len() as i64, "song")),
     };
@@ -977,7 +1019,9 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
         },
         _ => None,
     };
+    let found_art = found.as_ref().filter(|f| f.cover_url.is_some()).map(|f| this.url_cover(f.cover_url.as_deref(), 220., 12.));
     let art = match (&first_cover, photo) {
+        _ if found_art.is_some() => found_art.unwrap(),
         (_, Some(p)) => gpui::img(p).size(px(220.)).rounded(px(110.)).object_fit(gpui::ObjectFit::Cover).into_any_element(),
         (Some(r), None) => this.rec_cover(r, 220., if round { 110. } else { 12. }),
         (None, None) => cover(None, &cover_record(0), 220., if round { 110. } else { 12. }),
@@ -1016,21 +1060,22 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
                         .when_some(station, |d, (kind, track, album, artist)| {
                             d.child(big_button("d-station", "radio", "Station", false).on_click(cx.listener(move |this, _, _, cx| this.start_station(kind, track, album.clone(), artist.clone(), cx))))
                         })
-                        .child({
+                        .when_some(found.clone(), |d, f| d.child(big_button("d-take", "list-add", "Add to Playlists", false).on_click(cx.listener(move |this, _, _, cx| this.take_found(f.clone(), cx)))))
+                        .when(found.is_none(), |d| d.child({
                             let r3 = recs.clone();
                             big_button("d-download", "folder-download", "Download", false).on_click(cx.listener(move |this, _, _, cx| {
                                 this.download(&r3);
                                 cx.notify();
                             }))
-                        }),
+                        })),
                 ),
         );
     let more = match &page {
         Page::Artist { name } => artist_more(this, name, cx),
         _ => None,
     };
-    let rows = track_rows(this, snap, "detail", &title, &recs, !matches!(page, Page::Album { .. }), window, cx);
-    let your_songs = more.is_some().then(|| div().px(px(28.)).pb(px(6.)).child(h2("Your Songs")));
+    let rows = track_rows(this, snap, "detail", &title, &recs, !matches!(page, Page::Album { .. }) && found.as_ref().is_none_or(|f| f.kind != "album"), window, cx);
+    let your_songs = more.is_some().then(|| div().px(px(28.)).pb(px(6.)).child(h2(if own == recs.len() { "Your Songs" } else { "Songs" })));
     div()
         .id("detail")
         .size_full()
@@ -1121,17 +1166,19 @@ fn artist_more(this: &mut WetOwl, name: &str, cx: &mut Context<WetOwl>) -> Optio
                 (h, None) => format!(" · {h} here"),
             };
             let sub = [year, kind].iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" · ") + &here;
-            let (t, ar, have) = (a.title.clone(), artist.clone(), a.have > 0);
+            let (t, ar, have, art_url) = (a.title.clone(), artist.clone(), a.have > 0, a.cover.clone());
             let c = card(("am-rec", i), art, a.title.clone(), sub, 162.)
-                .when(!have, |c| c.opacity(0.75))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    // kept: its album page; else what the search finds of it
-                    let page = if have { Page::Album { name: t.clone(), artist: ar.clone() } } else { Page::Search(format!("{ar} {t}")) };
-                    this.set_page(page, cx);
+                    // kept: its album page; else the album as a service has it
+                    if have {
+                        this.set_page(Page::Album { name: t.clone(), artist: ar.clone() }, cx);
+                    } else {
+                        this.open_album_named(&t, &ar, art_url.clone(), cx);
+                    }
                 }));
             cards.push(c.into_any_element());
         }
-        let hint = format!("{} · faded ones are not here yet", count(d.albums.len() as i64, "record"));
+        let hint = count(d.albums.len() as i64, "record");
         col = col.child(shelf(this, "am-records", "Discography", Some(hint), 162., cards, cx));
     } else if let Some(why) = &d.artist.unavailable {
         col = col.child(dim(format!("Their records could not be looked up: {why}"), 12.));
@@ -1156,6 +1203,9 @@ pub fn track_rows_why(this: &mut WetOwl, snap: &Snapshot, key: &'static str, nam
     let sel = this.lib_sel.filter(|(k, _)| *k == key).map(|(_, i)| i);
     // (drawn in one go: the glide steps here)
     let g = list::glide(window, key, sel);
+    // (among songs of elsewhere each says whether it is in the library, and a search has the
+    // room for it before they come; a list of the library's own does not)
+    let mixed = matches!(this.page, Page::Search(_) | Page::SearchSongs(_)) || recs.iter().any(|r| !r.tags.place.is_empty());
     let mut col = div().flex().flex_col();
     for (i, r) in recs.iter().enumerate() {
         // songs of many records: each its own cover
@@ -1163,7 +1213,7 @@ pub fn track_rows_why(this: &mut WetOwl, snap: &Snapshot, key: &'static str, nam
         let selected = sel == Some(i);
         let now = playing == Some(r.id);
         let fav = this.lib.favs.contains(&r.id);
-        let (all, nm, id, r2) = (recs.to_vec(), name.to_owned(), r.id, r.clone());
+        let (all, nm, rf, rh, r2) = (recs.to_vec(), name.to_owned(), r.clone(), r.clone(), r.clone());
         col = col.child(
             list::glide_row(&g, i, selected, active, i % 2 == 1)
                 .px(px(10.))
@@ -1191,21 +1241,25 @@ pub fn track_rows_why(this: &mut WetOwl, snap: &Snapshot, key: &'static str, nam
                         .when(!fav, |d| d.opacity(0.35).hover(|d| d.opacity(1.)))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.toggle_fav(id, cx);
+                            this.housed(&rf, cx, |this, r, cx| this.toggle_fav(r.id, cx));
                         })),
                 )
+                .when(mixed, |d| d.child(kept_mark(i, r, selected, cx)))
                 .child(list::cell(56., selected).flex().justify_end().child(if r.seconds > 0 { mmss(r.seconds as f64) } else { String::new() }))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     this.lib_sel = Some((key, i));
                     this.record_menu(r2.clone(), None, e.position, window, cx)
                 }))
+                .on_hover(cx.listener(move |this, on: &bool, _, cx| this.rest_on(&rh, *on, cx)))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     this.lib_sel = Some((key, i));
                     if e.click_count() >= 2 {
-                        if all[i].playable() {
-                            this.play_records(nm.clone(), all.clone(), i, false, cx);
+                        // out of a search: that song, and a station from it (Autoplay), not
+                        // the other answers one after the other
+                        if matches!(this.page, Page::Search(_)) && lock(&this.desk).autoplay() {
+                            this.play_records(all[i].title.clone(), vec![all[i].clone()], 0, false, cx);
                         } else {
-                            this.fetch_to_play(&all[i], cx);
+                            this.play_records(nm.clone(), all.clone(), i, false, cx);
                         }
                     }
                     cx.notify();
@@ -1213,6 +1267,24 @@ pub fn track_rows_why(this: &mut WetOwl, snap: &Snapshot, key: &'static str, nam
         );
     }
     col
+}
+
+/// Whether a song is in the library: ✓, or + to put it there.
+fn kept_mark(i: usize, r: &Record, selected: bool, cx: &mut Context<WetOwl>) -> AnyElement {
+    let at = div().id(("kept", i)).flex_none().size(px(22.)).rounded_full().flex().items_center().justify_center();
+    if !r.tags.outside {
+        return at.opacity(0.55).tooltip(lumen_ui::controls::tip("In your library")).child(symbol("object-select", 11., if selected { pal().text } else { pal().text_dim })).into_any_element();
+    }
+    let rec = r.clone();
+    let from = crate::search::place_name(&r.tags.place);
+    at.hover(|d| d.bg(gpui::rgba(pal().pressed)))
+        .tooltip(lumen_ui::controls::tip(if from.is_empty() { "Add to Library".to_owned() } else { format!("Add to Library · from {from}") }))
+        .child(symbol("list-add", 11., if selected { pal().text } else { pal().accent }))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.keep(&rec, cx);
+        }))
+        .into_any_element()
 }
 
 impl WetOwl {

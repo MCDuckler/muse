@@ -34,6 +34,15 @@ pub struct Tags {
     pub comment: String,
     /// When it was added, "YYYY-MM-DD".
     pub added: String,
+    /// Its cover's address, for a song the house has no number for yet.
+    #[serde(default)]
+    pub cover_url: Option<String>,
+    /// The place it was found at ("ytmusic", "soundcloud", …; "": the house's own).
+    #[serde(default)]
+    pub place: String,
+    /// Not in this person's library.
+    #[serde(default)]
+    pub outside: bool,
 }
 
 /// A record's loudness, as the box measured it: the gain that brings it to the house's
@@ -55,6 +64,9 @@ pub enum Audio {
     Synth { seed: u32 },
     /// On the house: its analysis and audio fetched when it goes on a deck.
     House { id: i64 },
+    /// Not on the house yet, and played all the same (away.rs): its YouTube video, where
+    /// that is known, and the song as it was found.
+    Away { video: Option<String>, found: Option<Box<wo_house::Found>> },
     /// On a rekordbox USB stick: the audio, its analysis (`.DAT`, the grid and cues read
     /// when it goes on a deck) and its cover, each a full path on the stick.
     Usb { path: PathBuf, anlz: Option<PathBuf>, artwork: Option<PathBuf> },
@@ -70,7 +82,7 @@ impl Record {
             bpm: t.bpm.unwrap_or(0.0),
             key: String::new(),
             seconds: (t.duration_ms.unwrap_or(0).max(0) / 1000) as u32,
-            audio: if t.ready() { Audio::House { id: t.id } } else { Audio::None },
+            audio: Record::audio_of(t),
             cover: t.cover_url.is_some(),
             cover_rgb: t.cover_rgb(),
             loudness: Loudness { gain_db: t.gain_db.map(|g| g as f32), true_peak_db: t.true_peak_db.map(|p| p as f32) },
@@ -93,7 +105,7 @@ impl Record {
             cover: t.artwork.is_some(),
             cover_rgb: None,
             loudness: Loudness::default(),
-            tags: Tags { album: t.album.clone(), genre: t.genre.clone(), rating: t.rating.min(5), comment: t.comment.clone(), added: t.date_added.clone() },
+            tags: Tags { album: t.album.clone(), genre: t.genre.clone(), rating: t.rating.min(5), comment: t.comment.clone(), added: t.date_added.clone(), ..Default::default() },
         }
     }
 

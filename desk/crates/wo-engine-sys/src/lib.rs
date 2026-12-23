@@ -160,6 +160,8 @@ unsafe extern "C" {
     pub fn we_deck_read(deck: i32, out: *mut we_deck_state);
     pub fn we_features(bus: i32, from: f64, to: f64, out: *mut we_features_state) -> i32;
     pub fn we_scope(bus: i32, at: f64, out: *mut f32, n: i32) -> i32;
+    pub fn we_deck_waiting(deck: i32) -> i32;
+    pub fn we_deck_pace(deck: i32) -> f64;
     pub fn we_deck_position(deck: i32) -> f64;
 }
 

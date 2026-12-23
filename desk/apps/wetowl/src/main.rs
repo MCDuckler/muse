@@ -498,13 +498,12 @@ impl WetOwl {
                 let id = *id;
                 people::person(self, id, snap, window, cx)
             }
-            Page::Album { .. } | Page::Artist { .. } => library::detail(self, snap, window, cx),
+            Page::Album { .. } | Page::Artist { .. } | Page::Found { .. } => library::detail(self, snap, window, cx),
             Page::Songs | Page::Playlist { .. } | Page::SearchSongs(_) | Page::Smart { .. } => music::songs(self, &snap, window, cx).into_any_element(),
             Page::Search(q) => {
                 let q = q.clone();
                 search::view(self, &q, snap, window, cx)
             }
-            Page::Found { .. } => search::found_page(self, cx),
             Page::Booth => {
                 if let Some(z) = booth::ZOOM.take() {
                     self.booth.zoom = z;

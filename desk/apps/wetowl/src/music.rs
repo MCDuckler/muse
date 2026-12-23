@@ -45,6 +45,8 @@ pub enum Do {
     /// never replaced from here).
     Load(usize),
     AddToPlaylist(i64),
+    /// Into this person's library.
+    Keep,
     /// The heart on or off.
     Fav,
     Station,
@@ -68,6 +70,79 @@ pub struct TrackDo(pub Do);
 impl WetOwl {
     pub fn on_track_do(&mut self, a: &TrackDo, window: &mut Window, cx: &mut Context<Self>) {
         let Some((i, rec)) = self.menu_target.clone() else { return };
+        let a = TrackDo(a.0);
+        // what needs the house's own number for it: told to the house first
+        let needs = matches!(a.0, Do::Fav | Do::Station | Do::AddToPlaylist(_) | Do::AddToJam | Do::JamNext | Do::Download | Do::NotForMe);
+        if needs && rec.id <= 0 && rec.away() {
+            return self.housed(&rec, cx, move |this, rec, cx| this.track_do(&a, i, rec, None, cx));
+        }
+        self.track_do(&a, i, rec, Some(window), cx);
+    }
+
+    /// `then` with the record as the house has it: told to the house first where it does not
+    /// know it (which puts it in this person's library).
+    pub fn housed(&mut self, rec: &Record, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Record, &mut Context<Self>) + 'static) {
+        let rec = lock(&self.desk).as_known(rec);
+        let found = match &rec.audio {
+            wo_deskcore::Audio::Away { found: Some(f), .. } if rec.id <= 0 => (**f).clone(),
+            _ => return then(self, rec, cx),
+        };
+        let asked = self.ask_house_cx(cx, move |h| h.add_found(&found), move |this, r, cx| match r {
+            Ok(t) => {
+                let rec = {
+                    let mut d = lock(&this.desk);
+                    d.away_known(rec.id, Ok(t));
+                    d.as_known(&rec)
+                };
+                then(this, rec, cx);
+            }
+            Err(e) => this.toast(format!("The house did not take “{}”: {e}", rec.title)),
+        });
+        if !asked {
+            self.toast("Not signed in to the house".to_string());
+        }
+    }
+
+    /// The pointer on a song (or off it): resting there, its sound is looked up already.
+    pub fn rest_on(&mut self, rec: &Record, on: bool, cx: &mut Context<Self>) {
+        if !on || !rec.away() {
+            if self.found.resting == Some(rec.id) {
+                self.found.resting = None;
+            }
+            return;
+        }
+        self.found.resting = Some(rec.id);
+        let rec = rec.clone();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
+            let _ = this.update(cx, |this, _| {
+                if this.found.resting == Some(rec.id) {
+                    lock(&this.desk).away_look(&rec);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A song put in this person's library (not played).
+    pub fn keep(&mut self, rec: &Record, cx: &mut Context<Self>) {
+        let rec = lock(&self.desk).as_known(rec);
+        let found = match &rec.audio {
+            wo_deskcore::Audio::Away { found: Some(f), .. } if rec.id <= 0 => (**f).clone(),
+            _ if rec.id > 0 => wo_house::Found { kind: "song".into(), place: "library".into(), id: rec.id.to_string(), title: rec.title.clone(), ..Default::default() },
+            _ => return,
+        };
+        let title = rec.title.clone();
+        self.ask_house(cx, move |h| h.add_found(&found), move |this, r| match r {
+            Ok(t) => {
+                lock(&this.desk).away_known(rec.id, Ok(t));
+                this.toast(format!("“{title}” is in your library"));
+            }
+            Err(e) => this.toast(format!("“{title}” was not added: {e}")),
+        });
+    }
+
+    fn track_do(&mut self, a: &TrackDo, i: usize, rec: Record, window: Option<&mut Window>, cx: &mut Context<Self>) {
         let mut d = lock(&self.desk);
         match a.0 {
             Do::PlayNow if i == usize::MAX => {
@@ -92,11 +167,17 @@ impl WetOwl {
             }
             Do::EditDetails => {
                 drop(d);
-                self.open_edit_details(&rec, window, cx);
+                if let Some(window) = window {
+                    self.open_edit_details(&rec, window, cx);
+                }
             }
             Do::AddToJam | Do::JamNext => {
                 drop(d);
                 self.add_to_jam(&rec, a.0 == Do::JamNext, cx);
+            }
+            Do::Keep => {
+                drop(d);
+                self.keep(&rec, cx);
             }
             Do::Fav => {
                 drop(d);
@@ -177,9 +258,14 @@ impl WetOwl {
     fn open_record_menu(&mut self, row: Option<usize>, rec: Record, playlist: Option<i64>, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use lumen_ui::menu::Item;
         self.want_favs(cx);
-        let playlists = lock(&self.desk).library().playlists.clone();
+        let (playlists, rec) = {
+            let d = lock(&self.desk);
+            (d.library().playlists.clone(), d.as_known(&rec))
+        };
+        let outside = rec.tags.outside.then(|| crate::search::place_name(&rec.tags.place).to_owned());
+        let numbered = rec.id > 0;
         let fav = self.lib.favs.contains(&rec.id);
-        let house = rec.id > 0;
+        let house = rec.id > 0 || rec.away();
         let (album, artist) = (!rec.tags.album.is_empty(), !rec.artist.is_empty());
         let rec_id = rec.id;
         self.menu_target = Some((row.unwrap_or(usize::MAX), rec));
@@ -192,12 +278,16 @@ impl WetOwl {
             items.push(Item::new("Add to Jam", TrackDo(Do::AddToJam)));
             items.push(Item::new("Play Next in Jam", TrackDo(Do::JamNext)));
         }
+        if let Some(from) = outside {
+            items.push(Item::Separator);
+            items.push(Item::new(if from.is_empty() { "Add to Library".to_string() } else { format!("Add to Library (from {from})") }, TrackDo(Do::Keep)));
+        }
         items.extend([
             Item::Separator,
             Item::new(if fav { "Remove from Favourites" } else { "Add to Favourites" }, TrackDo(Do::Fav)).enabled(house),
             Item::new("Start Station", TrackDo(Do::Station)).enabled(house),
             Item::new("Not For Me", TrackDo(Do::NotForMe)).enabled(house),
-            Item::new("Edit Details…", TrackDo(Do::EditDetails)).enabled(house),
+            Item::new("Edit Details…", TrackDo(Do::EditDetails)).enabled(numbered),
             Item::new("Go to Album", TrackDo(Do::GoAlbum)).enabled(album),
             Item::new("Go to Artist", TrackDo(Do::GoArtist)).enabled(artist),
             if self.dl.kept(rec_id) { Item::new("Remove Download", TrackDo(Do::RemoveDownload)) } else { Item::new("Download", TrackDo(Do::Download)).enabled(house) },
@@ -777,14 +867,9 @@ pub fn shown_rows(this: &WetOwl) -> Option<Vec<usize>> {
     )
 }
 
-/// Plays the open shelf in order from row `i` (Enter, double-click); one the house has not
-/// fetched yet is fetched first.
-pub fn play_row(this: &mut WetOwl, i: usize, cx: &mut Context<WetOwl>) {
-    let rec = lock(&this.desk).library().rows.get(i).cloned();
-    match rec.filter(|r| !r.playable() && r.id > 0) {
-        Some(r) => this.fetch_to_play(&r, cx),
-        None => play_from(this, i),
-    }
+/// Plays the open shelf in order from row `i` (Enter, double-click).
+pub fn play_row(this: &mut WetOwl, i: usize, _: &mut Context<WetOwl>) {
+    play_from(this, i);
 }
 
 fn play_from(this: &mut WetOwl, i: usize) {

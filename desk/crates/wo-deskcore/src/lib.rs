@@ -28,6 +28,7 @@ pub mod autodj;
 pub mod beat_fx;
 pub mod audio;
 pub mod autogain;
+pub mod away;
 pub mod elsewhere;
 pub mod fetch;
 pub mod follow;
@@ -142,6 +143,8 @@ pub struct DeckView {
     pub marks: [bool; 4],
     /// The record is being put on (its audio and analysis on their way).
     pub loading: bool,
+    /// It plays, but its sound is not in that far yet: held until it is.
+    pub waiting: bool,
     /// In the headphones (pre-fader listening).
     pub headphones: bool,
     /// Each pad's look off a stick (A–H: colour, name).
@@ -517,6 +520,7 @@ pub struct Desk {
     spent: [bool; 2],
     /// Records a hand queued for the Auto DJ (crate_.rs).
     hand_queue: Vec<Record>,
+    away: away::State,
     /// The library's next page asked for at this many rows.
     more_asked: Option<usize>,
     /// What the controllers' moves did, lately (the controllers page).
@@ -696,6 +700,7 @@ impl Desk {
             mind: Default::default(),
             set: Default::default(),
             hand_queue: vec![],
+            away: Default::default(),
             player: None,
             listen_fade: player::FADE,
             in_order: false,
@@ -784,6 +789,8 @@ impl Desk {
 
     /// A record onto a deck: its grid at once, its sound and waveform as they decode.
     pub fn load(&mut self, slot: usize, record: Record) {
+        let record = self.as_known(&record);
+        let stop = self.away_fresh(slot);
         self.mind.by_hand[slot] = false;
         self.spent[slot] = false;
         let deck = self.engine.deck(DeckId::new(slot).unwrap());
@@ -800,7 +807,7 @@ impl Desk {
                 let spb = 60.0 / record.bpm;
                 ((0..(synth::seconds(record.bpm) / spb) as usize).map(|b| b as f64 * spb).collect(), 0)
             }
-            Audio::House { .. } | Audio::Usb { .. } | Audio::None => (vec![], 0),
+            Audio::House { .. } | Audio::Away { .. } | Audio::Usb { .. } | Audio::None => (vec![], 0),
         };
         self.load_gen[slot] += 1;
         let turn = self.load_gen[slot];
@@ -824,6 +831,13 @@ impl Desk {
                 let _ = tx.send(library::Done::Cover { slot, turn, id, cover });
             });
         }
+        if let (Audio::Away { .. }, Some(url), Some(house)) = (&record.audio, record.tags.cover_url.clone(), self.house.clone()) {
+            let (id, tx) = (record.id, self.done_tx.clone());
+            thread::spawn(move || {
+                let cover = library::cover_at(&house, &url).map_err(|e| eprintln!("cover {url}: {e}")).ok();
+                let _ = tx.send(library::Done::Cover { slot, turn, id, cover });
+            });
+        }
         if let Audio::Usb { artwork: Some(art), .. } = &record.audio {
             let (art, id, tx) = (art.clone(), record.id, self.done_tx.clone());
             thread::spawn(move || {
@@ -832,6 +846,7 @@ impl Desk {
             });
         }
         let audio = record.audio.clone();
+        let id = record.id;
         let seconds = record.seconds as f64;
         let bpm = record.bpm;
         // its Auto Gain from what is known (the hand's, a measurement, the house's); the
@@ -841,28 +856,29 @@ impl Desk {
         let (house, tx) = (self.house.clone(), self.done_tx.clone());
         let loader = thread::spawn(move || {
             match audio {
+                // its sound first, as it comes; what the house knows of it beside that
                 Audio::House { id } => match house {
                     Some(house) => {
-                        let result = library::analyse(&house, id).map(Box::new);
-                        let ok = result.is_ok();
-                        let _ = tx.send(library::Done::Analysed { slot, turn, result });
-                        match house.audio(id) {
-                            Ok(path) if ok => {
-                                let mut tee = Tee { sink: &mut source, analyser: &mut analyser };
-                                if let Err(e) = wo_decode::decode(&path, RATE, &mut tee) {
-                                    let _ = tx.send(library::Done::LoadFailed { slot, turn, why: e.to_string() });
-                                }
-                            }
-                            Ok(_) => {}
-                            Err(e) => {
-                                let _ = tx.send(library::Done::LoadFailed { slot, turn, why: e.to_string() });
-                            }
+                        let (h2, tx2) = (house.clone(), tx.clone());
+                        thread::spawn(move || {
+                            let result = library::analyse(&h2, id).map(Box::new);
+                            let _ = tx2.send(library::Done::Analysed { slot, turn, result });
+                        });
+                        let mut tee = Tee { sink: &mut source, analyser: &mut analyser };
+                        if let Err(why) = house.sound(id).map_err(|e| e.to_string()).and_then(|s| away::decode(&s, &stop, &mut tee)) {
+                            let _ = tx.send(library::Done::LoadFailed { slot, turn, why });
                         }
                     }
                     None => {
                         let _ = tx.send(library::Done::LoadFailed { slot, turn, why: "not signed in to the house".into() });
                     }
                 },
+                Audio::Away { video, found } => {
+                    let mut tee = Tee { sink: &mut source, analyser: &mut analyser };
+                    if let Err(why) = away::play(house.as_ref(), id, video.as_deref(), found.as_deref(), &stop, &mut tee) {
+                        let _ = tx.send(library::Done::LoadFailed { slot, turn, why });
+                    }
+                }
                 Audio::File { path, .. } => {
                     let mut tee = Tee { sink: &mut source, analyser: &mut analyser };
                     if let Err(e) = wo_decode::decode(&path, RATE, &mut tee) {
@@ -996,6 +1012,7 @@ impl Desk {
         self.master_follows();
         self.history_tick();
         self.listens_tick();
+        self.away_tick();
         self.feed_stage();
         // following rekordbox, the decks are rekordbox's: no Auto DJ, however it was asked
         if !self.auto || self.follow.is_some() {
@@ -1047,7 +1064,7 @@ impl Desk {
         let begun = match self.mix.as_ref().and_then(|m| m.begun) {
             Some(b) => b,
             None if heard >= out - 0.005 => {
-                let b = (now, self.engine.deck(fd).read().rate.max(0.01));
+                let b = (now, self.engine.deck(fd).pace().max(0.01));
                 if let Some(m) = self.mix.as_mut() {
                     m.begun = Some(b);
                 }
@@ -1083,7 +1100,7 @@ impl Desk {
         if !tt.has_beats() || decoded < 20.0 {
             return;
         }
-        let pitch = fd.read().rate.max(0.01);
+        let pitch = fd.pace().max(0.01);
         let heard = fd.position();
         let mut dice = self.dice;
         let mut chance = move || {
@@ -1260,7 +1277,7 @@ impl Desk {
         match (&r.audio, r.cover) {
             (Audio::House { id }, true) => self.covers.get(*id, self.house.as_ref()),
             // one the house has not fetched yet: its cover is there already
-            (Audio::None, true) if r.id > 0 => self.covers.get(r.id, self.house.as_ref()),
+            (Audio::None | Audio::Away { .. }, true) if r.id > 0 => self.covers.get(r.id, self.house.as_ref()),
             (Audio::Usb { artwork: Some(art), .. }, true) => self.covers.get_file(r.id, art),
             _ => None,
         }
@@ -1316,6 +1333,7 @@ impl Desk {
                 stems: s.stems.state.clone(),
                 marks: [s.stems.state.ready(), !s.hands.grid.is_empty(), !s.timing.sections.is_empty(), s.vocals.as_ref().is_some_and(|v| v.bars.is_some())],
                 loading: s.loader.as_ref().is_some_and(|h| !h.is_finished()),
+                waiting: self.waits_for_sound(i),
                 headphones: self.audio.cue[i],
                 looks: s.marks.looks.clone(),
                 memory: s.marks.memory.clone(),
@@ -1834,7 +1852,7 @@ impl Desk {
         };
         let h = &mut self.slots[d].hands;
         (h.cue, h.pads, h.pitch, h.range) = (cue, pads, pitch, range);
-        let rate = self.engine.deck(DeckId::new(o).unwrap()).read().rate;
+        let rate = self.engine.deck(DeckId::new(o).unwrap()).pace();
         self.hands(d, |h, t| {
             h.set_pitch(h.pitch, t);
         });
@@ -2255,6 +2273,13 @@ impl Desk {
         self.stage.set_house(Some(wo_wire::House { server: house.session.server.clone(), token: house.session.token.clone() }));
         self.stage.set_show_house(Some(house.clone()));
         self.board.signed_in(house.clone());
+        let h = house.clone();
+        thread::spawn(move || {
+            if let Ok(Some(c)) = h.tube_client() {
+                wo_house::tube::set_client(c);
+            }
+            wo_house::tube::trim(away::CAP);
+        });
         self.house = Some(house);
         self.queue_signed_in();
         self.open_shelf(Shelf::All);
@@ -2385,6 +2410,12 @@ impl Desk {
                 Err(e) => self.library.error = Some(format!("{}: {e}", self.slots[slot].record.title)),
             },
             Done::Analysed { .. } => {}
+            Done::Known { was, got } => self.away_known(was, got),
+            Done::Arrived { slot, turn, track, analysed } if turn == self.load_gen[slot] => {
+                self.away_arrived(slot, &track);
+                self.handle(Done::Analysed { slot, turn, result: Ok(analysed) });
+            }
+            Done::Arrived { .. } => {}
             Done::Measured { slot, turn, key, lufs } => self.measured(slot, turn, key, lufs),
             Done::Matched { slot, turn, id, analysed } if turn == self.load_gen[slot] => {
                 let s = &mut self.slots[slot];
@@ -2406,6 +2437,8 @@ impl Desk {
             Done::Cover { .. } => {}
             Done::LoadFailed { slot, turn, why } if turn == self.load_gen[slot] => {
                 self.library.error = Some(format!("{}: {why}", self.slots[slot].record.title));
+                self.note(autodj::LogKind::Plan, format!("{} would not play: {why}", self.slots[slot].record.title));
+                self.away_cut(slot, &why);
             }
             Done::LoadFailed { .. } => {}
             Done::Stems { slot, turn, got } if turn == self.load_gen[slot] => self.got_stems(slot, got),
@@ -2983,7 +3016,7 @@ impl Desk {
             return wo_wire::Mix { on: true, kind, from: name(m.from), to: name(m.to), bars: m.bars, k: m.progress, ..Default::default() };
         }
         let d = self.engine.deck(DeckId::new(m.from).unwrap());
-        let rate = d.read().rate.max(0.01);
+        let rate = d.pace().max(0.01);
         let wait = (m.out - d.position()) / rate;
         if wait > 4.0 * self.spb(m.from) / rate {
             return wo_wire::Mix::default();

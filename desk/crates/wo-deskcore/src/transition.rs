@@ -121,7 +121,7 @@ impl Desk {
         let m = self.mix.as_ref().unwrap();
         let shots: Vec<steps::FxShot> = m.run.steps.iter().filter_map(|s| s.fx).collect();
         if !shots.is_empty() {
-            let rate = self.engine.deck(DeckId::new(m.from).unwrap()).read().rate.max(0.01);
+            let rate = self.engine.deck(DeckId::new(m.from).unwrap()).pace().max(0.01);
             let (move_s, beat) = (m.length / rate, self.spb(m.from) / rate);
             self.fx.prepare(&shots, move_s, beat);
         }
@@ -255,7 +255,7 @@ impl Desk {
             return;
         }
         self.slots[d].echo = (send, dry);
-        let beat = self.spb(d) / self.engine.deck(DeckId::new(d).unwrap()).read().rate.max(0.01);
+        let beat = self.spb(d) / self.engine.deck(DeckId::new(d).unwrap()).pace().max(0.01);
         self.engine.deck(DeckId::new(d).unwrap()).set_echo(send, dry, beat);
     }
 
@@ -298,8 +298,8 @@ impl Desk {
     /// A sound of the booth's own, fired now (fx.rs).
     fn fire_fx(&mut self, shot: steps::FxShot) {
         let Some(m) = self.mix.as_ref() else { return };
-        let beat = self.spb(m.from) / self.engine.deck(DeckId::new(m.from).unwrap()).read().rate.max(0.01);
-        let seconds = shot.seconds(m.length / self.engine.deck(DeckId::new(m.from).unwrap()).read().rate.max(0.01), beat);
+        let beat = self.spb(m.from) / self.engine.deck(DeckId::new(m.from).unwrap()).pace().max(0.01);
+        let seconds = shot.seconds(m.length / self.engine.deck(DeckId::new(m.from).unwrap()).pace().max(0.01), beat);
         self.fx.fire(&self.engine, shot, seconds, beat);
     }
 }

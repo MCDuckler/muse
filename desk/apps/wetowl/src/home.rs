@@ -142,7 +142,7 @@ pub fn song_rows(this: &mut WetOwl, snap: &Snapshot, id: &'static str, name: &st
     for (i, r) in recs.iter().take(cols * rows).enumerate() {
         let art = this.rec_cover(r, 40., 6.);
         let (all, r2, now, name, source) = (all.clone(), r.clone(), playing == Some(r.id), name.to_owned(), source.clone());
-        let why = if this.fetching(r) { Some("Fetching…".to_string()) } else { whys.get(i).filter(|w| !w.is_empty()).cloned() };
+        let why = whys.get(i).filter(|w| !w.is_empty()).cloned();
         grid = grid.child(
             div()
                 .id((id, i))
@@ -166,9 +166,6 @@ pub fn song_rows(this: &mut WetOwl, snap: &Snapshot, id: &'static str, name: &st
                         .children(why.map(|w| div().truncate().text_size(px(11.)).text_color(rgb(pal().accent)).child(w))),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if !all[i].playable() {
-                        return this.fetch_to_play(&all[i], cx);
-                    }
                     let source = source.clone().unwrap_or_else(|| this.page_source());
                     this.play_from_source(name.clone(), all.to_vec(), i, false, source);
                     cx.notify();

@@ -27,30 +27,63 @@ pub fn read(path: &Path, rate: u32) -> Edit {
 fn parse(path: &Path, rate: u32) -> Option<Edit> {
     let mut f = File::open(path).ok()?;
     let end = f.metadata().ok()?.len();
-    let moov = find(&mut f, 0, end, b"moov")?;
-    let mvhd = find(&mut f, moov.0, moov.1, b"mvhd")?;
-    let movie_scale = timescale(&mut f, mvhd)?;
+    parse_in(&mut f, end, rate)
+}
+
+/// The same out of an open file (`end`: where it ends, or past it).
+pub(crate) fn read_in(f: &mut (impl Read + Seek), end: u64, rate: u32) -> Edit {
+    parse_in(f, end, rate).unwrap_or_default()
+}
+
+/// Whether an MP4's index comes before its sound, so it plays read straight through (YouTube's
+/// and the house's do). None: not an MP4.
+pub(crate) fn index_first(f: &mut (impl Read + Seek)) -> Option<bool> {
+    let mut at = 0u64;
+    // (a handful of boxes at most come before either)
+    for i in 0..64 {
+        let head = bytes::<8>(f, at)?;
+        match &head[4..8] {
+            b"moov" => return Some(true),
+            b"mdat" | b"moof" => return Some(false),
+            b"ftyp" => {}
+            _ if i == 0 => return None,
+            _ => {}
+        }
+        let size = u32::from_be_bytes(head[..4].try_into().ok()?) as u64;
+        at += match size {
+            1 => u64::from_be_bytes(bytes::<8>(f, at + 8)?),
+            s if s >= 8 => s,
+            _ => return Some(false),
+        };
+    }
+    Some(false)
+}
+
+fn parse_in<F: Read + Seek>(f: &mut F, end: u64, rate: u32) -> Option<Edit> {
+    let moov = find(f, 0, end, b"moov")?;
+    let mvhd = find(f, moov.0, moov.1, b"mvhd")?;
+    let movie_scale = timescale(f, mvhd)?;
     let mut at = moov.0;
-    while let Some(trak) = find(&mut f, at, moov.1, b"trak") {
+    while let Some(trak) = find(f, at, moov.1, b"trak") {
         at = trak.1;
-        let Some(mdia) = find(&mut f, trak.0, trak.1, b"mdia") else { continue };
-        let Some(hdlr) = find(&mut f, mdia.0, mdia.1, b"hdlr") else { continue };
-        if bytes::<4>(&mut f, hdlr.0 + 8)? != *b"soun" {
+        let Some(mdia) = find(f, trak.0, trak.1, b"mdia") else { continue };
+        let Some(hdlr) = find(f, mdia.0, mdia.1, b"hdlr") else { continue };
+        if bytes::<4>(f, hdlr.0 + 8)? != *b"soun" {
             continue;
         }
-        let mdhd = find(&mut f, mdia.0, mdia.1, b"mdhd")?;
-        let media_scale = timescale(&mut f, mdhd)?;
-        let edts = find(&mut f, trak.0, trak.1, b"edts")?;
-        let elst = find(&mut f, edts.0, edts.1, b"elst")?;
-        let version = bytes::<1>(&mut f, elst.0)?[0];
-        let count = u32::from_be_bytes(bytes::<4>(&mut f, elst.0 + 4)?);
+        let mdhd = find(f, mdia.0, mdia.1, b"mdhd")?;
+        let media_scale = timescale(f, mdhd)?;
+        let edts = find(f, trak.0, trak.1, b"edts")?;
+        let elst = find(f, edts.0, edts.1, b"elst")?;
+        let version = bytes::<1>(f, elst.0)?[0];
+        let count = u32::from_be_bytes(bytes::<4>(f, elst.0 + 4)?);
         let mut o = elst.0 + 8;
         let mut lead_in = 0u64; // empty edits: silence before the music (rare)
         for _ in 0..count {
             let (dur, media_time) = if version == 1 {
-                (u64::from_be_bytes(bytes::<8>(&mut f, o)?), i64::from_be_bytes(bytes::<8>(&mut f, o + 8)?))
+                (u64::from_be_bytes(bytes::<8>(f, o)?), i64::from_be_bytes(bytes::<8>(f, o + 8)?))
             } else {
-                (u32::from_be_bytes(bytes::<4>(&mut f, o)?) as u64, i32::from_be_bytes(bytes::<4>(&mut f, o + 4)?) as i64)
+                (u32::from_be_bytes(bytes::<4>(f, o)?) as u64, i32::from_be_bytes(bytes::<4>(f, o + 4)?) as i64)
             };
             o += if version == 1 { 20 } else { 12 };
             if media_time < 0 {
@@ -70,7 +103,7 @@ fn parse(path: &Path, rate: u32) -> Option<Edit> {
 }
 
 /// The first box of `kind` within [from, to): its contents' start and its end.
-fn find(f: &mut File, from: u64, to: u64, kind: &[u8; 4]) -> Option<(u64, u64)> {
+fn find(f: &mut (impl Read + Seek), from: u64, to: u64, kind: &[u8; 4]) -> Option<(u64, u64)> {
     let mut at = from;
     while at + 8 <= to {
         let head = bytes::<8>(f, at)?;
@@ -86,20 +119,23 @@ fn find(f: &mut File, from: u64, to: u64, kind: &[u8; 4]) -> Option<(u64, u64)> 
             return None;
         }
         if &head[4..8] == kind {
-            return Some((body, (at + size).min(to)));
+            return Some((body, at.saturating_add(size).min(to)));
         }
-        at += size;
+        at = at.checked_add(size)?;
     }
     None
 }
 
 /// mvhd's or mdhd's timescale (same place in both).
-fn timescale(f: &mut File, b: (u64, u64)) -> Option<u32> {
+fn timescale(f: &mut (impl Read + Seek), b: (u64, u64)) -> Option<u32> {
     let version = bytes::<1>(f, b.0)?[0];
     Some(u32::from_be_bytes(bytes::<4>(f, b.0 + if version == 1 { 20 } else { 12 })?))
 }
 
-fn bytes<const N: usize>(f: &mut File, at: u64) -> Option<[u8; N]> {
+trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
+
+fn bytes<const N: usize>(f: &mut dyn ReadSeek, at: u64) -> Option<[u8; N]> {
     let mut b = [0u8; N];
     f.seek(SeekFrom::Start(at)).ok()?;
     f.read_exact(&mut b).ok()?;

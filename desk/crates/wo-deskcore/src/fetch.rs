@@ -92,9 +92,7 @@ pub struct Here {
 pub type HereMap = Arc<Mutex<HashMap<i64, Here>>>;
 
 /// A YouTube video id and nothing else: it goes on a command line.
-pub fn is_video_id(s: &str) -> bool {
-    s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-}
+pub use wo_house::tube::is_video_id;
 
 /// yt-dlp's arguments for one song (ytdlp.dart's ytdlpArgs).
 pub fn ytdlp_args(video_id: &str, out_dir: &Path, js: &str) -> Vec<String> {
@@ -167,6 +165,65 @@ pub fn read_line(raw: &str) -> (Option<(f64, String)>, bool, Option<String>) {
 /// The integrated loudness out of ffmpeg's ebur128 report (its last "I:" line).
 pub fn lufs_of(stderr: &str) -> Option<f64> {
     stderr.lines().filter_map(|l| l.trim().strip_prefix("I:")).filter_map(|v| v.trim().split_whitespace().next()?.parse::<f64>().ok()).last()
+}
+
+/// Where a video's audio is, as yt-dlp finds it (None: it is not installed, or does not).
+pub fn address(video: &str) -> Option<String> {
+    static TOOLS: std::sync::OnceLock<Option<(PathBuf, &'static str)>> = std::sync::OnceLock::new();
+    let dirs = search_path;
+    let (ytdlp, js) = TOOLS
+        .get_or_init(|| {
+            let d = dirs();
+            Some((which("yt-dlp", &d)?, if which("node", &d).is_some() { "node" } else { "deno" }))
+        })
+        .as_ref()?;
+    if !is_video_id(video) {
+        return None;
+    }
+    let out = Command::new(ytdlp)
+        .args(["--js-runtimes", js, "-f", "140/bestaudio[acodec^=mp4a]", "--no-playlist", "--socket-timeout", "10", "-g"])
+        .arg(format!("https://music.youtube.com/watch?v={video}"))
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    let url = String::from_utf8(out.stdout).ok()?.lines().next()?.trim().to_owned();
+    wo_house::tube::is_theirs(&url).then_some(url)
+}
+
+/// A song streamed here handed in to the house, so it is there for every device: its file
+/// put in order as the pool's are (needs ffmpeg). Ok(false): not from here — the house has
+/// it, another computer is at it, or this one has no ffmpeg.
+pub fn hand_in(house: &House, id: i64, video: &str, file: &Path, lufs: Option<f32>) -> Result<bool, String> {
+    let Some(ffmpeg) = which("ffmpeg", &search_path()) else { return Ok(false) };
+    if !file.exists() {
+        return Ok(false);
+    }
+    let Some(job) = house.claim(id).map_err(|e| e.to_string())? else { return Ok(house.track(id).is_ok_and(|t| t.ready())) };
+    let done = (|| {
+        if job.video_id != video {
+            return Err("the house wants another video of it".to_owned());
+        }
+        // (the same sound, its index in front as one: YouTube's comes in pieces)
+        let to = std::env::temp_dir().join(format!("wetowl-hand-in-{}-{}.m4a", job.id, std::process::id()));
+        let r = Command::new(ffmpeg).args(["-v", "error", "-y", "-i"]).arg(file).args(["-map", "0:a:0", "-c", "copy", "-movflags", "+faststart"]).arg(&to).stdin(Stdio::null()).output().map_err(|e| e.to_string());
+        let r = r.and_then(|r| if r.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&r.stderr).trim().to_owned()) }).and_then(|()| {
+            let meta = serde_json::json!({
+                "track_id": job.track_id, "video_id": job.video_id, "codec": "aac",
+                "loudness_lufs": lufs,
+                "gain_db": lufs.map(|l| ((-14.0 - l as f64) * 100.0).round() / 100.0),
+            });
+            house.job_complete(&job, &to, &meta).map_err(|e| e.to_string())
+        });
+        let _ = std::fs::remove_file(&to);
+        r
+    })();
+    match done {
+        Ok(()) => Ok(true),
+        Err(e) => {
+            let _ = house.job_release(&job);
+            Err(e)
+        }
+    }
 }
 
 fn set(map: &HereMap, id: i64, stage: &str, percent: Option<f64>, error: Option<String>) {

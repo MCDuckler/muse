@@ -1,19 +1,20 @@
-//! Search, as the Android app has it: what the house has — the one thing most likely meant,
-//! the best songs, playlists, albums, artists — then what the other services found (YouTube
-//! Music, SoundCloud, Bandcamp…); all of it, or one kind. A song found elsewhere plays once
-//! the house has fetched it; a record or a list found elsewhere opens, and can be taken
-//! whole as a playlist.
-use std::collections::HashSet;
+//! Search: the one thing most likely meant, then songs, playlists, albums and artists — the
+//! library's and what YouTube Music, YouTube, SoundCloud, Bandcamp and Spotify have, in one
+//! list of each kind. A song plays at once wherever it is; one not in the library has a +
+//! where the library's have a ✓. In Library shows only what is.
+//!
+//! Each service is asked by itself and comes in when it answers: what is on the page stays
+//! where it is, what comes later goes after it.
+use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, Div, FontWeight, MouseButton, SharedString, Stateful, Window, div, img, prelude::*, px, rgb, rgba};
-use lumen_ui::controls::symbol;
+use gpui::{AnyElement, Context, Div, FontWeight, MouseButton, Stateful, Window, div, img, prelude::*, px, rgb, rgba};
 use lumen_ui::theme::*;
 use wo_deskcore::{Record, Shelf, Snapshot};
 use wo_house::{AlbumSummary, ArtistSummary, Found, FoundList, PlaylistSummary};
 
-use crate::library::{Load, album_card, artist_card, big_button, card, count, cover_record, dim, h1, h2, shelf, track_rows_why};
+use crate::library::{Load, album_card, artist_card, card, count, cover_record, dim, h1, h2, shelf, track_rows_why};
 use crate::places::{TILE_ART, columns, tile};
-use crate::music::{cover, mmss};
+use crate::music::cover;
 use crate::{Page, WetOwl, lock};
 
 #[derive(Default)]
@@ -22,16 +23,112 @@ pub struct SearchState {
     q: String,
     albums: Load<Vec<AlbumSummary>>,
     artists: Load<Vec<ArtistSummary>>,
-    /// What the other services found, and what those that could not be asked said.
-    found: Load<(Vec<Found>, Vec<(String, String)>)>,
-    /// Songs being fetched to play (by their key).
-    pub fetching: HashSet<String>,
+    /// What the services found, in the order it goes on the page.
+    away: Vec<Found>,
+    /// Answers held back until YouTube Music's (the best there is) has its place before them.
+    held: Vec<Found>,
+    /// What those that could not be asked said.
+    notes: Vec<(String, String)>,
+    /// Services still to answer, whether YouTube Music has, and when they were asked.
+    left: usize,
+    led: bool,
+    asked_at: Option<Instant>,
     /// A record or list found elsewhere, open (its page), and its songs.
     pub open: Option<(Found, Load<FoundList>)>,
+    /// The song the pointer rests on.
+    pub resting: Option<i64>,
     /// Which kind of answer shows.
     kind: Kind,
     /// Those opened before it (to come back to).
     opened: Vec<Found>,
+}
+
+/// The services asked, each by itself.
+const PLACES: [&str; 5] = ["ytmusic", "youtube", "soundcloud", "bandcamp", "spotify"];
+/// So long the others' answers wait for YouTube Music's.
+const LEAD: Duration = Duration::from_millis(2500);
+
+impl SearchState {
+    /// A service's answer: after what is on the page already, what is there not again.
+    fn came(&mut self, place: &str, items: Vec<Found>) {
+        self.left = self.left.saturating_sub(1);
+        self.led |= place == "ytmusic";
+        if place == "ytmusic" {
+            self.put(items);
+        } else {
+            self.held.extend(items);
+        }
+        self.release();
+    }
+
+    /// The answers held back put on the page, once they need not wait any more.
+    fn release(&mut self) {
+        if self.led || self.left == 0 || self.asked_at.is_some_and(|t| t.elapsed() >= LEAD) {
+            let held = std::mem::take(&mut self.held);
+            self.put(held);
+        }
+    }
+
+    fn put(&mut self, items: Vec<Found>) {
+        for f in items.into_iter().filter(|f| f.place != "library" && f.unavailable.is_none()) {
+            if !self.away.iter().any(|x| x.key() == f.key() || same_found(x, &f)) {
+                self.away.push(f);
+            }
+        }
+    }
+
+    /// The best of what the services have is on the page (or they have none).
+    fn settled(&self) -> bool {
+        self.held.is_empty() && (self.led || self.left == 0 || self.asked_at.is_some_and(|t| t.elapsed() >= LEAD))
+    }
+
+    /// Who the open record or list is by, as its own page says.
+    pub fn by(&self) -> Option<String> {
+        self.open.as_ref().and_then(|(_, l)| l.ok()).and_then(|l| l.artist.clone()).filter(|a| !a.is_empty())
+    }
+}
+
+/// Letters and digits only, small: names compared by them.
+pub fn plain(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
+}
+
+/// The same song (or record) from two services: its name and who it is by; a song's length
+/// within a few seconds.
+pub fn same(a: (&str, &str, i64), b: (&str, &str, i64)) -> bool {
+    let who = |s: &str| plain(s.split(" · ").next().unwrap_or("").split(", ").next().unwrap_or(""));
+    plain(a.0) == plain(b.0) && who(a.1) == who(b.1) && (a.2 == 0 || b.2 == 0 || (a.2 - b.2).abs() <= 4)
+}
+
+fn same_found(a: &Found, b: &Found) -> bool {
+    let secs = |f: &Found| f.duration_ms.unwrap_or(0) / 1000;
+    (a.plays() && b.plays() || a.kind == b.kind) && same((&a.title, &a.subtitle, secs(a)), (&b.title, &b.subtitle, secs(b)))
+}
+
+/// Every word of `q` is in the song's name, its artists' or its album's: what was meant,
+/// rather than something like it.
+fn meant(r: &Record, q: &str) -> bool {
+    let all = format!("{} {} {}", r.title, r.artist, r.tags.album).to_lowercase();
+    let all_plain = plain(&all);
+    q.to_lowercase().split_whitespace().all(|w| all.contains(w) || (!plain(w).is_empty() && all_plain.contains(&plain(w))))
+}
+
+/// The songs as they go on the page: the library's that were meant (`few`: the first of
+/// them only, so there is room for the rest), then the services', then the library's that
+/// are only like it (once the services' are in: nothing moves when they come).
+fn merged(here: &[Record], away: &[Record], q: &str, few: Option<usize>, settled: bool) -> Vec<Record> {
+    let (sure, like): (Vec<&Record>, Vec<&Record>) = here.iter().partition(|r| meant(r, q));
+    let mut out: Vec<Record> = sure.into_iter().take(few.unwrap_or(usize::MAX)).cloned().collect();
+    let secs = |r: &Record| r.seconds as i64;
+    for r in away {
+        if !here.iter().chain(&out).any(|x| x.id == r.id || same((&x.title, &x.artist, secs(x)), (&r.title, &r.artist, secs(r)))) {
+            out.push(r.clone());
+        }
+    }
+    if settled {
+        out.extend(like.into_iter().cloned());
+    }
+    out
 }
 
 /// What a service is called.
@@ -57,8 +154,13 @@ impl WetOwl {
         self.found.kind = Kind::All;
         self.found.albums = Load::Busy;
         self.found.artists = Load::Busy;
-        self.found.found = Load::Busy;
-        let (q1, q2, q3) = (q.to_owned(), q.to_owned(), q.to_owned());
+        self.found.away.clear();
+        self.found.held.clear();
+        self.found.notes.clear();
+        self.found.left = PLACES.len();
+        self.found.led = false;
+        self.found.asked_at = Some(Instant::now());
+        let (q1, q2) = (q.to_owned(), q.to_owned());
         let still = |this: &WetOwl, q: &str| this.found.q == q;
         let k = q.to_owned();
         self.ask_house(cx, move |h| h.albums(&q1, "name", 0, 24), move |this, r| {
@@ -72,111 +174,72 @@ impl WetOwl {
                 this.found.artists = r.map(|l| l.items).map_or_else(Load::Err, Load::Ok);
             }
         });
-        let k = q.to_owned();
-        let asked = self.ask_house(cx, move |h| h.everything(&q3, "all", "all"), move |this, r| {
-            if still(this, &k) {
-                this.found.found = r.map_or_else(Load::Err, Load::Ok);
+        for place in PLACES {
+            let (q3, k) = (q.to_owned(), q.to_owned());
+            let asked = self.ask_house(cx, move |h| h.everything(&q3, "all", place), move |this, r| {
+                if still(this, &k) {
+                    let items = match r {
+                        Ok((items, notes)) => {
+                            this.found.notes.extend(notes);
+                            items
+                        }
+                        Err(e) => {
+                            this.found.notes.push((place.to_owned(), e));
+                            vec![]
+                        }
+                    };
+                    this.found.came(place, items);
+                }
+            });
+            if !asked {
+                self.found.left = 0;
             }
-        });
-        if !asked {
-            self.found.found = Load::Err("Not signed in to the house".into());
         }
-    }
-
-    /// A song found elsewhere, played: at once when the house has it, else once it has
-    /// fetched it (the row says so meanwhile).
-    pub fn play_found(&mut self, f: Found, cx: &mut Context<Self>) {
-        if let Some(t) = f.track.as_ref().filter(|t| t.ready()) {
-            let r = Record::from_house(t);
-            return self.play_records(r.title.clone(), vec![r], 0, false, cx);
-        }
-        let key = f.key();
-        if !self.found.fetching.insert(key.clone()) {
-            return;
-        }
-        let title = f.title.clone();
-        self.ask_house_cx(cx, move |h| h.add_found(&f), move |this, r, cx| match r {
-            Ok(t) if t.ready() => {
-                this.found.fetching.remove(&key);
-                let r = Record::from_house(&t);
-                this.play_now(r.title.clone(), vec![r], 0, false);
-            }
-            Ok(t) => {
-                this.toast(format!("Fetching “{title}”: it plays when the house has it"));
-                this.wait_ready(t.id, key, 0, cx);
-            }
-            Err(e) => {
-                this.found.fetching.remove(&key);
-                this.toast(format!("Could not fetch “{title}”: {e}"));
-            }
-        });
-        cx.notify();
-    }
-
-    /// A song of a list here that the house has not fetched yet: fetched before the others,
-    /// played once it is in.
-    pub fn fetch_to_play(&mut self, r: &Record, cx: &mut Context<Self>) {
-        let (id, title, key) = (r.id, r.title.clone(), fetch_key(r));
-        if !self.found.fetching.insert(key.clone()) {
-            return;
-        }
-        let asked = self.ask_house_cx(cx, move |h| h.promote(&[id]), move |this, r, cx| match r {
-            Ok(()) => {
-                this.toast(format!("Fetching “{title}”: it plays when the house has it"));
-                this.wait_ready(id, key, 0, cx);
-            }
-            Err(e) => {
-                this.found.fetching.remove(&key);
-                this.toast(format!("Could not fetch “{title}”: {e}"));
-            }
-        });
-        if !asked {
-            self.found.fetching.remove(&fetch_key(r));
-        }
-        cx.notify();
-    }
-
-    /// `r` is on its way (see [`Self::fetch_to_play`]).
-    pub fn fetching(&self, r: &Record) -> bool {
-        self.found.fetching.contains(&fetch_key(r))
-    }
-
-    /// A song found elsewhere, kept in the library (not played).
-    fn keep_found(&mut self, f: Found, cx: &mut Context<Self>) {
-        let title = f.title.clone();
-        self.ask_house(cx, move |h| h.add_found(&f), move |this, r| match r {
-            Ok(t) if t.ready() => this.toast(format!("“{title}” is in your library")),
-            Ok(_) => this.toast(format!("“{title}” is being fetched into your library")),
-            Err(e) => this.toast(format!("Not added: {e}")),
-        });
-    }
-
-    /// Asks the house every two seconds (four minutes at most) whether record `id` is
-    /// fetched; plays it once it is.
-    fn wait_ready(&mut self, id: i64, key: String, tries: u32, cx: &mut Context<Self>) {
-        if tries >= 120 {
-            self.found.fetching.remove(&key);
-            return self.toast("The house is still fetching it: find it in Songs once it is in".to_string());
-        }
+        // (those that waited for YouTube Music go on the page without it)
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(std::time::Duration::from_secs(2)).await;
+            cx.background_executor().timer(LEAD + Duration::from_millis(20)).await;
             let _ = this.update(cx, |this, cx| {
-                this.ask_house_cx(cx, move |h| h.track(id), move |this, r, cx| match r {
-                    Ok(t) if t.ready() => {
-                        this.found.fetching.remove(&key);
-                        let r = Record::from_house(&t);
-                        this.play_now(r.title.clone(), vec![r], 0, false);
-                    }
-                    Ok(t) if t.state == "failed" || t.state == "error" => {
-                        this.found.fetching.remove(&key);
-                        this.toast(format!("“{}” could not be fetched{}", t.title, t.fail_reason.map(|w| format!(": {w}")).unwrap_or_default()));
-                    }
-                    // still coming (or the house did not answer this time): again
-                    _ => this.wait_ready(id, key, tries + 1, cx),
-                });
+                this.found.release();
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// The songs of the record or list open, as records.
+    pub fn found_records(&self) -> Load<Vec<Record>> {
+        let Some((f, l)) = &self.found.open else { return Load::Idle };
+        match l {
+            Load::Ok(l) => {
+                let d = lock(&self.desk);
+                Load::Ok(
+                    l.tracks
+                        .iter()
+                        .map(|t| {
+                            // (what the list leaves out of its songs it says of itself)
+                            let mut t = t.clone();
+                            t.cover_url = t.cover_url.or(f.cover_url.clone());
+                            if f.kind == "album" {
+                                t.album = t.album.or(Some(l.title.clone().unwrap_or(f.title.clone())));
+                            }
+                            if t.subtitle.is_empty() {
+                                t.subtitle = l.artist.clone().unwrap_or_default();
+                            }
+                            d.as_known(&Record::from_found(&t))
+                        })
+                        .collect(),
+                )
+            }
+            Load::Err(e) => Load::Err(format!("Its songs could not be had: {e}")),
+            _ => Load::Busy,
+        }
+    }
+
+    /// An artist's record that is not here, opened as YouTube Music has it: its page at once,
+    /// its songs as they come.
+    pub fn open_album_named(&mut self, title: &str, artist: &str, cover: Option<String>, cx: &mut Context<Self>) {
+        let f = Found { kind: "album".into(), place: "ytmusic".into(), id: format!("{BY_NAME}{artist}\n{title}"), title: title.into(), subtitle: artist.into(), cover_url: cover, ..Default::default() };
+        self.open_found(f, cx);
     }
 
     /// A record or a list found elsewhere, opened: its page, its songs asked of the house.
@@ -191,7 +254,7 @@ impl WetOwl {
         self.found.opened.retain(|o| o.key() != key);
         self.found.opened.push(f.clone());
         self.found.open = Some((f.clone(), Load::Busy));
-        self.ask_house(cx, move |h| h.found_list(&f), move |this, r| {
+        self.ask_house(cx, move |h| h.found_list(&real(&h, &f)?), move |this, r| {
             if let Some((o, l)) = &mut this.found.open
                 && o.key() == key
             {
@@ -211,8 +274,8 @@ impl WetOwl {
     }
 
     /// A list found elsewhere, taken whole as a playlist of this person's.
-    fn take_found(&mut self, f: Found, cx: &mut Context<Self>) {
-        self.ask_house(cx, move |h| h.take_list(&f), |this, r| match r {
+    pub fn take_found(&mut self, f: Found, cx: &mut Context<Self>) {
+        self.ask_house(cx, move |h| h.take_list(&real(&h, &f)?), |this, r| match r {
             Ok(name) => {
                 lock(&this.desk).refresh_playlists();
                 this.toast(format!("“{name}” added to your playlists: its songs are being fetched"));
@@ -230,65 +293,24 @@ impl WetOwl {
     }
 }
 
-fn fetch_key(r: &Record) -> String {
-    format!("track {}", r.id)
-}
+/// Before the artist and title of a record known only by them.
+const BY_NAME: &str = "?";
 
-fn badge(place: &str) -> Div {
-    div().flex_none().px(px(6.)).py(px(1.)).rounded(px(4.)).bg(rgba(pal().hover)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(pal().text_dim)).child(place_name(place).to_owned())
-}
-
-/// One song found elsewhere: a click plays it (fetched first when need be); + keeps it.
-fn found_row(this: &mut WetOwl, id: impl Into<gpui::ElementId>, f: &Found, cx: &mut Context<WetOwl>) -> Stateful<Div> {
-    let art = this.url_cover(f.cover_url.as_deref(), 40., 6.);
-    let fetching = this.found.fetching.contains(&f.key());
-    let gone = f.unavailable.clone();
-    let (fp, fk) = (f.clone(), f.clone());
-    div()
-        .id(id)
-        .group("found-row")
-        .flex()
-        .items_center()
-        .gap(px(10.))
-        .p(px(6.))
-        .rounded(px(8.))
-        .hover(|d| d.bg(rgba(pal().hover)))
-        .when(gone.is_some(), |d| d.opacity(0.45))
-        .child(art)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().truncate().child(f.title.clone()))
-                .child(div().flex().items_center().gap(px(6.)).min_w_0().child(badge(&f.place)).child(div().truncate().text_size(px(12.)).text_color(rgb(pal().text_dim)).child(gone.clone().unwrap_or_else(|| f.subtitle.clone())))),
-        )
-        .when(f.known, |d| d.child(dim("In library", 11.)))
-        .when(fetching, |d| d.child(dim("Fetching…", 11.)))
-        .child(dim(f.duration_ms.map(|ms| mmss(ms as f64 / 1000.)).unwrap_or_default(), 12.).w(px(44.)).flex().justify_end())
-        .when(gone.is_none(), |d| {
-            d.child(
-                div()
-                    .id("keep")
-                    .size(px(24.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .invisible()
-                    .group_hover("found-row", |s| s.visible())
-                    .hover(|d| d.bg(rgba(pal().pressed)))
-                    .tooltip(lumen_ui::controls::tip("Add to Library"))
-                    .child(symbol("list-add", 12., pal().text_dim))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.keep_found(fk.clone(), cx);
-                    })),
-            )
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.play_found(fp.clone(), cx)))
-        })
+/// The record itself, where it is known only by its name: looked for on YouTube Music.
+fn real(h: &wo_house::House, f: &Found) -> Result<Found, wo_house::Error> {
+    let Some((artist, title)) = f.id.strip_prefix(BY_NAME).and_then(|n| n.split_once('\n')) else { return Ok(f.clone()) };
+    let (hits, _) = h.everything(&format!("{artist} {title}"), "album", &f.place)?;
+    let by = |x: &&Found| plain(&x.subtitle).contains(&plain(artist));
+    let named = |x: &&Found| plain(&x.title) == plain(title);
+    let near = |x: &&Found| !plain(title).is_empty() && (plain(&x.title).starts_with(&plain(title)) || plain(title).starts_with(&plain(&x.title)));
+    let hits: Vec<&Found> = hits.iter().filter(|x| x.kind == "album" && x.place != "library").collect();
+    hits.iter()
+        .copied()
+        .find(|x| named(x) && by(x))
+        .or_else(|| hits.iter().copied().find(|x| near(x) && by(x)))
+        .or_else(|| hits.iter().copied().find(named))
+        .cloned()
+        .ok_or_else(|| wo_house::Error::Net(format!("YouTube Music has no “{title}” by {artist}")))
 }
 
 fn section(title: &str, body: impl IntoElement) -> Div {
@@ -304,10 +326,11 @@ pub enum Kind {
     Albums,
     Artists,
     Playlists,
-    Elsewhere,
+    /// Only what is in the library, of every kind.
+    Here,
 }
 
-const KINDS: [(Kind, &str); 6] = [(Kind::All, "All"), (Kind::Songs, "Songs"), (Kind::Albums, "Albums"), (Kind::Artists, "Artists"), (Kind::Playlists, "Playlists"), (Kind::Elsewhere, "Elsewhere")];
+const KINDS: [(Kind, &str); 6] = [(Kind::All, "All"), (Kind::Songs, "Songs"), (Kind::Albums, "Albums"), (Kind::Artists, "Artists"), (Kind::Playlists, "Playlists"), (Kind::Here, "In Library")];
 
 /// How well `name` answers `q` (both as typed): its whole name, its start, a word's start,
 /// somewhere in it; 0: not at all.
@@ -324,6 +347,14 @@ fn fits(name: &str, q: &str) -> u32 {
     } else {
         u32::from(name.contains(&q))
     }
+}
+
+/// The artist `q` names, by the songs found: one the library has nothing by is an artist all
+/// the same. (More than one song: a single one may be anybody's.)
+fn artist_by_songs(q: &str, songs: &[Record]) -> Option<ArtistSummary> {
+    let name = |r: &Record| r.artist.split(", ").next().unwrap_or("").trim().to_owned();
+    let theirs: Vec<&Record> = songs.iter().take(20).filter(|r| !plain(q).is_empty() && plain(&name(r)) == plain(q)).collect();
+    (theirs.len() > 1).then(|| ArtistSummary { name: name(theirs[0]), cover_url: theirs.iter().find_map(|r| r.tags.cover_url.clone()), ..Default::default() })
 }
 
 /// The one thing most likely meant: the best fit, an artist before a playlist, an album and
@@ -389,7 +420,8 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
     this.want_search(q, cx);
     this.want_favs(cx);
     let kind = this.found.kind;
-    let on = |k: Kind| kind == Kind::All || kind == k;
+    let all = matches!(kind, Kind::All | Kind::Here);
+    let on = |k: Kind| all || kind == k;
     let me = cx.entity();
     let at = KINDS.iter().position(|k| k.0 == kind).unwrap_or(0);
     let chips = lumen_ui::controls::segmented_text("search-kinds", &KINDS.map(|k| k.1), 84., at, move |i, _, cx| {
@@ -411,6 +443,13 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
     };
     let albums = this.found.albums.ok().cloned().unwrap_or_default();
     let artists = this.found.artists.ok().cloned().unwrap_or_default();
+    // what the services have beside it
+    let (away, settled) = if kind == Kind::Here { (vec![], true) } else { (this.found.away.clone(), this.found.settled()) };
+    let away_songs: Vec<Record> = {
+        let d = lock(&this.desk);
+        away.iter().filter(|f| f.plays()).map(|f| d.as_known(&Record::from_found(f))).collect()
+    };
+    let lists = |kind: &str| away.iter().filter(|f| f.kind == kind).cloned().collect::<Vec<Found>>();
     // no title matched, but an artist did (a band searched by its name): their songs
     let mut by: Option<String> = None;
     let (songs, total) = match (&songs[..], artists.iter().find(|a| a.name.eq_ignore_ascii_case(q.trim())).or(artists.first())) {
@@ -424,12 +463,19 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
         }
         _ => (songs, total),
     };
+    let mut artists = artists;
+    if !artists.iter().any(|a| plain(&a.name) == plain(q)) {
+        artists.extend(artist_by_songs(q, &away_songs));
+    }
     let waiting = loading || matches!(this.found.albums, Load::Busy) || matches!(this.found.artists, Load::Busy);
+
+    let here = songs;
+    let songs = if loading { vec![] } else { merged(&here, &away_songs, q, all.then_some(if kind == Kind::Here { 8 } else { 4 }), settled) };
 
     // the one most likely meant, beside the songs
     let w = this.page_w(28.);
     let beside = w > 760.;
-    let top = (kind == Kind::All && !waiting).then(|| top_result(q, &artists, &playlists, &albums, &songs)).flatten().map(|t| {
+    let top = (all && !waiting).then(|| top_result(q, &artists, &playlists, &albums, &songs[..songs.len().min(8)])).flatten().map(|t| {
         let tw = if beside { 300. } else { w };
         match t {
             Top::Artist(i) => {
@@ -441,7 +487,7 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
                 let page = Page::Artist { name: a.name.clone() };
                 let menu = crate::places::menu_on(page.clone(), a.cover_track_id, cx);
                 let to = page.clone();
-                top_card("top-result", art, a.name.clone(), format!("Artist · {}", count(a.tracks, "song")), Some(page), tw, cx).on_mouse_down(MouseButton::Right, menu).on_click(cx.listener(move |this, _, _, cx| this.set_page(to.clone(), cx)))
+                top_card("top-result", art, a.name.clone(), if a.tracks > 0 { format!("Artist · {}", count(a.tracks, "song")) } else { "Artist".into() }, Some(page), tw, cx).on_mouse_down(MouseButton::Right, menu).on_click(cx.listener(move |this, _, _, cx| this.set_page(to.clone(), cx)))
             }
             Top::Album(i) => {
                 let a = &albums[i];
@@ -473,15 +519,12 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
         }
     });
     let songs_part = (on(Kind::Songs) && !songs.is_empty()).then(|| {
-        let most = if kind == Kind::Songs { 100 } else if top.is_some() { 5 } else { 6 };
+        let most = if kind == Kind::Songs { 100 } else { 8 };
         let some: Vec<Record> = songs.iter().take(most).cloned().collect();
         // (the Top Result is beside them)
         let room = if top.is_some() && beside { w - 324. } else { w };
         let rows = track_rows_why(this, snap, "search-songs", &format!("Search “{q}”"), &some, true, &[], room, window, cx);
-        let to = match &by {
-            Some(name) => Page::Artist { name: name.clone() },
-            None => Page::SearchSongs(q.to_owned()),
-        };
+        let to = by.as_ref().map(|name| Page::Artist { name: name.clone() });
         div()
             .flex_1()
             .min_w_0()
@@ -496,17 +539,25 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
                     .px(px(6.))
                     .child(h2("Songs"))
                     .child(dim(match &by {
-                        Some(name) => format!("by {name} · {total} in your library"),
-                        None => format!("{total} in your library"),
+                        Some(name) if total > 0 => format!("by {name} · {total} in your library"),
+                        _ if total > 0 => format!("{total} in your library"),
+                        _ => String::new(),
                     }, 12.))
                     .child(div().flex_1())
-                    .when(total > some.len() as i64, |d| {
-                        d.child(div().id("search-all").text_size(px(13.)).text_color(rgb(pal().accent)).cursor_pointer().child("See All").on_click(cx.listener(move |this, _, _, cx| this.set_page(to.clone(), cx))))
+                    .when(kind != Kind::Songs && songs.len() > some.len(), |d| {
+                        d.child(div().id("search-all").text_size(px(13.)).text_color(rgb(pal().accent)).cursor_pointer().child("See All").on_click(cx.listener(move |this, _, _, cx| match &to {
+                            Some(p) => this.set_page(p.clone(), cx),
+                            None => {
+                                this.found.kind = Kind::Songs;
+                                cx.notify();
+                            }
+                        })))
                     }),
             )
             .child(rows)
     });
-    let nothing = |what: &str| dim(format!("No {what} in your library match “{q}”"), 13.).px(px(6.));
+    let busy = kind != Kind::Here && this.found.left > 0;
+    let nothing = |what: &str| dim(if busy { format!("Looking for {what}…") } else { format!("No {what} match “{q}”") }, 13.).px(px(6.));
     match (top, songs_part) {
         (Some(t), s) => {
             let t = div().flex().flex_col().gap(px(8.)).flex_none().child(div().px(px(6.)).child(h2("Top Result"))).child(div().px(px(6.)).child(t));
@@ -514,141 +565,95 @@ pub fn view(this: &mut WetOwl, q: &str, snap: &Snapshot, window: &mut Window, cx
             col = col.child(if beside { pair } else { pair.flex_col() });
         }
         (None, Some(s)) => col = col.child(s.flex_none()),
-        (None, None) if waiting && kind != Kind::Elsewhere => col = col.child(dim("Looking in your library…", 13.).px(px(6.))),
+        (None, None) if waiting || busy => col = col.child(dim("Looking…", 13.).px(px(6.))),
         (None, None) if kind == Kind::Songs => col = col.child(nothing("songs")),
         _ => {}
     }
-    if on(Kind::Playlists) && !playlists.is_empty() {
+    let away_lists = lists("playlist");
+    if on(Kind::Playlists) && !(playlists.is_empty() && away_lists.is_empty()) {
         let (cols, tw) = columns(w, 220., 12., 4);
-        let most = if kind == Kind::All { cols } else { playlists.len() };
+        let most = if all { cols } else { usize::MAX };
         let mut grid = div().px(px(6.)).flex().flex_wrap().gap(px(12.));
         for p in playlists.iter().take(most) {
             let art = this.playlist_face(p, TILE_ART.0, TILE_ART.1, false);
             grid = grid.child(tile(format!("s-pl-{}", p.id).into(), art, Page::Playlist { id: p.id, name: p.name.clone() }, None, count(p.items, "song"), tw, cx));
+        }
+        // (the services' after them, two rows in all among the other kinds)
+        let room = if all { (2 * cols).saturating_sub(playlists.len().min(most)) } else { usize::MAX };
+        for (i, f) in away_lists.iter().take(room).enumerate() {
+            let art = this.url_cover(f.cover_url.as_deref(), TILE_ART.0, TILE_ART.1);
+            let sub = [place_name(&f.place), &f.subtitle].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
+            grid = grid.child(found_tile(i, art, f.clone(), sub, tw, cx));
         }
         col = col.child(section("Playlists", grid));
     } else if kind == Kind::Playlists {
         col = col.child(nothing("playlists"));
     }
     // one kind alone fills the page; among the rest each is a row
-    let cw = if kind == Kind::All { 168. } else { columns(this.page_w(22.), 172., 6., 99).1 };
-    if on(Kind::Albums) && !albums.is_empty() {
-        let cards: Vec<_> = albums.iter().enumerate().map(|(i, a)| album_card(this, "s-album", i, a, cw, cx)).collect();
-        col = col.child(if kind == Kind::All { shelf(this, "s-albums", "Albums", None, cw, cards, cx) } else { section("Albums", div().flex().flex_wrap().gap(px(6.)).children(cards)) });
+    let cw = if all { 168. } else { columns(this.page_w(22.), 172., 6., 99).1 };
+    let away_albums: Vec<Found> = lists("album").into_iter().filter(|f| !albums.iter().any(|a| same((&a.name, &a.artist, 0), (&f.title, &f.subtitle, 0)))).collect();
+    if on(Kind::Albums) && !(albums.is_empty() && away_albums.is_empty()) {
+        let mut cards: Vec<_> = albums.iter().enumerate().map(|(i, a)| album_card(this, "s-album", i, a, cw, cx)).collect();
+        for (i, f) in away_albums.into_iter().enumerate() {
+            let art = this.url_cover(f.cover_url.as_deref(), cw - 12., 8.);
+            cards.push(card(("f-album", i), art, f.title.clone(), f.subtitle.clone(), cw).on_click(cx.listener(move |this, _, _, cx| this.open_found(f.clone(), cx))).into_any_element());
+        }
+        col = col.child(if all { shelf(this, "s-albums", "Albums", None, cw, cards, cx) } else { section("Albums", div().flex().flex_wrap().gap(px(6.)).children(cards)) });
     } else if kind == Kind::Albums && !waiting {
         col = col.child(nothing("albums"));
     }
+    let mut artists = artists;
+    for f in lists("artist") {
+        if !artists.iter().any(|a| plain(&a.name) == plain(&f.title)) {
+            artists.push(ArtistSummary { name: f.title, cover_url: f.cover_url, ..Default::default() });
+        }
+    }
     if on(Kind::Artists) && !artists.is_empty() {
         let cards: Vec<_> = artists.iter().enumerate().map(|(i, a)| artist_card(this, "s-artist", i, a, cw, cx)).collect();
-        col = col.child(if kind == Kind::All { shelf(this, "s-artists", "Artists", None, cw, cards, cx) } else { section("Artists", div().flex().flex_wrap().gap(px(6.)).children(cards)) });
+        col = col.child(if all { shelf(this, "s-artists", "Artists", None, cw, cards, cx) } else { section("Artists", div().flex().flex_wrap().gap(px(6.)).children(cards)) });
     } else if kind == Kind::Artists && !waiting {
         col = col.child(nothing("artists"));
     }
-    if on(Kind::Elsewhere) {
-        col = elsewhere(this, col, kind == Kind::Elsewhere, cx);
+    if kind != Kind::Here && !this.found.notes.is_empty() {
+        let said = this.found.notes.iter().map(|(p, n)| format!("{}: {n}", place_name(p))).collect::<Vec<_>>().join(" · ");
+        col = col.child(dim(said, 11.).px(px(6.)));
     }
     div().id("search-page").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(col).into_any_element()
 }
 
-/// What the other services found, by kind (`whole`: all of it, else its best).
-fn elsewhere(this: &mut WetOwl, mut col: Div, whole: bool, cx: &mut Context<WetOwl>) -> Div {
-    match this.found.found.clone() {
-        Load::Busy | Load::Idle => col = col.child(section("Elsewhere", dim("Asking YouTube Music, SoundCloud, Bandcamp…", 13.).px(px(6.)))),
-        Load::Err(e) => col = col.child(section("Elsewhere", dim(format!("The other services could not be asked: {e}"), 13.).px(px(6.)))),
-        Load::Ok((found, notes)) => {
-            let away: Vec<Found> = found.into_iter().filter(|f| f.place != "library").collect();
-            let songs: Vec<Found> = away.iter().filter(|f| f.plays()).take(if whole { 40 } else { 6 }).cloned().collect();
-            if !songs.is_empty() {
-                let mut list = div().flex().flex_col();
-                for (i, f) in songs.iter().enumerate() {
-                    list = list.child(found_row(this, ("found", i), f, cx));
-                }
-                col = col.child(section("Songs Elsewhere", list));
-            }
-            for (kind, title) in [("album", "Albums Elsewhere"), ("playlist", "Playlists Elsewhere")] {
-                let lists: Vec<Found> = away.iter().filter(|f| f.kind == kind).take(16).cloned().collect();
-                if lists.is_empty() {
-                    continue;
-                }
-                let cards = lists
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, f)| {
-                        let art = this.url_cover(f.cover_url.as_deref(), 156., 8.);
-                        let sub = format!("{} · {}", place_name(&f.place), f.subtitle);
-                        card(SharedString::from(format!("f-{kind}-{i}")), art, f.title.clone(), sub, 168.).on_click(cx.listener(move |this, _, _, cx| this.open_found(f.clone(), cx))).into_any_element()
-                    })
-                    .collect();
-                col = col.child(shelf(this, &format!("f-{kind}s"), title, None, 168., cards, cx));
-            }
-            if away.is_empty() {
-                col = col.child(section("Elsewhere", dim("Nothing found elsewhere", 13.).px(px(6.))));
-            }
-            if !notes.is_empty() {
-                let said = notes.iter().map(|(p, n)| format!("{}: {n}", place_name(p))).collect::<Vec<_>>().join(" · ");
-                col = col.child(dim(said, 11.).px(px(6.)));
-            }
-        }
-    }
-    col
-}
-
-/// A record or a list found elsewhere: its songs (each plays as a found song) and a way to
-/// take it whole as a playlist.
-pub fn found_page(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> AnyElement {
-    let Some((f, list)) = this.found.open.clone() else {
-        return lumen_ui::controls::placeholder("Nothing open".to_string());
-    };
-    let art = this.url_cover(f.cover_url.as_deref(), 180., 12.);
-    let (ft, fp) = (f.clone(), f.clone());
-    let head = div()
+/// A playlist found on a service, as the library's own tiles: a click opens it.
+fn found_tile(i: usize, art: AnyElement, f: Found, sub: String, w: f32, cx: &mut Context<WetOwl>) -> Stateful<Div> {
+    div()
+        .id(("f-list", i))
+        .flex_none()
+        .w(px(w))
+        .h(px(56.))
         .flex()
-        .items_end()
-        .gap(px(22.))
+        .items_center()
+        .gap(px(10.))
+        .pl(px(6.))
+        .pr(px(10.))
+        .rounded(px(10.))
+        .bg(rgba(pal().hover))
+        .hover(|d| d.bg(rgba(pal().pressed)))
+        .cursor_pointer()
         .child(art)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(6.))
-                .min_w_0()
-                .child(div().text_size(px(11.)).font_weight(FontWeight::BOLD).text_color(rgb(pal().text_dim)).child(format!("{} · {}", if f.kind == "album" { "ALBUM" } else { "PLAYLIST" }, place_name(&f.place).to_uppercase())))
-                .child(h1(list.ok().and_then(|l| l.title.clone()).unwrap_or(f.title.clone())))
-                .child(dim(list.ok().and_then(|l| l.artist.clone()).unwrap_or(f.subtitle.clone()), 14.))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(8.))
-                        .pt(px(8.))
-                        .child(big_button("fl-play", "media-playback-start", "Play", true).on_click(cx.listener(move |this, _, _, cx| {
-                            // the first song now; the list kept as a playlist plays on from the sidebar
-                            if let Some(first) = this.found.open.as_ref().and_then(|(_, l)| l.ok()).and_then(|l| l.tracks.iter().find(|t| t.plays() && t.unavailable.is_none()).cloned()) {
-                                this.play_found(first, cx);
-                            } else {
-                                this.toast(format!("Nothing in “{}” plays", fp.title));
-                            }
-                        })))
-                        .child(big_button("fl-take", "list-add", "Add to Playlists", false).on_click(cx.listener(move |this, _, _, cx| this.take_found(ft.clone(), cx)))),
-                ),
-        );
-    let body = match list {
-        Load::Ok(l) if l.tracks.is_empty() => dim("No songs listed", 13.).into_any_element(),
-        Load::Ok(l) => {
-            let mut col = div().flex().flex_col();
-            for (i, t) in l.tracks.iter().enumerate() {
-                col = col.child(found_row(this, ("fl-song", i), t, cx));
-            }
-            col.into_any_element()
-        }
-        Load::Err(e) => dim(format!("Its songs could not be had: {e}"), 13.).into_any_element(),
-        _ => dim("Loading its songs…", 13.).into_any_element(),
-    };
-    div().id("found-page").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(div().flex().flex_col().gap(px(24.)).p(px(26.)).child(head).child(body)).into_any_element()
+        .child(div().flex_1().min_w_0().flex().flex_col().child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(f.title.clone())).child(dim(sub, 11.).truncate()))
+        .on_click(cx.listener(move |this, _, _, cx| this.open_found(f.clone(), cx)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_artist_the_library_lacks_is_found_by_their_songs() {
+        let so = |by: &str| Record { artist: by.into(), ..cover_record(1) };
+        let a = artist_by_songs("radio head", &[so("Santi"), so("Radiohead"), so("Radiohead, Björk")]).unwrap();
+        assert_eq!((a.name.as_str(), a.tracks), ("Radiohead", 0));
+        assert!(artist_by_songs("radiohead", &[so("Santi"), so("Radiohead")]).is_none(), "one song says nothing");
+        assert!(artist_by_songs("", &[so(""), so("")]).is_none());
+    }
 
     #[test]
     fn the_top_result_is_the_best_fit() {
@@ -663,6 +668,32 @@ mod tests {
         assert_eq!(top_result("rude", &[], &[], &[], &[so("Boy"), so("Rude Boy"), so("Rude Girl")]), Some(Top::Song(1)));
         assert_eq!(top_result("xyz", &[ar("A")], &[pl("B")], &[al("C")], &[so("D")]), None);
         assert_eq!(top_result(" ", &[ar("A")], &[], &[], &[]), None);
+    }
+
+    #[test]
+    fn one_list_of_songs_and_nothing_twice() {
+        let so = |id: i64, t: &str, by: &str, secs: u32| Record { title: t.into(), artist: by.into(), seconds: secs, ..cover_record(id) };
+        let here = [so(1, "Awake", "Tycho", 283), so(2, "Awakening", "Someone", 200), so(3, "Wake", "Other", 100)];
+        let away = [so(-2000, "Awake", "Tycho", 284), so(-2001, "Awake (Live)", "Tycho", 300), so(-2002, "AWAKE", "Tycho", 420)];
+        let ids = |v: Vec<Record>| v.iter().map(|r| r.id).collect::<Vec<_>>();
+        // before the services have answered, and after: what is there stays where it is
+        assert_eq!(ids(merged(&here, &[], "awake", None, false)), [1, 2]);
+        assert_eq!(ids(merged(&here, &away, "awake", None, true)), [1, 2, -2001, -2002, 3]);
+        assert_eq!(ids(merged(&here, &away, "awake", Some(1), true)), [1, -2001, -2002, 3]);
+        assert_eq!(ids(merged(&here, &away, "tycho awake", None, true)), [1, -2001, -2002, 2, 3]);
+    }
+
+    #[test]
+    fn a_service_that_answers_later_goes_after() {
+        let f = |place: &str, id: &str, t: &str| Found { kind: "song".into(), place: place.into(), id: id.into(), title: t.into(), subtitle: "A".into(), ..Default::default() };
+        let mut s = SearchState { left: 3, asked_at: Some(Instant::now()), ..Default::default() };
+        s.came("soundcloud", vec![f("soundcloud", "1", "One")]);
+        assert!(s.away.is_empty() && !s.settled(), "waits for YouTube Music");
+        s.came("ytmusic", vec![f("ytmusic", "a", "Two"), f("ytmusic", "b", "one")]);
+        assert_eq!(s.away.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["a", "b"], "the same song once");
+        s.came("youtube", vec![f("youtube", "c", "Three")]);
+        assert_eq!(s.away.len(), 3);
+        assert!(s.settled());
     }
 
     #[test]

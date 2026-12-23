@@ -6,6 +6,8 @@ needs to be able to open: what is on a record, and what an artist has.
 """
 from __future__ import annotations
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException
 
 from . import catalog, db, match, recommend, search, spotify, ytm
@@ -32,6 +34,26 @@ def everything(q: str, where: str = "all", kind: str = "all", lyrics: bool = Fal
 
 @router.get("/album")
 def album(place: str, id: str, kind: str = "album", user: dict = Depends(current_user)):
+    """What is on a record or a public playlist, each song with what this house has of it."""
+    found = _album(place, id, kind, user)
+    search.ours(user["id"], found["tracks"])
+    return found
+
+
+@router.get("/tube")
+def tube(user: dict = Depends(current_user)):
+    """Which of YouTube's own apps a player here should ask it as, when what the player
+    was built with no longer works: a file on the box rather than a new build of the app.
+    Empty: what it was built with is fine."""
+    path = cfg().data_dir / "tube-client.json"
+    try:
+        client = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {"client": None}
+    return {"client": client if isinstance(client, dict) else None}
+
+
+def _album(place: str, id: str, kind: str, user: dict) -> dict:
     """What is on a record (or a public playlist) somebody found, before any of it is
     added.
 

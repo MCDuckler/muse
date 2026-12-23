@@ -2,6 +2,8 @@
 //! column plays it from there): on the engine's spare deck D, in the headphones only, so
 //! the room never hears it; with no headphones, out loud only while both decks are still.
 //! A second click on it, or another record's, stops it.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread;
 
 use wo_engine::{Channels, DeckId, Gains};
@@ -18,6 +20,8 @@ pub(crate) struct Preview {
     pub(crate) on: Option<(i64, f64)>,
     /// The decoding (its source given back when done, kept while the deck plays it).
     loader: Option<thread::JoinHandle<wo_engine::Source>>,
+    /// Set when it is stopped: its sound is not waited for any more.
+    stop: Arc<AtomicBool>,
     /// The record previewed out loud (the room hears it: the decks are still), for the
     /// desktop's timeline (Desk::timeline).
     pub(crate) room: Option<Record>,
@@ -66,13 +70,20 @@ impl Desk {
         if way == PreviewWay::NotNow || !r.playable() {
             return false;
         }
+        // (a house record, or one away: found and read on the worker, played as it comes)
+        let far = matches!(r.audio, Audio::House { .. } | Audio::Away { .. });
         let path = match &r.audio {
             Audio::Usb { path, .. } => Some((path.clone(), true)),
             Audio::File { path, .. } => Some((path.clone(), false)),
-            Audio::House { id } => self.house.as_ref().and_then(|h| h.audio(*id).ok()).map(|p| (p, false)),
             _ => None,
         };
-        let Some((path, rekordbox)) = path else { return false };
+        if path.is_none() && !far {
+            return false;
+        }
+        self.preview.stop.store(true, Relaxed);
+        let stop: Arc<AtomicBool> = Arc::default();
+        self.preview.stop = stop.clone();
+        let (audio, id, house) = (r.audio.clone(), r.id, self.house.clone());
         let Ok(mut source) = self.engine.new_source(Channels::Stereo, RATE as i64 * r.seconds.max(60) as i64) else { return false };
         let deck = self.engine.deck(DeckId::new(PREVIEW).unwrap());
         deck.play(false);
@@ -98,9 +109,15 @@ impl Desk {
         let old = self.preview.loader.take();
         let loader = thread::spawn(move || {
             drop(old.map(|h| h.join()));
-            let r = if rekordbox { wo_decode::decode_as_rekordbox(&path, RATE, &mut source) } else { wo_decode::decode(&path, RATE, &mut source) };
+            let r = match (path, audio) {
+                (Some((p, true)), _) => wo_decode::decode_as_rekordbox(&p, RATE, &mut source).map(|_| ()).map_err(|e| e.to_string()),
+                (Some((p, false)), _) => wo_decode::decode(&p, RATE, &mut source).map(|_| ()).map_err(|e| e.to_string()),
+                (None, Audio::House { id }) => house.ok_or_else(|| "not signed in".to_owned()).and_then(|h| h.sound(id).map_err(|e| e.to_string())).and_then(|s| crate::away::decode(&s, &stop, &mut source)),
+                (None, Audio::Away { video: Some(v), .. }) => crate::away::play(None, id, Some(&v), None, &stop, &mut source),
+                _ => Err("it is not streamed from where it is".to_owned()),
+            };
             if let Err(e) = r {
-                eprintln!("preview {}: {e}", path.display());
+                eprintln!("preview: {e}");
             }
             source.finish();
             source
@@ -115,6 +132,7 @@ impl Desk {
         let deck = self.engine.deck(DeckId::new(PREVIEW).unwrap());
         deck.play(false);
         deck.set_cue(0.0, 0.0);
+        self.preview.stop.store(true, Relaxed);
         self.preview.on = None;
         self.preview.room = None;
         // the old source let go of once its decoding is done (off this thread)

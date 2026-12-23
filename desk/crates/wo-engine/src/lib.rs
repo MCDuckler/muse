@@ -997,6 +997,18 @@ impl Deck<'_> {
         unsafe { sys::we_deck_brake(self.d, seconds) }
     }
 
+    /// Playing, but held where it is: its record is not in (decoded, or fetched) that far
+    /// yet. It goes on by itself once more is.
+    pub fn waiting(&self) -> bool {
+        unsafe { sys::we_deck_waiting(self.d) != 0 }
+    }
+
+    /// The deck's speed; of one that waits, the speed it goes on at (its state's rate is 0:
+    /// it stands still). What a mix is planned by.
+    pub fn pace(&self) -> f64 {
+        unsafe { sys::we_deck_pace(self.d) }
+    }
+
     /// The deck's state now. Its `peak` is the most since the last read; the meter's peak
     /// (every read's, until taken) is [Deck::take_peak]'s.
     pub fn read(&self) -> DeckState {

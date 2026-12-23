@@ -51,7 +51,8 @@ pub fn key(record: &Record) -> Option<String> {
     match &record.audio {
         Audio::House { id } => Some(format!("house:{id}")),
         Audio::File { path, .. } | Audio::Usb { path, .. } => file_key(path),
-        Audio::Synth { .. } | Audio::None => None,
+        Audio::Away { video: Some(v), .. } => Some(format!("tube:{v}")),
+        Audio::Synth { .. } | Audio::Away { .. } | Audio::None => None,
     }
 }
 
