@@ -62,10 +62,14 @@ struct Track: Codable, Identifiable, Hashable {
     // In the history
     var lastPlayed: String?
     var releaseYear: Int?
+    /// In this person's library, where whoever listed it said so.
+    var mine: Bool?
+    /// Where it was found, while the house has no record of it. Never sent or kept.
+    var away: Away? = nil
 
     enum CodingKeys: String, CodingKey {
         case id, title, displayTitle, artists, album, durationMs, state, coverUrl, coverColor,
-             coverVersion, streamUrl, gainDb, bytes, failReason, pos, itemId, origin, lastPlayed, releaseYear
+             coverVersion, streamUrl, gainDb, bytes, failReason, pos, itemId, origin, lastPlayed, releaseYear, mine
     }
 
     init(id: Int, title: String, artists: [String], album: String? = nil, durationMs: Int? = nil,
@@ -103,6 +107,7 @@ struct Track: Codable, Identifiable, Hashable {
         origin = c.opt(String.self, .origin)
         lastPlayed = c.opt(String.self, .lastPlayed)
         releaseYear = c.opt(Int.self, .releaseYear)
+        mine = c.opt(Bool.self, .mine)
     }
 
     /// The title without the artist's name or "(Official Video)" glued onto it.

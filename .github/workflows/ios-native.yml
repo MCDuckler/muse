@@ -82,7 +82,7 @@ jobs:
               grep -E "error:|warning: unreachable|: failed|\*\* TEST|\*\* BUILD|Fatal|crash" test.log | head -120
               echo "::error::build or tests failed"; exit 1; }
           grep -E "warning:" test.log | grep -v -E "appintents|Metadata extraction" | sort -u | head -40 || true
-          grep -E "Executed|\*\* TEST" test.log | tail -3
+          grep -E "Executed|\*\* TEST|^TUBE|skipped" test.log | tail -8
 
       - uses: actions/upload-artifact@v4
         if: failure()

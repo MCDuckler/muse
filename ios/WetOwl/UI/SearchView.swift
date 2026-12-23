@@ -1,13 +1,12 @@
 import SwiftUI
 
-/// Search, as the desktop has it: what the house has — the one thing most likely meant,
-/// the best songs, playlists, records, artists — then what the other services found
-/// (YouTube Music, SoundCloud, Bandcamp…); all of it, or one kind. A song found elsewhere
-/// plays once the house has fetched it; a record or a list found elsewhere opens, and can
-/// be kept whole as a playlist.
+/// Search, as the desktop has it: the one thing most likely meant, then songs, records,
+/// artists and playlists, each one list whether it is in the library or not — yours first,
+/// then YouTube Music's, then the other places'. A song plays at once wherever it is; a
+/// check or a plus says whether it is yours. In Library leaves the rest out.
 struct SearchView: View {
     enum Kind: String, CaseIterable, Identifiable {
-        case all = "All", songs = "Songs", albums = "Albums", artists = "Artists", playlists = "Playlists", elsewhere = "Elsewhere"
+        case all = "All", songs = "Songs", albums = "Albums", artists = "Artists", playlists = "Playlists", mine = "In Library"
         var id: String { rawValue }
     }
 
@@ -21,12 +20,13 @@ struct SearchView: View {
     @State private var songs: [Track] = []
     @State private var albums: [AlbumSummary] = []
     @State private var artists: [ArtistSummary] = []
+    /// What YouTube Music found (asked on its own: it answers first), and everybody.
+    @State private var tube: FoundAll?
     @State private var found: FoundAll?
     @State private var foundError: String?
     @State private var lookingHere = false
     @State private var lookingAway = false
     @State private var error: String?
-    @State private var fetching: Set<String> = []
     @State private var recents: [String] = UserDefaults.standard.stringArray(forKey: Keys.recentSearches) ?? []
 
     private var q: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -37,7 +37,62 @@ struct SearchView: View {
         return store.playlists.filter { $0.shownName.lowercased().contains(l) }
     }
 
-    private var away: [Found] { (found?.items ?? []).filter { $0.place != "library" } }
+    private var away: [Found] {
+        guard kind != .mine else { return [] }
+        let lead = tube?.items ?? []
+        let had = Set(lead.map(\.id))
+        return (lead + (found?.items ?? []).filter { !had.contains($0.id) }).filter { $0.place != "library" }
+    }
+
+    private var rows: [Track] {
+        kind == .mine ? songs.filter { player.isMine($0) } : SearchMix.songs(library: songs, found: away)
+    }
+
+    /// A record or an artist, from the library or not.
+    private struct Card: Identifiable {
+        let id: String
+        let url: URL?
+        let title: String
+        let subtitle: String
+        let route: Route
+    }
+
+    private var records: [Card] {
+        var out = albums.map { a in
+            Card(id: "l\(a.id)", url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, title: a.name, subtitle: a.artist,
+                 route: .album(AlbumRef(name: a.name, artist: a.artist, remoteId: nil)))
+        }
+        var had = Set(albums.map { "\($0.name)|\($0.artist)".lowercased() })
+        for f in away where f.kind == "album" && had.insert("\(f.title)|\(f.subtitle)".lowercased()).inserted {
+            out.append(card(f))
+        }
+        return out
+    }
+
+    private var lists: [Card] { away.filter { $0.kind == "playlist" }.map(card) }
+
+    private func card(_ f: Found) -> Card {
+        Card(id: f.id, url: f.coverUrl.flatMap(app.api.picture), title: f.title,
+             subtitle: [f.subtitle, f.place == "ytmusic" ? "" : Found.placeName(f.place)].filter { !$0.isEmpty }.joined(separator: " · "),
+             route: .found(f))
+    }
+
+    private var people: [Card] {
+        var out = artists.map { a in
+            Card(id: "l\(a.id)", url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, title: a.name,
+                 subtitle: "\(a.tracks) songs", route: .artist(a.name))
+        }
+        var had = Set(artists.map { $0.name.lowercased() })
+        for f in away where f.kind == "artist" && had.insert(f.title.lowercased()).inserted {
+            out.append(Card(id: f.id, url: f.coverUrl.flatMap(app.api.picture), title: f.title, subtitle: "Artist", route: .artist(f.title)))
+        }
+        // An artist nobody listed, but whose songs came: named outright.
+        if let t = rows.first(where: { $0.artists.first.map { SearchFit.score($0, q) == 4 } ?? false }), let n = t.artists.first,
+           had.insert(n.lowercased()).inserted {
+            out.append(Card(id: "n\(n)", url: app.api.coverURL(t, small: false), title: n, subtitle: "Artist", route: .artist(n)))
+        }
+        return out
+    }
 
     var body: some View {
         NavigationStack(path: $router.search) {
@@ -95,93 +150,56 @@ struct SearchView: View {
 
     @ViewBuilder
     private var answers: some View {
-        let all = kind == .all
-        if all, let top = topResult {
-            section("Top Result") { topCard(top) }
+        let all = kind == .all || kind == .mine
+        let rows = self.rows, records = self.records, people = self.people, lists = self.lists
+        let nothing = rows.isEmpty && records.isEmpty && people.isEmpty && playlists.isEmpty && lists.isEmpty
+        if all, let top = SearchFit.top(q, artists: people.map(\.title), playlists: playlists.map(\.shownName),
+                                        albums: records.map(\.title), songs: rows.map(\.name)) {
+            section("Top Result") { topCard(top, rows, records, people) }
         }
-        if (all || kind == .songs) && !songs.isEmpty {
-            section("Songs", more: all && songs.count > 5 ? { kind = .songs } : nil) {
-                ForEach(Array((all ? Array(songs.prefix(5)) : songs).enumerated()), id: \.offset) { _, t in songRow(t) }
+        if (all || kind == .songs) && !rows.isEmpty {
+            section("Songs", more: kind == .all && rows.count > 8 ? { kind = .songs } : nil) {
+                ForEach(kind == .all ? Array(rows.prefix(8)) : rows) { t in songRow(t) }
             }
         }
-        if (all || kind == .playlists) && !playlists.isEmpty {
+        if (all || kind == .albums) && !records.isEmpty {
+            section("Albums", more: kind == .all && records.count > 3 ? { kind = .albums } : nil) {
+                if all { shelf(records, round: false) } else { cardRows(records, round: false) }
+            }
+        }
+        if (all || kind == .artists) && !people.isEmpty {
+            section("Artists", more: nil) {
+                if all { shelf(people, round: true) } else { cardRows(people, round: true) }
+            }
+        }
+        if (all || kind == .playlists) && !(playlists.isEmpty && lists.isEmpty) {
             section("Playlists", more: all && playlists.count > 3 ? { kind = .playlists } : nil) {
                 ForEach(all ? Array(playlists.prefix(3)) : playlists) { p in
                     NavigationLink(value: Route.playlist(PlaylistRef(id: p.id, name: p.shownName))) { PlaylistRow(playlist: p) }
                         .rowStyle()
                 }
+                if !lists.isEmpty {
+                    if all { shelf(lists, round: false) } else { cardRows(lists, round: false) }
+                }
             }
         }
-        if (all || kind == .albums) && !albums.isEmpty {
-            section("Albums", more: nil) {
-                if all { albumShelf } else {
-                    ForEach(albums) { a in
-                        NavigationLink(value: Route.album(AlbumRef(name: a.name, artist: a.artist, remoteId: nil))) {
-                            NamedCoverRow(url: a.coverUrl.flatMap { app.api.url($0, ["size": "sm"]) }, title: a.name,
-                                          subtitle: [a.artist, a.year.map(String.init)].compactMap { $0 }.joined(separator: " · "), round: false)
-                        }
+        if lookingHere || (lookingAway && kind != .mine) {
+            note(nothing ? "Looking…" : "Looking further…")
+        } else {
+            if let e = error, songs.isEmpty { note("The house could not be asked: \(e)") }
+            if kind != .mine {
+                if let e = foundError, tube == nil { note("The other services could not be asked: \(e)") }
+                if let notes = found?.notes, !notes.isEmpty {
+                    Text(notes.sorted { $0.key < $1.key }.map { "\(Found.placeName($0.key)): \($0.value)" }.joined(separator: " · "))
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.faint)
                         .rowStyle()
-                    }
                 }
             }
-        }
-        if (all || kind == .artists) && !artists.isEmpty {
-            section("Artists", more: nil) {
-                if all { artistShelf } else {
-                    ForEach(artists) { a in
-                        NavigationLink(value: Route.artist(a.name)) {
-                            NamedCoverRow(url: a.coverUrl.flatMap { app.api.url($0, ["size": "sm"]) }, title: a.name,
-                                          subtitle: "\(a.tracks) songs", round: true)
-                        }
-                        .rowStyle()
-                    }
-                }
-            }
-        }
-        if all && lookingHere && songs.isEmpty && albums.isEmpty && artists.isEmpty {
-            note("Looking in your library…")
-        }
-        if let e = error, songs.isEmpty {
-            note("The house could not be asked: \(e)")
-        }
-        if all || kind == .elsewhere { elsewhere(whole: kind == .elsewhere) }
-        if !lookingHere && !lookingAway && songs.isEmpty && albums.isEmpty && artists.isEmpty
-            && playlists.isEmpty && away.isEmpty && asked == q {
-            EmptyNote(icon: "magnifyingglass", title: "Nothing found for “\(q)”")
-                .listRowBackground(Color.clear)
-                .listRowSeparator(.hidden)
-        }
-    }
-
-    @ViewBuilder
-    private func elsewhere(whole: Bool) -> some View {
-        if lookingAway && found == nil {
-            section("Elsewhere") { note("Asking YouTube Music, SoundCloud, Bandcamp…") }
-        } else if let e = foundError {
-            section("Elsewhere") { note("The other services could not be asked: \(e)") }
-        } else if found != nil {
-            let plays = Array(away.filter(\.plays).prefix(whole ? 40 : 6))
-            if !plays.isEmpty {
-                section("Songs Elsewhere") {
-                    ForEach(plays) { f in foundRow(f) }
-                }
-            }
-            let records = Array(away.filter { $0.kind == "album" }.prefix(16))
-            if !records.isEmpty {
-                section("Albums Elsewhere") { foundShelf(records) }
-            }
-            let lists = Array(away.filter { $0.kind == "playlist" }.prefix(16))
-            if !lists.isEmpty {
-                section("Playlists Elsewhere") { foundShelf(lists) }
-            }
-            if away.isEmpty && whole {
-                note("Nothing found elsewhere")
-            }
-            if let notes = found?.notes, !notes.isEmpty {
-                Text(notes.sorted { $0.key < $1.key }.map { "\(Found.placeName($0.key)): \($0.value)" }.joined(separator: " · "))
-                    .font(.system(size: 11))
-                    .foregroundColor(Theme.faint)
-                    .rowStyle()
+            if nothing && asked == q && error == nil {
+                EmptyNote(icon: "magnifyingglass", title: kind == .mine ? "Nothing in your library for “\(q)”" : "Nothing found for “\(q)”")
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
             }
         }
     }
@@ -213,19 +231,13 @@ struct SearchView: View {
 
     // MARK: The Top Result
 
-    private var topResult: SearchFit.Top? {
-        SearchFit.top(q, artists: artists.map(\.name), playlists: playlists.map(\.shownName),
-                      albums: albums.map(\.name), songs: songs.map(\.name))
-    }
-
     @ViewBuilder
-    private func topCard(_ top: SearchFit.Top) -> some View {
+    private func topCard(_ top: SearchFit.Top, _ rows: [Track], _ records: [Card], _ people: [Card]) -> some View {
         switch top {
         case .artist(let i):
-            let a = artists[i]
-            NavigationLink(value: Route.artist(a.name)) {
-                TopCard(url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, color: nil, title: a.name,
-                        kind: "Artist · \(a.tracks) songs", round: true)
+            let a = people[i]
+            NavigationLink(value: a.route) {
+                TopCard(url: a.url, color: nil, title: a.title, kind: a.subtitle == "Artist" ? "Artist" : "Artist · \(a.subtitle)", round: true)
             }
             .rowStyle()
         case .playlist(let i):
@@ -235,18 +247,14 @@ struct SearchView: View {
             }
             .rowStyle()
         case .album(let i):
-            let a = albums[i]
-            NavigationLink(value: Route.album(AlbumRef(name: a.name, artist: a.artist, remoteId: nil))) {
-                TopCard(url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, color: nil, title: a.name,
-                        kind: "Album · \(a.artist)", round: false)
+            let a = records[i]
+            NavigationLink(value: a.route) {
+                TopCard(url: a.url, color: nil, title: a.title, kind: "Album · \(a.subtitle)", round: false)
             }
             .rowStyle()
         case .song(let i):
-            let t = songs[i]
-            Button {
-                remember(text)
-                player.playNow(t)
-            } label: {
+            let t = rows[i]
+            Button { play(t) } label: {
                 TopCard(url: app.api.coverURL(t, small: false), color: t.coverColor, title: t.name,
                         kind: "Song · \(t.artistLine)", round: false)
             }
@@ -258,83 +266,53 @@ struct SearchView: View {
 
     // MARK: Rows and shelves
 
+    private func play(_ t: Track) {
+        remember(text)
+        player.playNow(player.settled(t))
+    }
+
+    /// Where it is, when that is none of the usual two; and why it can't be had.
+    private func subtitle(_ t: Track) -> String? {
+        guard let a = t.away else { return nil }
+        if let why = a.unavailable { return "\(t.artistLine) · \(why)" }
+        return a.place == "ytmusic" ? nil : "\(t.artistLine) · \(Found.placeName(a.place))"
+    }
+
     private func songRow(_ t: Track) -> some View {
-        Button {
-            remember(text)
-            player.playNow(t)
-        } label: {
-            TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t)) {
-                TrackMenu(track: t)
+        Button { play(t) } label: {
+            TrackRow(track: t, playing: player.isOn(t), dimmed: !player.isOffered(player.settled(t)), subtitle: subtitle(t)) {
+                HStack(spacing: 0) {
+                    MineMark(track: t)
+                    TrackMenu(track: t)
+                }
             }
         }
         .buttonStyle(.plain)
         .rowStyle()
         .contextMenu { TrackMenuItems(track: t) }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            Button { player.add(t, next: true) } label: { Label("Next", systemImage: "text.insert") }
+            Button { player.add(player.settled(t), next: true) } label: { Label("Next", systemImage: "text.insert") }
                 .tint(Theme.blue)
         }
         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-            Button { player.add(t, next: false) } label: { Label("Queue", systemImage: "text.append") }
+            Button { player.add(player.settled(t), next: false) } label: { Label("Queue", systemImage: "text.append") }
                 .tint(Theme.edge)
         }
     }
 
-    private func foundRow(_ f: Found) -> some View {
-        Button {
-            remember(text)
-            FoundPlay.play(f, fetching: $fetching)
-        } label: {
-            FoundRow(found: f, fetching: fetching.contains(f.id))
+    private func cardRows(_ cards: [Card], round: Bool) -> some View {
+        ForEach(cards) { c in
+            NavigationLink(value: c.route) { NamedCoverRow(url: c.url, title: c.title, subtitle: c.subtitle, round: round) }
+                .rowStyle()
         }
-        .buttonStyle(.plain)
-        .rowStyle()
-        .disabled(f.unavailable != nil)
     }
 
-    private var albumShelf: some View {
+    private func shelf(_ cards: [Card], round: Bool) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(alignment: .top, spacing: 12) {
-                ForEach(albums.prefix(16)) { a in
-                    Button { app.go(.album(AlbumRef(name: a.name, artist: a.artist, remoteId: nil))) } label: {
-                        ShelfCard(url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, title: a.name, subtitle: a.artist, round: false)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, Theme.gutter)
-        }
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets())
-    }
-
-    private var artistShelf: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(artists.prefix(16)) { a in
-                    Button { app.go(.artist(a.name)) } label: {
-                        ShelfCard(url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, title: a.name,
-                                  subtitle: "\(a.tracks) songs", round: true)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, Theme.gutter)
-        }
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets())
-    }
-
-    private func foundShelf(_ lists: [Found]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 12) {
-                ForEach(lists) { f in
-                    Button { app.go(.found(f)) } label: {
-                        ShelfCard(url: FoundPlay.cover(f, app.api), title: f.title,
-                                  subtitle: [Found.placeName(f.place), f.subtitle].filter { !$0.isEmpty }.joined(separator: " · "),
-                                  round: false)
+                ForEach(cards.prefix(16)) { c in
+                    Button { app.go(c.route) } label: {
+                        ShelfCard(url: c.url, title: c.title, subtitle: c.subtitle, round: round)
                     }
                     .buttonStyle(.plain)
                 }
@@ -350,7 +328,7 @@ struct SearchView: View {
     private var recentSection: some View {
         if recents.isEmpty {
             EmptyNote(icon: "magnifyingglass", title: "Find anything",
-                      detail: "What the house has comes first, then YouTube Music, SoundCloud and Bandcamp. A song from elsewhere is fetched when you play it.")
+                      detail: "Yours comes first, then YouTube Music, SoundCloud and Bandcamp. Whatever you find, tap it and it plays.")
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
                 .padding(.top, 40)
@@ -384,12 +362,12 @@ struct SearchView: View {
 
     // MARK: Doing
 
-    /// The house first (songs, records, artists at once), then everywhere else; each part
-    /// shows as soon as it is answered.
+    /// The house and YouTube Music at once, then everywhere else; each part shows as soon
+    /// as it is answered.
     private func search(_ raw: String) async {
         let query = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {
-            songs = []; albums = []; artists = []; found = nil; error = nil; foundError = nil
+            songs = []; albums = []; artists = []; tube = nil; found = nil; error = nil; foundError = nil
             lookingHere = false; lookingAway = false; asked = ""
             return
         }
@@ -397,12 +375,14 @@ struct SearchView: View {
         guard !Task.isCancelled else { return }
         lookingHere = true
         lookingAway = true
+        tube = nil
         found = nil
         foundError = nil
         let api = app.api
         async let s = api.search(query)
         async let al = api.libraryAlbums(offset: 0, q: query, sort: "name")
         async let ar = api.libraryArtists(offset: 0, q: query)
+        async let yt = api.everything(query, kind: "song", place: "ytmusic")
         async let ev = api.everything(query)
         do {
             let r = try await s
@@ -418,13 +398,19 @@ struct SearchView: View {
         artists = (try? await ar)?.items ?? []
         guard !Task.isCancelled else { return }
         lookingHere = false
-        asked = query
+        if let y = try? await yt, !Task.isCancelled {
+            tube = y
+            player.expect(Array(rows.filter { !$0.isReady }.prefix(2)))
+        }
+        guard !Task.isCancelled else { return }
         do {
             found = try await ev
         } catch {
             guard !Task.isCancelled else { return }
             foundError = APIError.from(error).message
         }
+        guard !Task.isCancelled else { return }
+        asked = query
         lookingAway = false
     }
 
@@ -440,77 +426,6 @@ struct SearchView: View {
     private func forget(_ q: String) {
         recents.removeAll { $0 == q }
         UserDefaults.standard.set(recents, forKey: Keys.recentSearches)
-    }
-}
-
-/// Playing something found elsewhere: the house's own record if it is there, else
-/// fetched first (it plays when it arrives).
-@MainActor
-enum FoundPlay {
-    static func play(_ f: Found, fetching: Binding<Set<String>>) {
-        let player = AppModel.shared.player
-        if let t = f.track, t.isReady {
-            player.playNow(t)
-            return
-        }
-        if let why = f.unavailable {
-            AppModel.shared.say(why, icon: "exclamationmark.triangle")
-            return
-        }
-        guard !fetching.wrappedValue.contains(f.id) else { return }
-        fetching.wrappedValue.insert(f.id)
-        Haptics.tap()
-        Task {
-            defer { fetching.wrappedValue.remove(f.id) }
-            do {
-                let t = try await AppModel.shared.api.addFound(f)
-                if !t.isReady { AppModel.shared.say("Fetching “\(f.title)”: it plays when the house has it", icon: "arrow.down") }
-                player.playNow(t)
-            } catch {
-                AppModel.shared.say("Could not fetch “\(f.title)”: \(APIError.from(error).message)", icon: "exclamationmark.triangle")
-            }
-        }
-    }
-
-    /// Its picture: the house's (a path) or the service's (through the house's proxy).
-    static func cover(_ f: Found, _ api: API) -> URL? {
-        guard let c = f.coverUrl, !c.isEmpty else { return nil }
-        return c.hasPrefix("/") ? api.url(c) : api.remoteImage(c)
-    }
-}
-
-/// A song found elsewhere: where, how long, fetching or not.
-struct FoundRow: View {
-    let found: Found
-    var fetching = false
-    @EnvironmentObject private var app: AppModel
-
-    var body: some View {
-        HStack(spacing: 12) {
-            CoverView(url: FoundPlay.cover(found, app.api), color: nil, size: Theme.rowCover)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(found.title)
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(found.unavailable == nil ? Theme.text : Theme.faint)
-                    .lineLimit(1)
-                Text([Found.placeName(found.place), found.subtitle,
-                      found.durationMs.map { formatTime(Double($0) / 1000) }].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 13))
-                    .foregroundColor(Theme.muted)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 4)
-            if fetching {
-                ProgressView().tint(Theme.muted).frame(width: 32)
-            } else {
-                Image(systemName: found.known || found.track != nil ? "checkmark.circle" : "icloud.and.arrow.down")
-                    .font(.system(size: 15))
-                    .foregroundColor(Theme.faint)
-                    .frame(width: 32)
-            }
-        }
-        .frame(height: Theme.rowHeight)
-        .contentShape(Rectangle())
     }
 }
 
@@ -595,63 +510,43 @@ struct NamedCoverRow: View {
     }
 }
 
-/// A record or a list found elsewhere: its songs (each plays as a found song) and a way to
-/// keep it whole as a playlist.
+/// A record or a list found elsewhere, as any record's page: play it, shuffle it, any song
+/// of it, or keep it whole as a playlist.
 struct FoundListView: View {
     let found: Found
     @EnvironmentObject private var app: AppModel
+    @EnvironmentObject private var player: Player
     @State private var list: FoundList?
+    @State private var songs: [Track] = []
     @State private var error: String?
-    @State private var fetching: Set<String> = []
     @State private var taking = false
+
+    private var name: String { list?.title ?? found.title }
+    private var artist: String { list?.artist ?? found.subtitle }
+    private var playable: [Track] { songs.filter { $0.away?.unavailable == nil } }
 
     var body: some View {
         List {
-            VStack(spacing: 10) {
-                CoverView(url: FoundPlay.cover(found, app.api), color: nil, size: 180, radius: 8)
-                    .shadow(color: .black.opacity(0.4), radius: 14, y: 7)
-                Text(list?.title ?? found.title)
-                    .font(.system(size: 21, weight: .bold))
-                    .foregroundColor(Theme.text)
-                    .multilineTextAlignment(.center)
-                Text([list?.artist ?? found.subtitle, Found.placeName(found.place)].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.system(size: 13))
-                    .foregroundColor(Theme.muted)
-                Button {
-                    taking = true
-                    Task {
-                        do {
-                            let name = try await app.api.takeList(found)
-                            AppModel.shared.say("Kept as “\(name)”: the house fetches its songs", icon: "music.note.list")
-                            await app.store.refreshPlaylists()
-                        } catch {
-                            AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+            header
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 8, leading: Theme.gutter, bottom: 12, trailing: Theme.gutter))
+            if list != nil {
+                ForEach(songs) { t in
+                    Button { play(t) } label: {
+                        TrackRow(track: t, playing: player.isOn(t), dimmed: !player.isOffered(player.settled(t)),
+                                 subtitle: t.away?.unavailable) {
+                            HStack(spacing: 0) {
+                                MineMark(track: t)
+                                TrackMenu(track: t)
+                            }
                         }
-                        taking = false
-                    }
-                } label: {
-                    HStack {
-                        if taking { ProgressView().tint(Theme.ground) }
-                        Text("Keep as a Playlist")
-                    }
-                    .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(PillButton(filled: true))
-                .disabled(taking)
-            }
-            .frame(maxWidth: .infinity)
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .padding(.vertical, 8)
-            if let l = list {
-                ForEach(l.tracks) { f in
-                    Button { FoundPlay.play(f, fetching: $fetching) } label: {
-                        FoundRow(found: f, fetching: fetching.contains(f.id))
                     }
                     .buttonStyle(.plain)
                     .rowStyle()
+                    .contextMenu { TrackMenuItems(track: t) }
                 }
-                if l.tracks.isEmpty {
+                if songs.isEmpty {
                     EmptyNote(icon: "square.stack", title: "No songs known")
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -665,6 +560,7 @@ struct FoundListView: View {
                 SkeletonRows(count: 8)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 0, leading: Theme.gutter, bottom: 0, trailing: Theme.gutter))
             }
         }
         .listStyle(.plain)
@@ -675,10 +571,71 @@ struct FoundListView: View {
         .task { if list == nil { await load() } }
     }
 
+    private var header: some View {
+        VStack(spacing: 12) {
+            CoverView(url: found.coverUrl.flatMap(app.api.picture), color: nil, size: 180, radius: 8)
+                .shadow(color: .black.opacity(0.4), radius: 14, y: 7)
+            VStack(spacing: 4) {
+                Text(name)
+                    .font(.system(size: 21, weight: .bold))
+                    .foregroundColor(Theme.text)
+                    .multilineTextAlignment(.center)
+                Text([artist, Found.placeName(found.place)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.system(size: 13))
+                    .foregroundColor(Theme.muted)
+                    .multilineTextAlignment(.center)
+            }
+            PlayShuffleRow(enabled: !playable.isEmpty) {
+                player.play(playable, name: name)
+            } shuffle: {
+                player.play(playable, name: name, shuffle: true)
+            } extra: {
+                if taking {
+                    ProgressView().tint(Theme.muted).frame(width: 44, height: 44)
+                } else {
+                    CircleIconButton(icon: "text.badge.plus", label: "Keep as a playlist") { keep() }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func play(_ t: Track) {
+        if let i = playable.firstIndex(where: { $0.id == t.id }) {
+            player.play(playable, from: i, name: name)
+        } else {
+            player.playNow(t)      // (says why it can't)
+        }
+    }
+
+    private func keep() {
+        taking = true
+        Task {
+            do {
+                let name = try await app.api.takeList(found)
+                AppModel.shared.say("Kept as “\(name)”", icon: "music.note.list")
+                await app.store.refreshPlaylists()
+            } catch {
+                AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+            }
+            taking = false
+        }
+    }
+
     private func load() async {
         do {
-            list = try await app.api.foundList(found)
+            let l = try await app.api.foundList(found)
+            // A record's rows come without its name and picture: they are the record's.
+            var seen = Set<Int>()
+            songs = l.tracks.map { f in
+                var f = f
+                if f.coverUrl == nil { f.coverUrl = found.coverUrl }
+                if f.album == nil, found.kind == "album" { f.album = l.title ?? found.title }
+                return f.asTrack
+            }.filter { seen.insert($0.id).inserted }
+            list = l
             error = nil
+            player.expect(Array(playable.prefix(1)))
         } catch {
             self.error = APIError.from(error).message
         }

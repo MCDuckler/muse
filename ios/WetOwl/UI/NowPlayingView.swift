@@ -571,7 +571,7 @@ struct QueueList: View {
         let playing = i == player.index
         let canTakeOff = !past && !(room.isGuest && playing)
         return Button { player.jump(to: i) } label: {
-            TrackRow(track: t, playing: playing, dimmed: past || !player.isPlayable(t)) {
+            TrackRow(track: t, playing: playing, dimmed: past || !player.isOffered(t)) {
                 if QueueOrigin(house: t.origin) == .next && !past && !playing {
                     Image(systemName: "text.line.first.and.arrowtriangle.forward")
                         .font(.system(size: 11))

@@ -9,6 +9,9 @@ struct ArtistView: View {
     @State private var detail: ArtistDetail?
     @State private var error: String?
     @State private var showAllMine = false
+    /// Songs of theirs found elsewhere.
+    @State private var others: [Track] = []
+    @State private var askedOthers = false
 
     private static var cache: [String: ArtistDetail] = [:]
 
@@ -65,7 +68,7 @@ struct ArtistView: View {
                         let mine = showAllMine ? d.tracks : Array(d.tracks.prefix(8))
                         ForEach(Array(mine.enumerated()), id: \.element.id) { i, t in
                             Button { player.play(d.tracks, from: i, name: d.artist.name) } label: {
-                                TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t),
+                                TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isOffered(t),
                                          subtitle: t.album ?? t.artistLine) {
                                     TrackMenu(track: t)
                                 }
@@ -85,7 +88,27 @@ struct ArtistView: View {
                         SectionTitle(text: "In your library").padding(.top, 6)
                     }
                 }
-                if d.top.isEmpty && d.albums.isEmpty && d.tracks.isEmpty {
+                if !others.isEmpty {
+                    Section {
+                        ForEach(Array(others.enumerated()), id: \.element.id) { i, t in
+                            Button { player.play(others, from: i, name: d.artist.name) } label: {
+                                TrackRow(track: t, playing: player.isOn(t), dimmed: !player.isOffered(player.settled(t)),
+                                         subtitle: t.album ?? t.artistLine) {
+                                    HStack(spacing: 0) {
+                                        MineMark(track: t)
+                                        TrackMenu(track: t)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .rowStyle()
+                            .contextMenu { TrackMenuItems(track: t) }
+                        }
+                    } header: {
+                        SectionTitle(text: d.tracks.isEmpty ? "Songs" : "More songs").padding(.top, 6)
+                    }
+                }
+                if d.top.isEmpty && d.albums.isEmpty && d.tracks.isEmpty && others.isEmpty && askedOthers {
                     EmptyNote(icon: "music.mic", title: "Nothing known about \(name) yet",
                               detail: d.artist.unavailable)
                         .listRowBackground(Color.clear)
@@ -136,10 +159,10 @@ struct ArtistView: View {
                     .font(.system(size: 13))
                     .foregroundColor(Theme.muted)
             }
-            PlayShuffleRow(enabled: !(detail?.tracks.isEmpty ?? true)) {
-                if let d = detail { player.play(d.tracks, name: d.artist.name) }
+            PlayShuffleRow(enabled: !songs.isEmpty) {
+                player.play(songs, name: detail?.artist.name ?? name)
             } shuffle: {
-                if let d = detail { player.play(d.tracks, name: d.artist.name, shuffle: true) }
+                player.play(songs, name: detail?.artist.name ?? name, shuffle: true)
             } extra: {
                 CircleIconButton(icon: "dot.radiowaves.left.and.right", label: "Start a station") {
                     player.startStation(kind: "artist", artist: name)
@@ -148,6 +171,24 @@ struct ArtistView: View {
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    /// What Play plays: yours by them, or what was found where there is none.
+    private var songs: [Track] {
+        if let mine = detail?.tracks, !mine.isEmpty { return mine }
+        return others
+    }
+
+    private func findOthers() async {
+        guard !askedOthers else { return }
+        let found = (try? await app.api.everything(name, kind: "song", place: "ytmusic"))?.items ?? []
+        guard !Task.isCancelled else { return }
+        let who = name.lowercased()
+        let theirs = SearchMix.songs(library: detail?.tracks ?? [], found: found)
+            .filter { t in t.artists.contains { $0.lowercased() == who } }
+        let here = Set((detail?.tracks ?? []).map(\.id))
+        others = Array(theirs.filter { !here.contains($0.id) }.prefix(20))
+        askedOthers = true
     }
 
     private func facts(_ d: ArtistDetail) -> String {
@@ -171,6 +212,7 @@ struct ArtistView: View {
     private func open() async {
         if detail == nil, let c = ArtistView.cache[name] { detail = c }
         await load()
+        await findOthers()
     }
 
     private func load() async {
@@ -615,7 +657,7 @@ struct SongsList: View {
                 .listRowInsets(EdgeInsets(top: 8, leading: Theme.gutter, bottom: 8, trailing: Theme.gutter))
                 ForEach(Array(pager.items.enumerated()), id: \.offset) { i, t in
                     Button { player.play(pager.items, from: i, name: "Songs") } label: {
-                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t)) {
+                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isOffered(t)) {
                             TrackMenu(track: t)
                         }
                     }

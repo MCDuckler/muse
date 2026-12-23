@@ -212,22 +212,56 @@ struct TrackMenu: View {
     }
 }
 
+/// Whether a song is in this person's library: a check, or a plus that puts it there. On
+/// lists that mix the two.
+struct MineMark: View {
+    let track: Track
+    @EnvironmentObject private var app: AppModel
+    @EnvironmentObject private var player: Player
+
+    var body: some View {
+        if player.isMine(track) {
+            Image(systemName: "checkmark")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(Theme.faint)
+                .frame(width: 32, height: 44)
+                .accessibilityLabel("In your library")
+        } else {
+            Button { app.takeIn(track) } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(track.away?.unavailable == nil ? Theme.soft : Theme.faint)
+                    .frame(width: 32, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(track.away?.unavailable != nil)
+            .accessibilityLabel("Add to your library")
+        }
+    }
+}
+
 struct TrackMenuItems: View {
     let track: Track
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var store: Store
+    @EnvironmentObject private var player: Player
 
     var body: some View {
+        let track = player.settled(track)
         Section {
             Button { app.player.add(track, next: true) } label: { Label("Play next", systemImage: "text.insert") }
             Button { app.player.add(track, next: false) } label: { Label("Add to queue", systemImage: "text.append") }
         }
         Section {
-            Button { app.adding = TrackBatch(tracks: [track]) } label: {
+            if !player.isMine(track) {
+                Button { app.takeIn(track) } label: { Label("Add to your library", systemImage: "plus") }
+            }
+            Button { app.withHouse([track]) { app.adding = TrackBatch(tracks: $0) } } label: {
                 Label("Add to a playlist…", systemImage: "text.badge.plus")
             }
             let fav = store.isFavourite(track.id)
-            Button { store.toggleFavourite(track.id) } label: {
+            Button { app.withHouse(track) { store.toggleFavourite($0.id) } } label: {
                 Label(fav ? "Remove from Favourites" : "Add to Favourites", systemImage: fav ? "heart.slash" : "heart")
             }
         }
@@ -238,14 +272,14 @@ struct TrackMenuItems: View {
             if let al = track.album, !al.isEmpty {
                 Button { app.goAlbum(of: track) } label: { Label("Go to the record", systemImage: "square.stack") }
             }
-            Button { app.player.startStation(kind: "track", trackId: track.id) } label: {
+            Button { app.withHouse(track) { app.player.startStation(kind: "track", trackId: $0.id) } } label: {
                 Label("Start a station", systemImage: "dot.radiowaves.left.and.right")
             }
         }
         Section {
-            Button { app.editing = track } label: { Label("Edit Details…", systemImage: "pencil") }
+            Button { app.withHouse(track) { app.editing = $0 } } label: { Label("Edit Details…", systemImage: "pencil") }
         }
-        Button(role: .destructive) { app.player.notForMe(track) } label: {
+        Button(role: .destructive) { app.withHouse(track) { app.player.notForMe($0) } } label: {
             Label("Not for me", systemImage: "hand.thumbsdown")
         }
     }
@@ -482,7 +516,7 @@ struct NamedRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundColor(playing ? Theme.red : (here == nil ? Theme.soft : Theme.text))
+                    .foregroundColor(playing ? Theme.red : Theme.text)
                     .lineLimit(1)
                 if let s = subtitle, !s.isEmpty {
                     Text(s)
@@ -493,10 +527,11 @@ struct NamedRow: View {
             }
             Spacer(minLength: 4)
             if here == nil {
-                Image(systemName: "icloud.and.arrow.down")
-                    .font(.system(size: 14))
+                Image(systemName: "plus")
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(Theme.faint)
                     .frame(width: 28)
+                    .accessibilityLabel("Not in your library")
             }
         }
         .frame(height: number == nil ? Theme.rowHeight : 48)

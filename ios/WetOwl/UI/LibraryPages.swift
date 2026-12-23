@@ -114,7 +114,7 @@ struct SmartListView: View {
                 }
                 ForEach(Array(list.enumerated()), id: \.offset) { i, t in
                     Button { player.play(list, from: i, name: name) } label: {
-                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t)) {
+                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isOffered(t)) {
                             TrackMenu(track: t)
                         }
                     }

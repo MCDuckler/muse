@@ -223,7 +223,7 @@ struct HomeView: View {
                     .padding(.bottom, 4)
                 ForEach(store.history.prefix(5)) { t in
                     Button { player.playNow(t) } label: {
-                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t)) {
+                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isOffered(t)) {
                             TrackMenu(track: t)
                         }
                     }
@@ -309,14 +309,6 @@ struct PickShelf: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 ZStack(alignment: .bottomTrailing) {
                                     CoverView(url: cover(p), color: p.track?.coverColor, size: 128, radius: 6)
-                                    if p.track == nil {
-                                        Image(systemName: "icloud.and.arrow.down")
-                                            .font(.system(size: 11, weight: .bold))
-                                            .foregroundColor(.white)
-                                            .padding(5)
-                                            .background(Circle().fill(Color.black.opacity(0.55)))
-                                            .padding(6)
-                                    }
                                 }
                                 Text(p.title)
                                     .font(.system(size: 14, weight: .semibold))
@@ -331,12 +323,7 @@ struct PickShelf: View {
                         }
                         .buttonStyle(PressStyle())
                         .contextMenu {
-                            if let t = p.track {
-                                TrackMenuItems(track: t)
-                            } else if let h = p.hit {
-                                Button { app.add(h, next: true) } label: { Label("Play next", systemImage: "text.insert") }
-                                Button { app.add(h, next: false) } label: { Label("Add to queue", systemImage: "text.append") }
-                            }
+                            if let t = p.track ?? p.hit?.asTrack { TrackMenuItems(track: t) }
                         }
                     }
                 }

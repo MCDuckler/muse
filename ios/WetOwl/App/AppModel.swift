@@ -108,7 +108,13 @@ final class AppModel: ObservableObject {
         }
     }
 
+    private var askedTube = false
+
     private func refreshKey() async {
+        if !askedTube, !demo {
+            askedTube = true
+            if let c = await api.tubeClient() { player.tube.use(c) }
+        }
         try? await api.refreshStreamKey()
     }
 
@@ -205,31 +211,40 @@ final class AppModel: ObservableObject {
 
     // MARK: Songs from outside the library
 
-    /// A YouTube Music hit: into the house, then played (now, or when it has arrived).
-    func play(_ hit: RemoteHit) {
-        Haptics.tap()
+    /// These songs with the house's numbers, for anything that needs them (a heart, a
+    /// playlist): at once where they have them.
+    func withHouse(_ tracks: [Track], _ then: @escaping ([Track]) -> Void) {
+        let now = tracks.map(player.settled)
+        guard now.contains(where: { $0.isOutside }) else {
+            then(now)
+            return
+        }
         Task {
-            do {
-                let t = try await api.resolve(hit)
-                if t.isReady {
-                    player.playNow(t)
-                } else {
-                    say("Getting it. It plays when it's here.", icon: "arrow.down")
-                    player.playNow(t)
-                }
-            } catch {
-                say(APIError.from(error).message, icon: "exclamationmark.triangle")
-            }
+            let out = await player.house(now).compactMap { $0 }
+            if !out.isEmpty { then(out) }
         }
     }
 
-    func add(_ hit: RemoteHit, next: Bool) {
-        Task {
-            do {
-                let t = try await api.resolve(hit)
-                player.add(t, next: next)
-            } catch {
-                say(APIError.from(error).message, icon: "exclamationmark.triangle")
+    func withHouse(_ t: Track, _ then: @escaping (Track) -> Void) {
+        withHouse([t]) { then($0[0]) }
+    }
+
+    /// Into this person's library, by hand.
+    func takeIn(_ t: Track) {
+        if let why = t.away?.unavailable {
+            say(why, icon: "exclamationmark.triangle")
+            return
+        }
+        Haptics.tap()
+        withHouse(t) { t in
+            Task {
+                do {
+                    try await self.api.own(t.id)
+                    self.player.becameMine(t.id)
+                    self.say("In your library")
+                } catch {
+                    self.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+                }
             }
         }
     }
@@ -253,7 +268,7 @@ final class AppModel: ObservableObject {
         if let t = pick.track {
             player.playNow(t)
         } else if let h = pick.hit {
-            play(h)
+            player.playNow(h.asTrack)
         }
     }
 }

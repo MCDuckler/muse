@@ -14,6 +14,8 @@ struct Found: Decodable, Hashable, Identifiable {
     /// The house's own record for it, where it has one.
     var track: Track?
     var known: Bool
+    /// In this person's library (a song).
+    var mine: Bool?
     /// Songs, for a record or a list.
     var tracks: Int?
     var album: String?
@@ -26,7 +28,7 @@ struct Found: Decodable, Hashable, Identifiable {
     var isList: Bool { kind == "album" || kind == "playlist" }
 
     enum CodingKeys: String, CodingKey {
-        case kind, place, id, title, subtitle, coverUrl, durationMs, track, known, tracks, album, url, unavailable
+        case kind, place, id, title, subtitle, coverUrl, durationMs, track, known, mine, tracks, album, url, unavailable
     }
 
     init(from decoder: Decoder) throws {
@@ -40,6 +42,7 @@ struct Found: Decodable, Hashable, Identifiable {
         durationMs = c.opt(Int.self, .durationMs)
         track = c.opt(Track.self, .track)
         known = c.opt(Bool.self, .known) ?? false
+        mine = c.opt(Bool.self, .mine)
         tracks = c.opt(Int.self, .tracks)
         album = c.opt(String.self, .album)
         url = c.opt(String.self, .url)
@@ -138,15 +141,6 @@ extension API {
     /// What is on a record or a list found elsewhere.
     func foundList(_ f: Found) async throws -> FoundList {
         try await get("/search/album", query: ["place": f.place, "id": f.foundId, "kind": f.kind])
-    }
-
-    /// A song found elsewhere into the house: its record (fetching, or there already).
-    func addFound(_ f: Found) async throws -> Track {
-        var body: [String: Any] = ["place": f.place, "id": f.foundId, "title": f.title, "subtitle": f.subtitle]
-        if let a = f.album { body["album"] = a }
-        if let d = f.durationMs { body["duration_ms"] = d }
-        if let u = f.url { body["url"] = u }
-        return try await send("POST", "/search/add", json: body)
     }
 
     /// A whole list found elsewhere kept as a playlist of yours (the house fetches its

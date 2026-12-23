@@ -165,7 +165,7 @@ struct WhyRow: View {
 
     var body: some View {
         Button(action: play) {
-            TrackRow(track: track, playing: player.current?.id == track.id, dimmed: !player.isPlayable(track),
+            TrackRow(track: track, playing: player.current?.id == track.id, dimmed: !player.isOffered(track),
                      subtitle: why.isEmpty ? nil : "\(track.artistLine) · \(why)") {
                 TrackMenu(track: track)
             }
@@ -289,7 +289,7 @@ struct MadeListView: View {
                 .padding(.vertical, 8)
                 ForEach(Array(m.tracks.enumerated()), id: \.offset) { i, t in
                     Button { player.play(m.tracks, from: i, name: m.name) } label: {
-                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t),
+                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isOffered(t),
                                  subtitle: (m.whys[safe: i] ?? "").isEmpty ? nil : "\(t.artistLine) · \(m.whys[i])") {
                             TrackMenu(track: t)
                         }
@@ -350,7 +350,7 @@ struct RecentView: View {
                 }
                 ForEach(Array(list.enumerated()), id: \.offset) { _, t in
                     Button { player.playNow(t) } label: {
-                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isPlayable(t)) {
+                        TrackRow(track: t, playing: player.current?.id == t.id, dimmed: !player.isOffered(t)) {
                             TrackMenu(track: t)
                         }
                     }

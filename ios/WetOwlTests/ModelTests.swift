@@ -340,6 +340,71 @@ final class JamTests: XCTestCase {
         XCTAssertEqual(b.id, "library:album:42")
     }
 
+    // MARK: Songs from outside the library
+
+    private func found(_ json: String) throws -> Found { try API.decode(Data(json.utf8)) }
+
+    func testAFoundSongIsASongLikeAnyOther() throws {
+        let f = try found(#"{"kind": "song", "place": "ytmusic", "id": "dQw4w9WgXcQ", "title": "T", "subtitle": "One, Two", "album": "R", "duration_ms": 1000, "cover_url": "/art/remote?u=x%2Fy"}"#)
+        let t = f.asTrack
+        XCTAssertTrue(t.isOutside)
+        XCTAssertEqual(t.id, f.asTrack.id, "the same number each time")
+        XCTAssertEqual(t.artists, ["One", "Two"])
+        XCTAssertEqual(t.away?.video, "dQw4w9WgXcQ")
+        XCTAssertEqual(t.mine, false)
+        let api = API(base: "https://house.test", token: nil, transport: DemoTransport())
+        XCTAssertEqual(api.coverURL(t, small: true)?.absoluteString, "https://house.test/art/remote?u=x%2Fy")
+
+        let known = try found(#"{"kind": "song", "place": "ytmusic", "id": "dQw4w9WgXcQ", "title": "T", "mine": true, "track": {"id": 7, "title": "T"}}"#)
+        XCTAssertEqual(known.asTrack.id, 7)
+        XCTAssertEqual(known.asTrack.mine, true)
+        let cloud = try found(#"{"kind": "song", "place": "soundcloud", "id": "dQw4w9WgXcQ", "title": "T"}"#)
+        XCTAssertNil(cloud.asTrack.away?.video, "not a YouTube song, whatever its id looks like")
+    }
+
+    func testOneListOfSongsYoursFirstEachOnce() throws {
+        let mine: Track = try API.decode(Data(#"{"id": 1, "title": "Light", "artists": ["A"], "duration_ms": 200000, "mine": true}"#.utf8))
+        let theirs: Track = try API.decode(Data(#"{"id": 2, "title": "Light Two", "artists": ["B"], "mine": false}"#.utf8))
+        let all = try [
+            #"{"kind": "song", "place": "soundcloud", "id": "s", "title": "Cloud", "subtitle": "C"}"#,
+            #"{"kind": "song", "place": "bandcamp", "id": "b", "title": "Camp", "subtitle": "C", "unavailable": "once bought"}"#,
+            #"{"kind": "song", "place": "ytmusic", "id": "aaaaaaaaaaa", "title": "LIGHT", "subtitle": "A", "duration_ms": 201000}"#,
+            #"{"kind": "song", "place": "ytmusic", "id": "bbbbbbbbbbb", "title": "Light", "subtitle": "A", "duration_ms": 290000}"#,
+            #"{"kind": "song", "place": "ytmusic", "id": "ccccccccccc", "title": "Light Two", "subtitle": "B", "track": {"id": 2, "title": "Light Two", "artists": ["B"]}}"#,
+            #"{"kind": "album", "place": "ytmusic", "id": "x", "title": "Light", "subtitle": "A"}"#,
+        ].map(found)
+        let rows = SearchMix.songs(library: [theirs, mine], found: all)
+        XCTAssertEqual(rows.map(\.name), ["Light", "Light", "Light Two", "Cloud", "Camp"])
+        XCTAssertEqual(rows[0].id, 1)
+        XCTAssertEqual(rows[2].id, 2)
+    }
+
+    func testYouTubesAnswerIsRead() {
+        func judge(_ s: String) -> Tube.Answer { Tube.judge(Data(s.utf8)) }
+        let formats = #"""
+        {"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": [
+          {"itag": 251, "mimeType": "audio/webm; codecs=\"opus\"", "url": "https://r1.googlevideo.com/w", "bitrate": 160000},
+          {"itag": 141, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://r1.googlevideo.com.evil.test/x", "bitrate": 256000},
+          {"itag": 139, "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "url": "https://r1.googlevideo.com/lo", "bitrate": 48000},
+          {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://r1.googlevideo.com/drc", "bitrate": 130000, "isDrc": true},
+          {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://r1.googlevideo.com/dub", "bitrate": 130000, "audioTrack": {"audioIsDefault": false}},
+          {"itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "url": "https://r1.googlevideo.com/ok", "bitrate": 129000, "approxDurationMs": "213089"}]}}
+        """#
+        XCTAssertEqual(judge(formats), .at(URL(string: "https://r1.googlevideo.com/ok")!, 213.089))
+        XCTAssertEqual(judge(#"{"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you’re not a bot"}, "responseContext": {"visitorData": "V"}}"#), .nameVisitor("V"))
+        XCTAssertEqual(judge(#"{"playabilityStatus": {"status": "ERROR", "reason": "Video unavailable"}}"#), .no(.gone("Video unavailable")))
+        XCTAssertEqual(judge(#"{"playabilityStatus": {"status": "OK"}}"#), .no(.refused("no audio in its answer")))
+        XCTAssertEqual(judge("<html>"), .no(.refused("an answer that is not one")))
+        XCTAssertFalse(Tube.isVideo("../../etc/p"))
+    }
+
+    func testTheHouseCanNameAnotherApp() {
+        XCTAssertNil(TubeClient(house: Data(#"{"client": null}"#.utf8)))
+        let c = TubeClient(house: Data(#"{"client": {"context": {"clientName": "X", "clientVersion": "2"}, "number": "5", "user_agent": "U"}}"#.utf8))
+        XCTAssertEqual(c?.context["clientName"] as? String, "X")
+        XCTAssertEqual(c?.number, "5")
+    }
+
     func testMadeListsReadAsTheDesktopDoes() throws {
         let j = """
         {"slug": "weekly", "name": "this week's finds", "blurb": "b",

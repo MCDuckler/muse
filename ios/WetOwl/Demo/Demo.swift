@@ -56,8 +56,13 @@ struct DemoTransport: Transport {
             body = ["playlist_id": 1, "track_ids": [3, 5, 8, 13, 21]] as [String: Any]
         case ("GET", "/search/everything"):
             let q = (param("q") ?? "light").capitalized
-            body = ["items": [
+            let tube: [[String: Any]] = [
                 ["kind": "song", "place": "ytmusic", "id": "y1", "title": "\(q) Years", "subtitle": "Halvard", "duration_ms": 251_000, "cover_url": "https://i.ytimg.com/a"],
+                ["kind": "song", "place": "ytmusic", "id": "y2", "title": "\(q) on the Water", "subtitle": "Junebug Radio", "duration_ms": 224_000, "cover_url": "https://i.ytimg.com/abcd"],
+                ["kind": "song", "place": "ytmusic", "id": "y3", "title": "Last \(q)", "subtitle": "Nadia Vale", "duration_ms": 263_000, "cover_url": "https://i.ytimg.com/abcdef"],
+            ]
+            body = param("where") == "ytmusic" ? ["items": tube] as [String: Any] : ["items": tube + [
+                ["kind": "artist", "place": "ytmusic", "id": "ar1", "title": "\(q) Parade", "subtitle": "Artist", "cover_url": "https://i.ytimg.com/abc"],
                 ["kind": "song", "place": "soundcloud", "id": "s1", "title": "\(q) (Edit)", "subtitle": "nightcrate", "duration_ms": 312_000],
                 ["kind": "song", "place": "bandcamp", "id": "b1", "title": "Under \(q)", "subtitle": "Felt Engine", "duration_ms": 198_000,
                  "unavailable": "Bandcamp streams it only once bought"],

@@ -67,6 +67,9 @@ final class API: @unchecked Sendable {
     private var _streamKey: String?
     private var _streamKeyExpiry: Double = 0
     private var _onUnauthorized: (() -> Void)?
+    /// Pictures of songs the house has only just heard of, from where they were found:
+    /// shown until it has fetched its own.
+    private var _covers: [Int: String] = [:]
 
     init(base: String, token: String?, transport: Transport) {
         _base = API.normalise(base)
@@ -125,10 +128,23 @@ final class API: @unchecked Sendable {
     }
 
     func coverURL(_ t: Track, small: Bool) -> URL? {
-        guard let p = t.coverUrl else { return nil }
+        guard let p = t.coverUrl else {
+            return (t.away?.cover ?? locked { _covers[t.id] }).flatMap(picture)
+        }
         var q = ["size": small ? "sm" : "lg"]
         if let v = t.coverVersion { q["v"] = v }
         return url(p, q)
+    }
+
+    func lendCover(_ trackId: Int, _ cover: String?) {
+        guard let c = cover, !c.isEmpty else { return }
+        locked { _covers[trackId] = c }
+    }
+
+    /// A picture's address as a search gives it: a path on the house (which may carry its
+    /// own query), or a service's own, through the house's proxy.
+    func picture(_ cover: String) -> URL? {
+        cover.hasPrefix("/") ? URL(string: base + cover) : remoteImage(cover)
     }
 
     func coverURL(_ p: Playlist) -> URL? {
@@ -336,15 +352,6 @@ final class API: @unchecked Sendable {
 
     func search(_ q: String) async throws -> SearchResults {
         try await get("/search", query: ["q": q, "limit": "20"])
-    }
-
-    /// A YouTube Music hit into the house: answered at once when it is there already,
-    /// else queued for fetching (state pending).
-    func resolve(_ h: RemoteHit) async throws -> Track {
-        var body: [String: Any] = ["video_id": h.videoId, "title": h.title, "artists": h.artists]
-        if let a = h.album { body["album"] = a }
-        if let ms = h.durationMs { body["duration_ms"] = ms }
-        return try await send("POST", "/tracks/resolve", json: body)
     }
 
     func favourites() async throws -> Favourites { try await get("/favourites") }

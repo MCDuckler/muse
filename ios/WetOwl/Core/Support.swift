@@ -141,13 +141,18 @@ enum DiskCache {
 /// Whether there is any network at all.
 final class Reachability: ObservableObject {
     @Published private(set) var online = true
+    /// Which connection: another one is another address towards the world.
+    @Published private(set) var path = ""
     private let monitor = NWPathMonitor()
 
     init() {
         monitor.pathUpdateHandler = { [weak self] path in
             let ok = path.status == .satisfied
+            let over = path.availableInterfaces.first?.name ?? ""
             DispatchQueue.main.async {
-                guard let self = self, self.online != ok else { return }
+                guard let self = self else { return }
+                if ok && self.path != over { self.path = over }
+                guard self.online != ok else { return }
                 self.online = ok
                 Log.shared.add("network \(ok ? "up" : "down")")
             }

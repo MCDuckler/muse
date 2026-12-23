@@ -18,7 +18,9 @@ final class Clock: ObservableObject {
 /// is taken back without stopping what is playing.
 ///
 /// AVQueuePlayer holds the song playing and the one after it, so the next one is
-/// buffered and starts without a gap. Songs kept on the phone play from disk.
+/// buffered and starts without a gap. Songs kept on the phone play from disk; songs the
+/// house does not have yet play straight from YouTube (Tube), and through the house
+/// where YouTube will not have it.
 @MainActor
 final class Player: ObservableObject {
     @Published private(set) var queue: QueueState?
@@ -63,7 +65,22 @@ final class Player: ObservableObject {
         let index: Int
         let track: Track
         let local: Bool
+        /// Playing straight from YouTube: which video, and how long it lasts.
+        var video: String? = nil
+        var seconds: Double? = nil
     }
+
+    let tube = Tube()
+    /// Which video each song still to be fetched comes from, and which were asked about.
+    @Published private(set) var videos: [Int: String] = [:]
+    private var askedVideos: Set<Int> = []
+    /// Songs found elsewhere the house has given a number since, by the one they had.
+    @Published private(set) var housed: [Int: Track] = [:]
+    /// Songs that became this person's since they were listed.
+    @Published private(set) var owned: Set<Int> = []
+    /// A song put on whose address is being asked for: which asking.
+    private var starting: Int?
+    private var startings = 0
 
     private var slots: [ObjectIdentifier: Slot] = [:]
     private var itemWatch: [ObjectIdentifier: AnyCancellable] = [:]
@@ -109,6 +126,13 @@ final class Player: ObservableObject {
         observe()
         RemoteControls.install(self)
         restore()
+        // Addresses are good on the connection they were given to.
+        reach.$path.dropFirst().removeDuplicates().receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                self?.tube.moved()
+                self?.askedVideos.removeAll()
+            }
+            .store(in: &bag)
     }
 
     // MARK: State everybody reads
@@ -132,8 +156,34 @@ final class Player: ObservableObject {
 
     func isPlayable(_ t: Track) -> Bool {
         if offline.has(t.id) { return true }
-        return t.isReady && reach.online
+        guard reach.online else { return false }
+        return t.isReady || video(of: t) != nil
     }
+
+    /// Whether a row can be pressed at all: as [isPlayable], and also what may turn out to
+    /// be once asked about.
+    func isOffered(_ t: Track) -> Bool {
+        if isPlayable(t) { return true }
+        return reach.online && !t.isFailed && t.away?.unavailable == nil
+    }
+
+    /// The video a song the house does not have yet can be played from.
+    private func video(of t: Track) -> String? {
+        guard !t.isReady, !tube.isQuiet, let v = videos[t.id] ?? t.away?.video, !tube.isHopeless(v) else { return nil }
+        return v
+    }
+
+    /// A row as it is now: the house's record of it, once it has one.
+    func settled(_ t: Track) -> Track { t.isOutside ? housed[t.id] ?? t : t }
+
+    func isOn(_ t: Track) -> Bool { current != nil && current?.id == settled(t).id }
+
+    func isMine(_ t: Track) -> Bool {
+        let s = settled(t)
+        return owned.contains(s.id) || (s.mine ?? !s.isOutside)
+    }
+
+    func becameMine(_ id: Int) { owned.insert(id) }
 
     // MARK: Session
 
@@ -212,9 +262,9 @@ final class Player: ObservableObject {
     }
 
     private func tick(_ seconds: Double) {
-        guard seconds.isFinite, !demoMode else { return }
+        guard seconds.isFinite, !demoMode, starting == nil else { return }
         if let item = av.currentItem {
-            let d = item.duration.seconds
+            let d = slots[ObjectIdentifier(item)]?.seconds ?? item.duration.seconds
             if d.isFinite, d > 0, abs(d - clock.duration) > 0.5 {
                 clock.duration = d
                 updateNowPlaying()
@@ -317,16 +367,31 @@ final class Player: ObservableObject {
     private func makeItem(_ i: Int) -> AVPlayerItem? {
         guard let t = queue?.track(at: i) else { return nil }
         let local = offline.fileURL(t.id)
-        guard let url = local ?? api.streamURL(t) else { return nil }
+        var slot = Slot(index: i, track: t, local: local != nil)
         var options: [String: Any] = [:]
-        if local == nil, let token = api.token {
+        let url: URL
+        if let u = local ?? api.streamURL(t) {
+            url = u
+        } else if let v = video(of: t), let a = tube.ready(v) {
+            url = a.url
+            slot.video = v
+            slot.seconds = a.seconds ?? (t.durationMs == nil ? nil : t.seconds)
+            options["AVURLAssetHTTPHeaderFieldsKey"] = ["User-Agent": tube.client.userAgent]
+        } else {
+            return nil
+        }
+        if local == nil, slot.video == nil, let token = api.token {
             // The same header the app sends everywhere; the key in the URL is the spare.
             options["AVURLAssetHTTPHeaderFieldsKey"] = ["Authorization": "Bearer \(token)"]
         }
         let item = AVPlayerItem(asset: AVURLAsset(url: url, options: options))
         item.preferredForwardBufferDuration = local == nil ? 30 : 0
+        // Its header says twice its length: stopped where it really ends.
+        if let s = slot.seconds, slot.video != nil {
+            item.forwardPlaybackEndTime = CMTime(seconds: s, preferredTimescale: 600)
+        }
         let key = ObjectIdentifier(item)
-        slots[key] = Slot(index: i, track: t, local: local != nil)
+        slots[key] = slot
         itemWatch[key] = item.publisher(for: \.status)
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak item] s in
@@ -416,6 +481,10 @@ final class Player: ObservableObject {
             // The one waiting its turn: dropped now, made again when it is next.
             av.remove(item)
             forget(item)
+            if let v = slot.video {
+                tube.spoiled(v)
+                prepareNext()
+            }
             return
         }
         failuresInRow += 1
@@ -425,6 +494,16 @@ final class Player: ObservableObject {
             updateNowPlaying()
             AppModel.shared.say("Can't play anything right now", icon: "exclamationmark.triangle")
             AppModel.shared.sendReport(reason: "five failures in a row")
+            return
+        }
+        if let v = slot.video {
+            // Another address, same place; no good twice, and the house fetches it.
+            tube.spoiled(v)
+            if tube.isHopeless(v) {
+                throughTheHouse(slot.track)
+            } else {
+                start(at: slot.index, position: clock.elapsed, autoplay: isPlaying)
+            }
             return
         }
         // Streamed and failing for the first time: maybe the key aged out. Fresh key,
@@ -452,6 +531,11 @@ final class Player: ObservableObject {
         guard let item = item else {
             // Ran off the end of the queue.
             if isPlaying, slots.isEmpty == false {
+                // Or the next one's address was not here in time.
+                if let n = nextIndex(), n != index, let t = queue?.track(at: n), video(of: t) != nil {
+                    start(at: n, autoplay: true)
+                    return
+                }
                 finishListen()
                 isPlaying = false
                 clock.elapsed = 0
@@ -522,11 +606,161 @@ final class Player: ObservableObject {
             av.remove(it)
             forget(it)
         }
-        guard let w = want, let item = makeItem(w) else { return }
+        guard let w = want else { return }
+        guard let item = makeItem(w) else {
+            lookUp(w)
+            return
+        }
         if av.canInsert(item, after: cur) {
             av.insert(item, after: cur)
         } else {
             forget(item)
+        }
+        // And where the one after that is, so a skip finds it at once.
+        if let n = playableIndex(from: w + 1, direction: 1), let t = queue?.track(at: n), let v = video(of: t) {
+            Task { _ = try? await tube.address(v) }
+        }
+    }
+
+    // MARK: Straight from YouTube
+
+    /// The next song's address asked for, then the song put in line.
+    private func lookUp(_ i: Int) {
+        guard let t = queue?.track(at: i), let v = video(of: t) else { return }
+        Task {
+            do {
+                _ = try await self.tube.address(v)
+            } catch NoAddress.net {
+                return      // asked again when the song before it is over
+            } catch {}
+            // Known now, or known to be no use: another song is next then.
+            if self.av.currentItem != nil, self.tube.ready(v) != nil || self.video(of: t) == nil { self.prepareNext() }
+        }
+    }
+
+    /// Row [i] is on but its address is not known yet: asked for, then played, if it is
+    /// still what is wanted.
+    private func startAway(_ t: Track, _ v: String) {
+        startings += 1
+        let mine = startings
+        starting = mine
+        isBuffering = true
+        Task {
+            var got = false
+            do {
+                _ = try await self.tube.address(v)
+                got = true
+            } catch {
+                Log.shared.add("no address for \(t.id): \(error)")
+            }
+            guard self.starting == mine, self.current?.id == t.id else { return }
+            self.starting = nil
+            self.isBuffering = false
+            if got {
+                self.start(at: self.index, position: self.clock.elapsed, autoplay: self.isPlaying)
+            } else {
+                self.throughTheHouse(t)
+            }
+        }
+    }
+
+    /// YouTube will not give this phone the song on now: the house fetches it. Waited
+    /// for, unless the app is away, where silence would have it put to sleep.
+    private func throughTheHouse(_ t: Track) {
+        let was = isPlaying
+        if was, UIApplication.shared.applicationState != .active,
+           let n = playableIndex(from: index + 1, direction: 1), n != index {
+            start(at: n, autoplay: true)
+            return
+        }
+        finishListen()
+        av.removeAllItems()
+        forgetAllBut([])
+        isPlaying = false
+        updateNowPlaying()
+        guard was else { return }
+        AppModel.shared.say("Getting it through the house. It plays when it's here.", icon: "arrow.down")
+        waitUntilReady(t)
+    }
+
+    /// Songs found elsewhere given the house's numbers, and asked where each one still to
+    /// be fetched comes from. A song the house would not take is nil.
+    func house(_ tracks: [Track]) async -> [Track?] {
+        let new = tracks.compactMap { t in t.isOutside && housed[t.id] == nil ? t.away : nil }
+        var why: String?
+        if !new.isEmpty {
+            do {
+                let answers = try await api.lineUp(new)
+                for (a, one) in zip(new, answers) {
+                    if let t = one.track {
+                        api.lendCover(t.id, a.cover)
+                        if let v = a.video, !t.isReady { videos[t.id] = v }
+                        var t = t
+                        t.mine = t.mine ?? false
+                        housed[a.number] = t
+                    } else {
+                        why = one.why
+                    }
+                }
+            } catch {
+                why = APIError.from(error).message
+            }
+        }
+        let out = tracks.map { t in t.isOutside ? housed[t.id] : t }
+        if out.contains(where: { $0 == nil }), let w = why {
+            AppModel.shared.say(w, icon: "exclamationmark.triangle")
+        }
+        await learnVideos(out.compactMap { $0 })
+        return out
+    }
+
+    private func unasked(_ t: Track) -> Bool {
+        t.id > 0 && !t.isReady && !t.isFailed && videos[t.id] == nil && !askedVideos.contains(t.id) && !offline.has(t.id)
+    }
+
+    private func learnVideos(_ tracks: [Track]) async {
+        let ids = Array(tracks.filter(unasked).map(\.id).prefix(100))
+        guard !ids.isEmpty, reach.online, !demoMode else { return }
+        askedVideos.formUnion(ids)
+        do {
+            videos.merge(try await api.videos(ids)) { _, new in new }
+        } catch {
+            // Not again at once: whoever asked would come straight back here.
+            Task {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                self.askedVideos.subtract(ids)
+            }
+            Log.shared.add("videos: \(APIError.from(error).message)")
+        }
+    }
+
+    /// The songs coming up that the house is still to fetch: where they come from.
+    private func learnAhead() {
+        guard let q = queue, !demoMode else { return }
+        let ahead = Array(q.items.dropFirst(max(0, index - q.windowFrom)).prefix(60))
+        guard ahead.contains(where: unasked) else { return }
+        Task {
+            await self.learnVideos(ahead)
+            if self.av.currentItem != nil { self.prepareNext() }
+        }
+    }
+
+    /// Whether these have to be asked about before they can be queued; if so they are,
+    /// and [then] gets them.
+    private func settle(_ tracks: [Track], first: Track?, _ then: @escaping ([Track?]) -> Void) -> Bool {
+        guard reach.online, !demoMode,
+              tracks.contains(where: { $0.isOutside }) || (first.map(unasked) ?? false) else { return false }
+        // Its address meanwhile: both are here at about the same time.
+        if let v = first.flatMap({ video(of: $0) }) { Task { _ = try? await self.tube.address(v) } }
+        Task { then(await self.house(tracks)) }
+        return true
+    }
+
+    /// Songs likely to be pressed next: their addresses asked for ahead.
+    func expect(_ tracks: [Track]) {
+        guard reach.online, !demoMode else { return }
+        for v in tracks.map(settled).compactMap({ video(of: $0) }).prefix(2) {
+            Task { _ = try? await self.tube.address(v) }
         }
     }
 
@@ -534,6 +768,10 @@ final class Player: ObservableObject {
     private func start(at i: Int, position: Double = 0, autoplay: Bool, direction: Int = 1) {
         guard !demoMode else { return }
         finishListen()
+        if starting != nil {
+            starting = nil
+            isBuffering = false
+        }
         guard let q = queue else { return }
         guard let target = playableIndex(from: i, direction: direction) else {
             av.removeAllItems()
@@ -556,7 +794,15 @@ final class Player: ObservableObject {
         av.removeAllItems()
         forgetAllBut([])
         pendingSeek = nil
-        guard let item = makeItem(target) else { return }
+        guard let item = makeItem(target) else {
+            isPlaying = autoplay
+            if autoplay { activateSession() }
+            if let t = current, let v = video(of: t) { startAway(t, v) }
+            syncCursor(force: true)
+            updateNowPlaying()
+            keepUp()
+            return
+        }
         av.insert(item, after: nil)
         listenTrack = current?.id
         listenItem = ObjectIdentifier(item)
@@ -619,6 +865,11 @@ final class Player: ObservableObject {
 
     func playHere() {
         guard queue != nil, !demoMode else { return }
+        if starting != nil {
+            isPlaying = true
+            updateNowPlaying()
+            return
+        }
         if av.currentItem == nil {
             start(at: index, position: clock.elapsed, autoplay: true)
             return
@@ -695,7 +946,9 @@ final class Player: ObservableObject {
     private func finishListen() {
         guard let t = listenTrack else { return }
         let ms = Int(heard * 1000)
-        if ms >= 5000 || listenCompleted {
+        // Three seconds make it this person's (as on the desktop, and in the house's rule).
+        if ms >= 3000 || listenCompleted {
+            owned.insert(t)
             outbox.add(Outbox.Listen(trackId: t, ms: ms, completed: listenCompleted))
             let api = self.api
             let outbox = self.outbox
@@ -774,11 +1027,12 @@ final class Player: ObservableObject {
         current = fresh.track(at: at) ?? cur
         // The item playing now belongs to the new row number.
         if let item = av.currentItem, let slot = slots[ObjectIdentifier(item)], slot.track.id == cur.id {
-            slots[ObjectIdentifier(item)] = Slot(index: at, track: slot.track, local: slot.local)
+            slots[ObjectIdentifier(item)] = Slot(index: at, track: slot.track, local: slot.local, video: slot.video, seconds: slot.seconds)
         }
         remember(fresh)
         AppModel.shared.store.noteQueues(fresh)
         prepareNext()
+        learnAhead()
         updateNowPlaying()
     }
 
@@ -841,6 +1095,7 @@ final class Player: ObservableObject {
     /// next part.
     private func keepUp() {
         guard let q = queue, q.id > 0, !demoMode else { return }
+        learnAhead()
         if let sid = q.station?.id ?? autoStation[q.id], q.total - 1 - index < 5, extendingAt != index {
             extendingAt = index
             let id = q.id
@@ -909,6 +1164,12 @@ final class Player: ObservableObject {
     /// [from]. Sound starts at once; the house is told after.
     func play(_ tracks: [Track], from: Int = 0, name: String, shuffle: Bool = false, stationId: Int? = nil) {
         guard !tracks.isEmpty else { return }
+        let picked = max(0, min(from, tracks.count - 1))
+        if settle(tracks, first: shuffle ? nil : tracks[picked], { [weak self] out in
+            // (what the house would not take is left out; the one picked, and nothing plays)
+            guard let self = self, shuffle || out[picked] != nil else { return }
+            self.play(out.compactMap { $0 }, from: out[..<picked].compactMap { $0 }.count, name: name, shuffle: shuffle, stationId: stationId)
+        }) { return }
         if asGuest {
             // In somebody's jam: what is started is for the room, one song at a time.
             let pick = shuffle ? tracks.filter { isPlayable($0) }.randomElement() ?? tracks[0]
@@ -962,12 +1223,18 @@ final class Player: ObservableObject {
 
     /// One song, now, keeping the rest of the queue: in after the one playing.
     func playNow(_ t: Track) {
+        if let why = t.away?.unavailable {
+            AppModel.shared.say(why, icon: "exclamationmark.triangle")
+            return
+        }
+        if settle([t], first: t, { [weak self] out in if let t = out[0] { self?.playNow(t) } }) { return }
         if asGuest {
             room?.putOn(t)
             return
         }
         guard isPlayable(t) else {
-            add(t, next: true)
+            AppModel.shared.say("Getting it. It plays when it's here.", icon: "arrow.down")
+            add(t, next: true, quietly: true)
             waitUntilReady(t)
             return
         }
@@ -1004,6 +1271,7 @@ final class Player: ObservableObject {
     /// Several songs (a playlist, an album, a picked few) put next or on the end, in
     /// their order. Nothing playing: they play as their own list.
     func addAll(_ tracks: [Track], next: Bool, name: String = "Now") {
+        if settle(tracks, first: nil, { [weak self] out in self?.addAll(out.compactMap { $0 }, next: next, name: name) }) { return }
         let list = tracks.filter { $0.id > 0 }
         guard !list.isEmpty else { return }
         if list.count == 1 { add(list[0], next: next); return }
@@ -1034,16 +1302,17 @@ final class Player: ObservableObject {
         }
     }
 
-    func add(_ t: Track, next: Bool) {
+    func add(_ t: Track, next: Bool, quietly: Bool = false) {
+        if settle([t], first: t, { [weak self] out in if let t = out[0] { self?.add(t, next: next, quietly: quietly) } }) { return }
         guard let q = queue, q.id > 0 else {
-            if isPlayable(t) { play([t], name: "Now") } else { AppModel.shared.say("Getting it…", icon: "arrow.down") }
+            if isPlayable(t) { play([t], name: "Now") } else if !quietly { AppModel.shared.say("Getting it…", icon: "arrow.down") }
             return
         }
         Haptics.tap()
         var local = q
         local.insert([t], at: next ? index + 1 : local.windowFrom + local.items.count)
         if !local.isWindowed || next { queue = local; prepareNext() }
-        AppModel.shared.say(next ? "Plays next" : "Added to the queue", icon: next ? "text.insert" : "text.append")
+        if !quietly { AppModel.shared.say(next ? "Plays next" : "Added to the queue", icon: next ? "text.insert" : "text.append") }
         let id = q.id
         let i = index
         let ms = Int(clock.elapsed * 1000)
@@ -1098,7 +1367,10 @@ final class Player: ObservableObject {
 
     /// It was put on next while it was fetched; now it is here, it plays.
     private func playNowFetched(_ t: Track) {
-        guard let q = queue else { return }
+        guard let q = queue else {
+            playNow(t)
+            return
+        }
         if let i = q.nearest(trackId: t.id, around: index + 1) {
             var local = q
             let slot = i - local.windowFrom
@@ -1132,7 +1404,7 @@ final class Player: ObservableObject {
         queue = q
         if i < playingIndex { index -= 1 }
         if let item = av.currentItem, let slot = slots[ObjectIdentifier(item)] {
-            slots[ObjectIdentifier(item)] = Slot(index: index, track: slot.track, local: slot.local)
+            slots[ObjectIdentifier(item)] = Slot(index: index, track: slot.track, local: slot.local, video: slot.video, seconds: slot.seconds)
         }
         prepareNext()
         let id = q.id
@@ -1158,7 +1430,7 @@ final class Player: ObservableObject {
             index += 1
         }
         if let item = av.currentItem, let slot = slots[ObjectIdentifier(item)], slot.track.id == playing {
-            slots[ObjectIdentifier(item)] = Slot(index: index, track: slot.track, local: slot.local)
+            slots[ObjectIdentifier(item)] = Slot(index: index, track: slot.track, local: slot.local, video: slot.video, seconds: slot.seconds)
         }
         prepareNext()
         let id = q.id
@@ -1321,6 +1593,10 @@ final class Player: ObservableObject {
 
     /// A song the house was fetching has arrived: playable from now on, here too.
     func trackReady(_ id: Int) {
+        for (n, t) in housed where t.id == id && !t.isReady {
+            housed[n]?.streamUrl = "/tracks/\(id)/stream"
+            housed[n]?.state = "ready"
+        }
         if var q = queue {
             var changed = false
             for i in q.items.indices where q.items[i].id == id && q.items[i].streamUrl == nil {
@@ -1396,7 +1672,8 @@ final class Player: ObservableObject {
             do {
                 let p = try await api.startStation(kind: kind, trackId: trackId, artist: artist, album: album)
                 let items = p.tracks ?? []
-                guard items.contains(where: { $0.isReady }) else {
+                await self.learnVideos(items)
+                guard items.contains(where: { self.isPlayable($0) }) else {
                     AppModel.shared.say("The station is being fetched; try it in a moment", icon: "arrow.down")
                     return
                 }
@@ -1450,6 +1727,11 @@ final class Player: ObservableObject {
         autoplayed.removeAll()
         autoStation.removeAll()
         shuffledFor = nil
+        starting = nil
+        videos = [:]
+        askedVideos = []
+        housed = [:]
+        owned = []
         av.pause()
         av.removeAllItems()
         forgetAllBut([])
@@ -1564,6 +1846,7 @@ final class Player: ObservableObject {
     /// The room's queue, on this phone, nothing playing yet.
     func enterRoom(_ q: QueueState) {
         guard !demoMode else { return }
+        starting = nil
         finishListen()
         av.pause()
         av.removeAllItems()
@@ -1582,6 +1865,7 @@ final class Player: ObservableObject {
 
     /// Following without sound from here on.
     func silenceForRoom() {
+        starting = nil
         finishListen()
         av.pause()
         av.removeAllItems()
@@ -1594,6 +1878,7 @@ final class Player: ObservableObject {
 
     /// Out of the room: this phone's own queue back, where it was left, not playing.
     func leaveRoom() {
+        starting = nil
         finishListen()
         av.pause()
         av.removeAllItems()

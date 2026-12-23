@@ -85,7 +85,7 @@ struct PlaylistView: View {
                                 .foregroundColor(picked.contains(row.id) ? Theme.high : Theme.faint)
                         }
                         TrackRow(track: row.track, playing: player.current?.id == row.track.id,
-                                 dimmed: !player.isPlayable(row.track)) {
+                                 dimmed: !player.isOffered(row.track)) {
                             if !selecting { TrackMenu(track: row.track) }
                         }
                     }
