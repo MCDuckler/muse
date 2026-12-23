@@ -236,19 +236,19 @@ struct SearchView: View {
         switch top {
         case .artist(let i):
             let a = people[i]
-            NavigationLink(value: a.route) {
+            opens(a.route) {
                 TopCard(url: a.url, color: nil, title: a.title, kind: a.subtitle == "Artist" ? "Artist" : "Artist · \(a.subtitle)", round: true)
             }
             .rowStyle()
         case .playlist(let i):
             let p = playlists[i]
-            NavigationLink(value: Route.playlist(PlaylistRef(id: p.id, name: p.shownName))) {
+            opens(Route.playlist(PlaylistRef(id: p.id, name: p.shownName))) {
                 TopCard(url: app.api.coverURL(p), color: nil, title: p.shownName, kind: "Playlist · \(p.subtitle)", round: false)
             }
             .rowStyle()
         case .album(let i):
             let a = records[i]
-            NavigationLink(value: a.route) {
+            opens(a.route) {
                 TopCard(url: a.url, color: nil, title: a.title, kind: "Album · \(a.subtitle)", round: false)
             }
             .rowStyle()
@@ -262,6 +262,12 @@ struct SearchView: View {
             .rowStyle()
             .contextMenu { TrackMenuItems(track: t) }
         }
+    }
+
+    /// A card that opens a page. The link lies behind it: a list draws its arrow beside a
+    /// link's own content, which for a card with an edge is outside the card.
+    private func opens(_ route: Route, _ card: () -> TopCard) -> some View {
+        card().background(NavigationLink(value: route) { EmptyView() }.opacity(0))
     }
 
     // MARK: Rows and shelves
