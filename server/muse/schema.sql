@@ -1102,3 +1102,24 @@ create table if not exists soundprints (
   styles   jsonb not null default '[]',
   made_at  timestamptz not null default now()
 );
+
+-- When a sign-in was given (it ends so long after, however often it is refreshed), and
+-- why it no longer works, once a service has said so (2026-12-23).
+alter table provider_accounts add column if not exists authorized_at timestamptz;
+alter table provider_accounts add column if not exists broken text;
+
+-- A long list being read in runs: what each run saw, until the last one is in and the
+-- list here can be made to match it (routes_spotify._finish_liked).
+create table if not exists mirror_seen (
+  playlist_id int not null references playlists(id) on delete cascade,
+  run         text not null,
+  n           int not null,
+  remote_id   text,
+  track_id    int references tracks(id) on delete set null,
+  title       text,
+  artists     text[],
+  added_at    timestamptz,
+  reason      text,
+  seen_at     timestamptz not null default now(),
+  primary key (playlist_id, run, n)
+);

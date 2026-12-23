@@ -288,6 +288,45 @@ def mirrorcovers(apply: bool = False) -> None:
     db.close()
 
 
+def likedtwice(apply: bool = False) -> None:
+    """Take the second and third copies out of the Liked Songs lists: every reading of one
+    used to add all of it again. The first of each song stays; the rows as they were are
+    kept in playlist_items_likedtwice. Only Liked Songs, where a song cannot be twice — a
+    playlist may well have one two times."""
+    from . import config, db, spotify
+
+    db.init(config.load().dsn)
+    lists = db.all_(
+        """select p.id, u.name as owner, count(*) as rows, count(distinct i.track_id) as songs
+             from playlists p join users u on u.id = p.owner_id
+             join playlist_items i on i.playlist_id = p.id
+            where p.kind = 'spotify' and p.remote_id = %s
+            group by p.id, u.name order by p.id""", (spotify.LIKED,))
+    for l in lists:
+        print(f"  {l['id']:6} {l['owner']:12} {l['rows']} rows, {l['songs']} songs")
+    ids = [l["id"] for l in lists if l["rows"] > l["songs"]]
+    if apply and ids:
+        with db.pool().connection() as c:
+            c.execute("""create table if not exists playlist_items_likedtwice as
+                           select *, now() as kept_at from playlist_items where false""")
+            c.execute("""insert into playlist_items_likedtwice
+                           select *, now() from playlist_items where playlist_id = any(%s)""",
+                      (ids,))
+            c.execute("""create temp table one on commit drop as
+                           select playlist_id, track_id, added_at,
+                                  row_number() over (partition by playlist_id order by pos) - 1
+                                    as pos
+                             from (select distinct on (playlist_id, track_id) *
+                                     from playlist_items where playlist_id = any(%s)
+                                    order by playlist_id, track_id, pos) x""", (ids,))
+            c.execute("delete from playlist_items where playlist_id = any(%s)", (ids,))
+            c.execute("""insert into playlist_items(playlist_id, pos, track_id, added_at)
+                           select playlist_id, pos, track_id, added_at from one""")
+    extra = sum(l["rows"] - l["songs"] for l in lists)
+    print(f"{extra} rows " + ("taken out" if apply else "too many; dry run — pass --apply"))
+    db.close()
+
+
 def traits_index(measure: bool = False) -> None:
     """The planner's index of every ready record (track_traits) from the analyses on
     disk — and with --measure, the analysis of every record that has none yet, which
@@ -575,6 +614,10 @@ def main() -> None:
             covers()
         case ["covers", "--apply"]:
             covers(apply=True)
+        case ["likedtwice"]:
+            likedtwice()
+        case ["likedtwice", "--apply"]:
+            likedtwice(apply=True)
         case ["mirrorcovers"]:
             mirrorcovers()
         case ["mirrorcovers", "--apply"]:
@@ -586,7 +629,7 @@ def main() -> None:
         case _:
             sys.exit("usage: python -m muse.cli [adduser <name> | secret "
                      "| splitartists [--apply] | fixsoundcloud [--apply] "
-                     "| fixspotifynames [--apply] | markdead [--apply] "
+                     "| fixspotifynames [--apply] | likedtwice [--apply] | markdead [--apply] "
                      "| covers [--apply] | traits [--measure] | pulse --backfill | fixnames [--apply] "
                      "| housesamples <folder> <owner> [--apply] | cuebench | recstats [days]]")
 

@@ -117,6 +117,9 @@ def exchange_code(cfg, user_id: int, code: str) -> dict:
                    headers={"Authorization": f"Bearer {payload['access_token']}"})
     profile = me.json() if me.status_code == 200 else {}
     _store(user_id, payload, profile)
+    # A sign-in lasts from when the person gave it, however often it is refreshed.
+    db.run("update provider_accounts set authorized_at=now(), broken=null "
+           "where user_id=%s and provider='spotify'", (user_id,))
     return {"display_name": profile.get("display_name") or profile.get("id")}
 
 
@@ -155,10 +158,13 @@ def missing_scopes(granted: str | None) -> list[str] | None:
 
 def account(user_id: int) -> dict | None:
     row = db.one(
-        """select display_name, account_id, linked_at, scope,
-                  expires_at < now() as expired
+        """select display_name, account_id, linked_at, scope, broken,
+                  expires_at < now() as expired,
+                  coalesce(authorized_at, linked_at) + %s * interval '1 day' as ends_at,
+                  coalesce(authorized_at, linked_at) + %s * interval '1 day' < now()
+                    as ends_soon
              from provider_accounts where user_id=%s and provider='spotify'""",
-        (user_id,),
+        (SIGN_IN_DAYS, SIGN_IN_DAYS - WARN_DAYS, user_id),
     )
     if not row:
         return None
@@ -167,7 +173,9 @@ def account(user_id: int) -> dict | None:
     out["missing_scopes"] = missing
     # Linked before Spotify was asked what somebody plays there: only linking again asks.
     # A link whose grant was never kept is one of those too: every link made since keeps it.
-    out["needs_relink"] = missing is None or bool(missing)
+    # And one Spotify has ended, or is about to end: every sign-in does, by its age.
+    out["needs_relink"] = (missing is None or bool(missing)
+                           or bool(out["broken"]) or bool(out["ends_soon"]))
     return out
 
 
@@ -176,8 +184,15 @@ def unlink(user_id: int) -> None:
            (user_id,))
 
 
-def access_token(cfg, user_id: int) -> str:
-    """A valid token, refreshing it if the stored one has aged out."""
+# A sign-in ends this long after it was given; refreshing it does not extend it. People
+# are told this long before, rather than finding their library quietly standing still.
+SIGN_IN_DAYS = 180
+WARN_DAYS = 14
+
+
+def access_token(cfg, user_id: int, *, force: bool = False) -> str:
+    """A valid token, refreshing it if the stored one has aged out (or `force`d, when
+    Spotify refused one that should still have been good)."""
     row = db.one(
         """select access_token, refresh_token,
                   expires_at < now() + interval '60 seconds' as stale
@@ -186,15 +201,30 @@ def access_token(cfg, user_id: int) -> str:
     )
     if not row:
         raise NotLinked("no Spotify account is linked")
-    if not row["stale"]:
+    if not row["stale"] and not force:
         return row["access_token"]
 
-    r = httpx.post(TOKEN_URL, headers=_basic(cfg), timeout=30, data={
-        "grant_type": "refresh_token",
-        "refresh_token": row["refresh_token"],
-    })
+    try:
+        r = httpx.post(TOKEN_URL, headers=_basic(cfg), timeout=30, data={
+            "grant_type": "refresh_token",
+            "refresh_token": row["refresh_token"],
+        })
+    except httpx.TransportError as e:
+        raise SpotifyBusy(f"Spotify did not answer: {e}")
     if r.status_code >= 400:
-        raise NotLinked("Spotify sign-in has expired — link the account again")
+        try:
+            why = r.json().get("error")
+        except Exception:  # noqa: BLE001 — an error page is not JSON
+            why = None
+        if why == "invalid_grant":
+            # Ended, taken back, or already replaced: asking again gets the same answer.
+            db.run("update provider_accounts set broken='expired' "
+                   "where user_id=%s and provider='spotify'", (user_id,))
+            raise NotLinked("Spotify sign-in has expired — link the account again")
+        if why == "invalid_client":
+            raise NotConfigured("Spotify does not accept this server's client id and secret")
+        # Anything else is Spotify's trouble, not the sign-in's: it is still good.
+        raise SpotifyBusy(f"Spotify could not renew the sign-in just now ({r.status_code})")
     payload = r.json()
     _store(user_id, payload)
     return payload["access_token"]
@@ -206,12 +236,28 @@ RATE_LIMIT_TRIES = 5
 MAX_BACKOFF = 60.0
 
 
+def _quota_spent(r) -> bool:
+    """A 429 that says the day's quota is gone, rather than to slow down: asking again in
+    a moment only digs deeper."""
+    try:
+        body = r.json()
+        said = body.get("reason") or (body.get("error") or {}).get("reason")
+    except Exception:  # noqa: BLE001
+        return False
+    return said == "QUOTA_EXCEEDED"
+
+
 def _get(cfg, user_id: int, url: str, **params) -> dict:
+    renewed = False
     for attempt in range(RATE_LIMIT_TRIES):
         r = httpx.get(url if url.startswith("http") else f"{API}{url}",
                       headers={"Authorization": f"Bearer {access_token(cfg, user_id)}"},
                       params=params or None, timeout=30)
-        if r.status_code != 429:
+        if r.status_code == 401 and not renewed:
+            renewed = True
+            access_token(cfg, user_id, force=True)
+            continue
+        if r.status_code != 429 or _quota_spent(r):
             break
         wait = min(float(r.headers.get("Retry-After") or 2 ** attempt), MAX_BACKOFF)
         log.info("spotify asked us to wait %.0fs (attempt %d)", wait, attempt + 1)
@@ -263,7 +309,8 @@ def playlists(cfg, user_id: int) -> list[dict]:
             # Development mode returns a stripped object: no `tracks` and no `images`.
             # Reporting "0 songs" for a full playlist is worse than reporting nothing,
             # so the count stays null until the playlist is actually read.
-            total = (p.get("tracks") or {}).get("total")
+            # (`items` since February 2026, `tracks` before.)
+            total = (p.get("items") or p.get("tracks") or {}).get("total")
             out.append({
                 "remote_id": p["id"],
                 "name": (p.get("name") or "Untitled").strip(),
@@ -296,13 +343,13 @@ def playlist(cfg, user_id: int, remote_id: str) -> dict:
     named after the id, which is how a library filled up with 3J2c5PZcDg3ciEqtMfddGB.
     """
     p = _get(cfg, user_id, f"/playlists/{remote_id}",
-             fields="name,owner(display_name),tracks(total),images")
+             fields="name,owner(display_name),items(total),tracks(total),images")
     images = p.get("images") or []
     return {
         "remote_id": remote_id,
         "name": (p.get("name") or "").strip() or "Untitled",
         "owner": (p.get("owner") or {}).get("display_name"),
-        "count": (p.get("tracks") or {}).get("total"),
+        "count": (p.get("items") or p.get("tracks") or {}).get("total"),
         # Spotify's own art for the list — a mosaic it made, or a picture somebody
         # uploaded. Either way it is what that playlist looks like to its owner.
         "image": images[0]["url"] if images else None,
@@ -339,12 +386,17 @@ def saved_tracks(cfg, user_id: int, offset: int = 0,
             item = (entry or {}).get("track") or {}
             if not item.get("name") or item.get("type") not in (None, "track"):
                 continue
-            out.append(_track(item))
+            out.append(_track(item, entry))
         url, params = page.get("next"), {}
         fetched += 1
         if pages is not None and fetched >= pages:
             return out, (offset + seen) if url else None
     return out, None
+
+
+def liked_total(cfg, user_id: int) -> int | None:
+    """How many songs are hearted there, songs or not."""
+    return _get(cfg, user_id, "/me/tracks", limit=1).get("total")
 
 
 def followed_artists(cfg, user_id: int, limit: int = 50) -> list[dict]:
@@ -369,8 +421,10 @@ def followed_artists(cfg, user_id: int, limit: int = 50) -> list[dict]:
             return out
 
 
-def _track(item: dict) -> dict:
+def _track(item: dict, entry: dict | None = None) -> dict:
     return {
+        # When it went on the list over there, which is what "date added" means.
+        "added_at": (entry or {}).get("added_at"),
         "remote_id": item.get("id") or item.get("uri"),
         "title": item["name"],
         "artists": [a["name"] for a in item.get("artists", []) if a.get("name")],
@@ -381,10 +435,10 @@ def _track(item: dict) -> dict:
 
 
 def playlist_items(cfg, user_id: int, remote_id: str) -> list[dict]:
-    if remote_id == LIKED:
-        return saved_tracks(cfg, user_id)[0]
     """`/tracks` has been 403 since March 2026; `/items` is the replacement, and it
     renames the payload's fields as well as the path."""
+    if remote_id == LIKED:
+        return saved_tracks(cfg, user_id)[0]
     out, url, params = [], f"/playlists/{remote_id}/items", {"limit": 50}
     while url:
         page = _get(cfg, user_id, url, **params)
@@ -394,6 +448,6 @@ def playlist_items(cfg, user_id: int, remote_id: str) -> list[dict]:
                 continue
             if not item.get("name"):
                 continue
-            out.append(_track(item))
+            out.append(_track(item, entry))
         url, params = page.get("next"), {}
     return out

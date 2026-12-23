@@ -10,8 +10,8 @@ that quietly comes back three tracks shorter is worse than one that says which t
 from __future__ import annotations
 
 import html
-
 import logging
+import secrets
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import HTMLResponse
@@ -155,7 +155,8 @@ def sync_playlists(body: dict = Body(default={}), user: dict = Depends(current_u
         return {"queued": [{"name": body.get("name") or r, "remote_id": r}
                            for r in wanted],
                 "playlists": [{"name": body.get("name") or r, "remote_id": r}
-                              for r in _queue_mirrors(user, wanted)]}
+                              for r in _queue_mirrors(user, wanted,
+                                                      force=bool(body.get("force")))]}
 
     try:
         remote = spotify.playlists(cfg(), user["id"])
@@ -190,10 +191,12 @@ PAGES_PER_RUN = 20                                   # 1,000 songs
 RATE_LIMIT_WAIT = 900                                # a quarter of an hour, then resume
 
 
-def _queue_mirrors(user: dict, remote_ids: list[str], names: dict | None = None) -> list[str]:
+def _queue_mirrors(user: dict, remote_ids: list[str], names: dict | None = None,
+                   force: bool = False) -> list[str]:
     for remote_id in remote_ids:
         jobs.enqueue("mirror", {"user_id": user["id"], "remote_id": remote_id,
-                                "name": (names or {}).get(remote_id)},
+                                "name": (names or {}).get(remote_id),
+                                **({"force": True} if force else {})},
                      priority=jobs.PRIORITY_NORMAL)
     return list(remote_ids)
 
@@ -237,17 +240,30 @@ def run_mirror_job(payload: dict) -> dict:
                  offset, RATE_LIMIT_WAIT // 60)
         return {"waiting": "spotify is rate-limiting; will resume", "from": offset}
     playlist_id = _liked_playlist(user_id)
-    added = _append_items(playlist_id, offset, items,
-                          batch_id=f"spotify:{spotify.LIKED}",
-                          batch_label="Spotify · Liked Songs")
+    if offset == 0 or not payload.get("run"):
+        # (one carrying on from before runs had names has not seen the start of the list:
+        # no total, and so nothing is taken off by it)
+        payload = {**payload, "run": secrets.token_hex(8),
+                   "total": _liked_total(user_id) if offset == 0 else None}
+    added = _take_run(playlist_id, payload["run"], offset, items,
+                      batch_id=f"spotify:{spotify.LIKED}",
+                      batch_label="Spotify · Liked Songs")
 
+    out = {"playlist_id": playlist_id, "from": offset, "added": added,
+           "resumes_at": next_offset}
     if next_offset:
         jobs.enqueue("mirror", {**payload, "offset": next_offset},
                      priority=jobs.PRIORITY_BULK)
-    else:
-        db.run("update playlists set last_synced_at=now() where id=%s", (playlist_id,))
-    return {"playlist_id": playlist_id, "from": offset, "added": added,
-            "resumes_at": next_offset}
+        return out
+    return {**out, **_finish_liked(user_id, playlist_id, payload)}
+
+
+def _liked_total(user_id: int) -> int | None:
+    try:
+        return spotify.liked_total(cfg(), user_id)
+    except Exception as e:  # noqa: BLE001 — not known, and then nothing is taken off
+        log.info("could not count the liked songs of %s: %s", user_id, e)
+        return None
 
 
 def _liked_playlist(user_id: int) -> int:
@@ -264,18 +280,19 @@ def _liked_playlist(user_id: int) -> int:
     )["id"]
 
 
-def _append_items(playlist_id: int, start: int, items: list[dict],
-                  batch_id: str, batch_label: str) -> int:
-    """Add a run of songs to the end of the playlist.
+def _take_run(playlist_id: int, run: str, start: int, items: list[dict],
+              batch_id: str, batch_label: str) -> int:
+    """Write down a run of liked songs, and put the ones not on the list yet at its end.
 
-    At the end, rather than at the position they hold in the source list: songs that
-    cannot be matched leave gaps in that numbering, and a resumed run then writes over
-    positions the previous one already used. The order is preserved because the runs
-    arrive in order — which is the only thing the position has to do.
+    What the run saw is kept (mirror_seen) until the last run is in: only then is it
+    known what the whole list is, and _finish_liked puts it in Spotify's order. Until
+    then a song already here stays where it is. It used to be added again, so every
+    reading of the list made it a list longer.
 
-    Whatever arrives is kept: an import that is cut off has still imported something,
-    and running it again carries on rather than starting over.
+    Whatever arrives is kept: an import that is cut off has still imported something.
     """
+    have = {r["track_id"] for r in db.all_(
+        "select track_id from playlist_items where playlist_id=%s", (playlist_id,))}
     at = (db.one("select coalesce(max(pos), -1) p from playlist_items where playlist_id=%s",
                  (playlist_id,))["p"]) + 1
     added = 0
@@ -286,15 +303,93 @@ def _append_items(playlist_id: int, start: int, items: list[dict],
                                         download=False)
         except Exception as e:
             log.warning("liked item failed: %s", e)
+            outcome = {"track_id": None, "confidence": 0.0, "method": f"error: {e}"}
+        track_id = outcome.get("track_id")
+        db.run("""insert into mirror_seen(playlist_id, run, n, remote_id, track_id, title,
+                                          artists, added_at, reason)
+                  values(%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                  on conflict (playlist_id, run, n) do update
+                  set remote_id=excluded.remote_id, track_id=excluded.track_id,
+                      title=excluded.title, artists=excluded.artists,
+                      added_at=excluded.added_at, reason=excluded.reason""",
+               (playlist_id, run, start + n, item.get("remote_id"), track_id,
+                item.get("title"), item.get("artists") or [], item.get("added_at"),
+                None if track_id else _reason(outcome)))
+        if not track_id or track_id in have:
             continue
-        if not outcome.get("track_id"):
-            continue
-        db.run("""insert into playlist_items(playlist_id,pos,track_id)
-                  values(%s,%s,%s) on conflict (playlist_id,pos) do update
-                  set track_id=excluded.track_id""",
-               (playlist_id, at + added, outcome["track_id"]))
+        db.run("""insert into playlist_items(playlist_id,pos,track_id,added_at)
+                  values(%s,%s,%s,coalesce(%s::timestamptz, now()))""",
+               (playlist_id, at + added, track_id, item.get("added_at")))
+        have.add(track_id)
         added += 1
     return added
+
+
+# More than this many songs gone at once, and more than this share of the list, is not
+# somebody tidying up: it is a reading that went wrong, until a person says otherwise.
+MANY_GONE = 20
+SHARE_GONE = 0.05
+
+
+def _finish_liked(user_id: int, playlist_id: int, payload: dict) -> dict:
+    """The whole of Liked Songs has been read: make the list here be it."""
+    run = payload["run"]
+    seen = db.all_("""select n, remote_id, track_id, title, artists, added_at, reason
+                        from mirror_seen where playlist_id=%s and run=%s order by n""",
+                   (playlist_id, run))
+    before = _liked_total(user_id) if payload.get("total") is not None else None
+    # The count moved while it was being read: a page may have slid past unread. What was
+    # seen is right; what was not seen proves nothing.
+    whole = before is not None and before == payload.get("total")
+
+    keep: list[tuple[int, object]] = []
+    on: set[int] = set()
+    for r in seen:
+        if r["track_id"] and r["track_id"] not in on:
+            on.add(r["track_id"])
+            keep.append((r["track_id"], r["added_at"]))
+    old: dict[int, object] = {}
+    for r in db.all_("""select track_id, added_at from playlist_items
+                         where playlist_id=%s order by pos""", (playlist_id,)):
+        old.setdefault(r["track_id"], r["added_at"])
+    gone = [t for t in old if t not in on]
+    held = len(gone) > max(MANY_GONE, SHARE_GONE * len(old)) and not payload.get("force")
+    error = None
+    stay = bool(gone) and (held or not whole)
+    if stay:
+        keep += [(t, old[t]) for t in gone]
+        if whole and held:
+            error = (f"{len(gone)} songs are no longer liked on Spotify. They are still "
+                     f"here until you say they should go.")
+    _write_list(playlist_id, [(t, at or old.get(t)) for t, at in keep],
+                [{**r, "pos": r["n"]} for r in seen if not r["track_id"]], error)
+    # This run's notes, and those of any that never got to its end. Not another's still
+    # going: without them it would take what it has not seen for gone.
+    db.run("""delete from mirror_seen where playlist_id=%s
+               and (run=%s or seen_at < now() - interval '3 days')""", (playlist_id, run))
+    return {"removed": 0 if stay else len(gone), "held": len(gone) if error else 0}
+
+
+def _write_list(playlist_id: int, items: list[tuple[int, object]], missing: list[dict],
+                error: str | None = None) -> None:
+    """The list as it now is, in one go: its songs with the day each was added, and the
+    ones that could not be found."""
+    with db.pool().connection() as c:
+        c.execute("delete from playlist_items where playlist_id=%s", (playlist_id,))
+        with c.cursor() as cur:
+            cur.executemany(
+                """insert into playlist_items(playlist_id,pos,track_id,added_at)
+                   values(%s,%s,%s,coalesce(%s::timestamptz, now()))""",
+                [(playlist_id, pos, t, at) for pos, (t, at) in enumerate(items)])
+            cur.execute("delete from playlist_unmatched where playlist_id=%s", (playlist_id,))
+            cur.executemany(
+                """insert into playlist_unmatched(playlist_id,pos,remote_id,title,
+                                                  artists,reason)
+                   values(%s,%s,%s,%s,%s,%s)""",
+                [(playlist_id, m["pos"], m["remote_id"], m["title"], m["artists"],
+                  m["reason"]) for m in missing])
+        c.execute("update playlists set last_synced_at=now(), last_error=%s where id=%s",
+                  (error, playlist_id))
 
 
 def _mirror(user_id: int, remote: dict) -> dict:
@@ -338,7 +433,12 @@ def _mirror(user_id: int, remote: dict) -> dict:
     download_mode = "all" if len(items) <= BIG_MIRROR else "on_play"
     db.run("update playlists set download_mode=%s where id=%s",
            (download_mode, playlist_id))
-    resolved: list[int] = []
+    resolved: list[tuple[int, object]] = []
+    # A song keeps the day it was added: Spotify's, or failing that the one it has here.
+    had: dict[int, object] = {}
+    for r in db.all_("""select track_id, added_at from playlist_items
+                         where playlist_id=%s order by pos""", (playlist_id,)):
+        had.setdefault(r["track_id"], r["added_at"])
     missing: list[dict] = []
 
     # One batch per playlist, at bulk priority: an import fills in behind whatever
@@ -353,7 +453,8 @@ def _mirror(user_id: int, remote: dict) -> dict:
         except Exception as e:
             outcome = {"track_id": None, "confidence": 0.0, "method": f"error: {e}"}
         if outcome.get("track_id"):
-            resolved.append(outcome["track_id"])
+            resolved.append((outcome["track_id"],
+                             item.get("added_at") or had.get(outcome["track_id"])))
         else:
             missing.append({
                 "pos": pos,
@@ -363,23 +464,7 @@ def _mirror(user_id: int, remote: dict) -> dict:
                 "reason": _reason(outcome),
             })
 
-    with db.pool().connection() as c:
-        c.execute("delete from playlist_items where playlist_id=%s", (playlist_id,))
-        for pos, track_id in enumerate(resolved):
-            c.execute("""insert into playlist_items(playlist_id,pos,track_id)
-                         values(%s,%s,%s) on conflict do nothing""",
-                      (playlist_id, pos, track_id))
-        c.execute("delete from playlist_unmatched where playlist_id=%s", (playlist_id,))
-        for m in missing:
-            c.execute(
-                """insert into playlist_unmatched(playlist_id,pos,remote_id,title,
-                                                  artists,reason)
-                   values(%s,%s,%s,%s,%s,%s)""",
-                (playlist_id, m["pos"], m["remote_id"], m["title"], m["artists"],
-                 m["reason"]),
-            )
-        c.execute("update playlists set last_synced_at=now(), last_error=null "
-                  "where id=%s", (playlist_id,))
+    _write_list(playlist_id, resolved, missing)
 
     return {"playlist_id": playlist_id, "name": remote["name"],
             "total": len(items), "matched": len(resolved), "missing": len(missing)}

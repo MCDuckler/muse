@@ -69,6 +69,12 @@ def pull(playlist_id: int, user: dict = Depends(current_user)):
                                 "remote_id": p["remote_id"], "name": p["name"],
                                 "owner": p["source_name"]})
         return {"playlist_id": playlist_id, "queued": True}
+    if p["kind"] == "spotify" and "spotify" not in _ADAPTERS:
+        # Read with this person's own sign-in, by the run that made it. The adapter reads
+        # with one kept in muse.toml, which no server has had since people link their own.
+        jobs.enqueue("mirror", {"user_id": user["id"], "remote_id": p["remote_id"],
+                                "name": p["name"], "owner": p["source_name"]})
+        return {"playlist_id": playlist_id, "queued": True}
     return sync.import_playlist(user["id"], adapter(p["kind"]), p["remote_id"], p["name"],
                                 playlist_id=playlist_id)
 
