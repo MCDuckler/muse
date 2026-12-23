@@ -202,6 +202,70 @@ def test_records_and_follows_are_there_to_show(client, hdr, there):
         [("BICEP", True, ["deezer", "spotify"]), ("Moderat", False, ["spotify"])]
 
 
+def _song(title: str, artist: str, album: str) -> int:
+    t = db.one("""insert into tracks(title,artists,album,source,state,discovered_via)
+                  values(%s,%s,%s,'youtube','ready','user') returning id""",
+               (title, [artist], album))["id"]
+    db.run("insert into library_items(user_id,track_id) values(1,%s)", (t,))
+    return t
+
+
+def test_saved_records_and_followed_artists_are_among_the_librarys(client, hdr, there):
+    _song("Da Funk", "Daft Punk", "Homework")
+    _song("Glue", "Bicep", "Bicep")
+    there.albums = [
+        {"added_at": "2024-03-01T00:00:00Z", "album": {
+            "id": "a1", "name": "Homework", "artists": [{"name": "Daft Punk"}],
+            "total_tracks": 16, "release_date": "1997-01-20"}},
+        {"added_at": "2024-04-01T00:00:00Z", "album": {
+            "id": "a2", "name": "Moderat", "artists": [{"name": "Moderat"}], "total_tracks": 11,
+            "release_date": "2009", "images": [{"url": "http://img/m"}]}}]
+    there.follows = [{"id": "f1", "name": "BICEP"}, {"id": "f2", "name": "Moderat"}]
+    services.check(None, 1)
+
+    # who does not ask for them sees what they always saw
+    plain = client.get("/library/albums", headers=hdr).json()
+    assert ([a["name"] for a in plain["items"]], plain["total"]) == (["Bicep", "Homework"], 2)
+    assert client.get("/library/artists", headers=hdr).json()["total"] == 2
+
+    got = client.get("/library/albums?services=1", headers=hdr).json()
+    assert got["total"] == 3
+    assert [(a["name"], a["tracks"], a["saved_on"]) for a in got["items"]] == \
+        [("Bicep", 1, None), ("Homework", 1, "spotify"), ("Moderat", 0, "spotify")]
+    last = got["items"][2]
+    assert (last["cover_url"], last["year"], last["tracks_there"]) == ("http://img/m", 2009, 11)
+    for sort in ("name", "artist", "year", "tracks", "added"):
+        only = client.get(f"/library/albums?saved=1&sort={sort}", headers=hdr).json()
+        assert only["total"] == 2
+    assert client.get("/library/albums?services=1&q=moder", headers=hdr).json()["total"] == 1
+
+    who = client.get("/library/artists?services=1", headers=hdr).json()
+    assert [(a["name"], a["tracks"], a["following"]) for a in who["items"]] == \
+        [("Bicep", 1, True), ("Daft Punk", 1, False), ("Moderat", 0, True)]
+    for sort in ("name", "tracks", "albums"):
+        only = client.get(f"/library/artists?following=1&sort={sort}", headers=hdr).json()
+        assert only["total"] == 2
+    assert client.get("/library/artists?following=1&q=bi", headers=hdr).json()["total"] == 1
+
+
+def test_a_song_found_by_hand_goes_where_it_stands(client, hdr, there):
+    there.put("p", ["a", "x1", "b", "x2", "c"])
+    services.check(None, 1)
+    pid = client.post("/linked/all/open", headers=hdr,
+                      json={"provider": "spotify", "remote_id": "p"}).json()["playlist_id"]
+    routes_spotify._mirror(1, {"remote_id": "p", "name": "List p"})
+    gone = client.get(f"/playlists/{pid}", headers=hdr).json()["missing"]
+    assert [(m["pos"], m["title"]) for m in gone] == [(1, "x1"), (3, "x2")]
+    t = _song("the second", "A", "B")
+    r = client.post(f"/spotify/playlists/{pid}/unmatched/3/resolve", headers=hdr,
+                    json={"track_id": t})
+    assert r.status_code == 200, r.text
+    rows = db.all_("""select i.pos, t.title from playlist_items i join tracks t on t.id=i.track_id
+                       where playlist_id=%s order by pos""", (pid,))
+    assert [(r["pos"], r["title"]) for r in rows] == \
+        [(0, "a"), (1, "b"), (2, "the second"), (3, "c")]
+
+
 def test_an_app_asking_twice_is_one_check(client, hdr, there):
     assert client.post("/linked/all/check", headers=hdr).json()["checking"]
     client.post("/linked/all/check", headers=hdr)

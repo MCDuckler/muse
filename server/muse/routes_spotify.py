@@ -617,11 +617,20 @@ def resolve_missing(playlist_id: int, pos: int, body: dict = Body(...),
     with db.pool().connection() as c:
         c.execute("delete from playlist_unmatched where playlist_id=%s and pos=%s",
                   (playlist_id, pos))
+        # Where it stands over there: `pos` counts the whole list, the songs here only
+        # those found, so the ones still missing above it are taken off.
+        above = c.execute("select count(*) as n from playlist_unmatched "
+                          "where playlist_id=%s and pos<%s", (playlist_id, pos)).fetchone()["n"]
         end = c.execute("select coalesce(max(pos),-1)+1 as n from playlist_items "
                         "where playlist_id=%s", (playlist_id,)).fetchone()["n"]
-        c.execute("""insert into playlist_items(playlist_id,pos,track_id)
-                     values(%s,%s,%s) on conflict do nothing""",
-                  (playlist_id, end, decision["track_id"]))
+        at = min(pos - above, end)
+        # (by way of the negatives: two rows may not share a place even for a moment)
+        c.execute("update playlist_items set pos=-pos-2 where playlist_id=%s and pos>=%s",
+                  (playlist_id, at))
+        c.execute("update playlist_items set pos=-pos-1 where playlist_id=%s and pos<0",
+                  (playlist_id,))
+        c.execute("insert into playlist_items(playlist_id,pos,track_id) values(%s,%s,%s)",
+                  (playlist_id, at, decision["track_id"]))
     return {"track_id": decision["track_id"]}
 
 

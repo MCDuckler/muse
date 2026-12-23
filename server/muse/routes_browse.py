@@ -281,17 +281,81 @@ ARTIST_SORTS = {
 }
 
 
+# The same orders over rows already counted, for the lists the services are part of.
+_ALBUM_ROWS = {
+    "name": "lower(name)", "artist": "lower(artist), lower(name)",
+    "year": "year desc nulls last, lower(name)", "tracks": "tracks desc, lower(name)",
+    "added": "added_at desc nulls last, lower(name)",
+}
+_ARTIST_ROWS = {
+    "name": "lower(name)", "tracks": "tracks desc, lower(name)",
+    "albums": "albums desc, lower(name)",
+}
+
+
+def _albums_and_saved(me: int, q: str, sort: str, limit: int, offset: int,
+                      saved_only: bool) -> dict:
+    """The records here and those saved on a linked service, as one list. A record on
+    both is one row; `saved_on` says where it is saved, and one with no songs here has
+    `tracks` 0, its size there as `tracks_there`, and the service's cover."""
+    like = f"%{q}%"
+    rows = db.all_(
+        f"""
+        with here as (
+            select t.album as name, coalesce(t.artists[1], 'Unknown artist') as artist,
+                   count(*) as tracks, min(t.release_year)::int as year,
+                   max(t.id) filter (where t.cover_id is not null) as cover_track_id,
+                   sum(coalesce(t.duration_ms, 0)) as duration_ms,
+                   max(li.added_at) as added_at
+              {_MINE}
+             where t.album is not null and t.album <> ''
+             group by 1, 2
+        ), saved as (
+            -- One saved on two services, or twice on one (its remaster), is one record.
+            select distinct on (lower(title), artist_key(coalesce(artists[1], '')))
+                   title as name, coalesce(artists[1], 'Unknown artist') as artist, provider,
+                   remote_id, cover, tracks as tracks_there, added_at,
+                   substring(release_date from '^[0-9]{{4}}')::int as year
+              from service_albums where user_id=%s
+             order by lower(title), artist_key(coalesce(artists[1], '')), added_at desc nulls last
+        ), both_ as (
+            select coalesce(h.name, s.name) as name, coalesce(h.artist, s.artist) as artist,
+                   coalesce(h.tracks, 0) as tracks, coalesce(h.year, s.year) as year,
+                   h.cover_track_id, h.duration_ms,
+                   greatest(h.added_at, s.added_at) as added_at,
+                   s.provider as saved_on, s.remote_id, s.cover, s.tracks_there
+              from here h full join saved s
+                on lower(h.name)=lower(s.name) and artist_key(h.artist)=artist_key(s.artist)
+        )
+        select *, count(*) over () as n from both_
+         where (name ilike %s or artist ilike %s) {"and saved_on is not null" if saved_only else ""}
+         order by {_ALBUM_ROWS[sort]} limit %s offset %s""",
+        (me, me, like, like, min(limit, 500), offset))
+    return {"items": [
+        {**{k: v for k, v in r.items() if k not in ("n", "cover")},
+         "cover_url": f"/tracks/{r['cover_track_id']}/cover" if r["cover_track_id"]
+         else r["cover"]} for r in rows],
+        # (past the end there is no row to carry the count: the offset is the end)
+        "total": rows[0]["n"] if rows else offset, "offset": offset}
+
+
 @router.get("/albums")
 def albums(limit: int = 200, offset: int = 0, q: str | None = None,
-           sort: str = "name", user: dict = Depends(current_user)):
+           sort: str = "name", services: bool = False, saved: bool = False,
+           user: dict = Depends(current_user)):
     """Grouped by album *and* artist: two records can share a title, and merging them
     would be a worse lie than showing two rows.
 
     `q` narrows to records whose name or artist contains it, which is the only way
     through ten thousand of them that is not scrolling.
+
+    `services` puts the records saved on a linked service among them, `saved` leaves
+    only those.
     """
     if sort not in ALBUM_SORTS:
         raise HTTPException(400, f"sort must be one of {', '.join(ALBUM_SORTS)}")
+    if services or saved:
+        return _albums_and_saved(user["id"], (q or "").strip(), sort, limit, offset, saved)
     like = f"%{(q or '').strip()}%"
     narrow = ""
     params: tuple = (user["id"],)
@@ -376,17 +440,66 @@ def album_tracks(album: str, artist: str | None = None,
     return {"items": [catalog.public(t) for t in rows]}
 
 
+def _artists_and_followed(me: int, asked: str, sort: str, limit: int, offset: int,
+                          following_only: bool) -> dict:
+    """The artists with songs here and those followed, here or on a linked service, as
+    one list. `following` says which; one with no songs here has `tracks` 0 and the
+    picture the follow came with."""
+    rows = db.all_(
+        f"""
+        with credits as (
+            select unnest(t.artists) as artist, t.album, t.id, t.cover_id {_MINE}
+        ), spelled as (
+            select {ARTIST_KEY} as k, artist, count(*) as n
+              from credits where artist is not null and artist <> '' group by 1, 2
+        ), best as (
+            select k, (array_agg(artist order by n desc, length(artist), artist))[1] as name
+              from spelled group by k
+        ), here as (
+            select b.k, b.name, count(distinct c.id) as tracks,
+                   count(distinct c.album) filter (where c.album is not null) as albums,
+                   max(c.id) filter (where c.cover_id is not null) as cover_track_id
+              from credits c join best b on b.k = {_key("c.artist")} group by b.k, b.name
+        ), followed as (
+            select artist_key(name) as k, min(name) as name, max(image) as image
+              from (select name, image from artist_follows where user_id=%s
+                    union all
+                    select name, image from service_follows where user_id=%s) f
+             where name <> '' group by 1
+        ), both_ as (
+            select coalesce(h.k, f.k) as k, coalesce(h.name, f.name) as name,
+                   coalesce(h.tracks, 0) as tracks, coalesce(h.albums, 0) as albums,
+                   h.cover_track_id, f.image, f.k is not null as following
+              from here h full join followed f on f.k=h.k
+        )
+        select *, count(*) over () as n from both_
+         where k like %s {"and following" if following_only else ""}
+         order by {_ARTIST_ROWS[sort]} limit %s offset %s""",
+        (me, me, me, f"%{asked}%", min(limit, 1000), offset))
+    return {"items": [
+        {**{k: v for k, v in r.items() if k not in ("n", "k", "image")},
+         "cover_url": f"/tracks/{r['cover_track_id']}/cover" if r["cover_track_id"]
+         else r["image"]} for r in rows],
+        "total": rows[0]["n"] if rows else offset, "offset": offset}
+
+
 @router.get("/artists")
 def artists(limit: int = 300, offset: int = 0, q: str | None = None,
-            sort: str = "name", user: dict = Depends(current_user)):
+            sort: str = "name", services: bool = False, following: bool = False,
+            user: dict = Depends(current_user)):
     """Every credited artist, not just the first: a feature is still an appearance.
 
     `q` narrows to the ones whose name contains it — matched the same way two spellings
     of one name are, so searching "bicep" finds "BICEP".
+
+    `services` puts the artists followed, here or on a linked service, among them;
+    `following` leaves only those.
     """
     if sort not in ARTIST_SORTS:
         raise HTTPException(400, f"sort must be one of {', '.join(ARTIST_SORTS)}")
     asked = fold(q or "")
+    if services or following:
+        return _artists_and_followed(user["id"], asked, sort, limit, offset, following)
     narrow = f"where {_key('b.name')} like %s" if asked else ""
     rows = db.all_(
         f"""
