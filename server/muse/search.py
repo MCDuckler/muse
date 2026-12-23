@@ -259,6 +259,46 @@ def _known_video_ids() -> set[str]:
         "select provider_id from track_sources where provider='ytmusic'")}
 
 
+def ours(user_id: int, hits: list[dict]) -> list[dict]:
+    """Says of each song found elsewhere what this house has of it.
+
+    `known` only ever meant that somebody here has the song. A row also has to say
+    whether it is in the library of the person asking (`mine`), and carries the house's
+    own record of it (`track`), so an app plays and marks it as the same song.
+    """
+    wanted: dict[str, set[str]] = {}
+    for h in hits:
+        if h["kind"] in ("song", "video") and h["place"] != "library":
+            wanted.setdefault(_provider(h["place"]), set()).add(str(h["id"]))
+    have: dict[tuple[str, str], dict] = {}
+    for provider, ids in wanted.items():
+        for t in db.all_(
+                """select t.*, m.path, s.provider, s.provider_id,
+                          c.color as cover_color, c.sha256 as cover_sha,
+                          (li.user_id is not null) as mine
+                     from track_sources s
+                     join tracks t on t.id=s.track_id
+                     left join media m on m.track_id=t.id and m.role='canonical'
+                     left join covers c on c.id=t.cover_id
+                     left join library_items li on li.track_id=t.id and li.user_id=%s
+                    where s.provider=%s and s.provider_id = any(%s)""",
+                (user_id, provider, list(ids))):
+            have[(provider, t["provider_id"])] = t
+    for h in hits:
+        if h["kind"] not in ("song", "video") or h["place"] == "library":
+            continue
+        t = have.get((_provider(h["place"]), str(h["id"])))
+        h["mine"] = bool(t and t["mine"])
+        if t:
+            h["known"], h["track"] = True, catalog.public(t)
+    return hits
+
+
+def _provider(place: str) -> str:
+    """A video is filed under the same ids as a song."""
+    return "ytmusic" if place == "youtube" else place
+
+
 def _ytm_songs(q: str, limit: int) -> list[dict]:
     have = _known_video_ids()
     out = []
@@ -677,7 +717,7 @@ def everything(cfg, user_id: int, q: str, *, where: str = "all", kind: str = "al
             kept.append(hit)
         found = kept
 
-    return {"items": found[:limit], "notes": notes}
+    return {"items": ours(user_id, found[:limit]), "notes": notes}
 
 
 def _safely(fn) -> tuple[list[dict], str | None]:

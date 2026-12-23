@@ -385,30 +385,26 @@ create index if not exists playlist_items_track on playlist_items(track_id);
 -- Tracks are attached to people in thirteen places across seven modules — playlist
 -- imports, queue edits, jam adds, radio, search-and-download — and a rule enforced in
 -- thirteen places is a rule that will be missed in the fourteenth. A trigger on the
--- two tables that say "this track belongs to this person's list" cannot be bypassed.
+-- tables that say "this track is this person's" cannot be bypassed.
+--
+-- What makes a song somebody's: a playlist of theirs, or having heard it. Not a queue:
+-- a radio writes fifty songs ahead, and most of them are never played. Nor a station's
+-- list, which the machine writes.
 create or replace function library_note_playlist_item() returns trigger as $$
 begin
   insert into library_items(user_id, track_id)
-  select p.owner_id, new.track_id from playlists p where p.id = new.playlist_id
+  select p.owner_id, new.track_id from playlists p
+   where p.id = new.playlist_id and p.kind <> 'station'
   on conflict do nothing;
   return new;
 end $$ language plpgsql;
 
-create or replace function library_note_queue_item() returns trigger as $$
-begin
-  insert into library_items(user_id, track_id)
-  select q.user_id, new.track_id from queues q where q.id = new.queue_id
-  on conflict do nothing;
-  -- In a jam the person who queued it is not always the person whose queue it is.
-  if new.added_by is not null then
-    insert into library_items(user_id, track_id) values (new.added_by, new.track_id)
-    on conflict do nothing;
-  end if;
-  return new;
-end $$ language plpgsql;
-
+-- Heard: three seconds of it, as the desktop counts it. Less is a skip.
 create or replace function library_note_listen() returns trigger as $$
 begin
+  if not new.completed and coalesce(new.ms_played, 0) < 3000 then
+    return new;
+  end if;
   insert into library_items(user_id, track_id) values (new.user_id, new.track_id)
   on conflict do nothing;
   return new;
@@ -419,8 +415,7 @@ create trigger library_from_playlist after insert on playlist_items
   for each row execute function library_note_playlist_item();
 
 drop trigger if exists library_from_queue on queue_items;
-create trigger library_from_queue after insert on queue_items
-  for each row execute function library_note_queue_item();
+drop function if exists library_note_queue_item();
 
 drop trigger if exists library_from_listen on listens;
 create trigger library_from_listen after insert on listens
@@ -434,11 +429,10 @@ select owner, track_id, min(at)
   from (
     select p.owner_id as owner, i.track_id, i.added_at as at
       from playlists p join playlist_items i on i.playlist_id = p.id
-    union all
-    select q.user_id, i.track_id, q.updated_at
-      from queues q join queue_items i on i.queue_id = q.id
+     where p.kind <> 'station'
     union all
     select l.user_id, l.track_id, l.started_at from listens l
+     where l.completed or l.ms_played >= 3000
   ) seed
  where not exists (select 1 from library_items)
  group by owner, track_id

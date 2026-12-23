@@ -84,12 +84,17 @@ def remove_from_library(user_id: int, track_ids: list[int], data_dir: pathlib.Pa
         c.execute("delete from library_items where user_id=%s and track_id = any(%s)",
                   (user_id, held))
 
-        # Whoever else has it keeps it: the library is theirs as much as this one was.
+        # Whoever else has it keeps it: the library is theirs as much as this one was. So
+        # does whoever has it waiting in a queue or a station, not heard yet.
         orphans = [r["id"] for r in c.execute(
             """select t.id from tracks t
                 where t.id = any(%s)
-                  and not exists (select 1 from library_items li where li.track_id=t.id)""",
-            (held,)).fetchall()]
+                  and not exists (select 1 from library_items li where li.track_id=t.id)
+                  and not exists (select 1 from queue_items i join queues q on q.id=i.queue_id
+                                   where i.track_id=t.id and q.user_id<>%s)
+                  and not exists (select 1 from playlist_items i join playlists p on p.id=i.playlist_id
+                                   where i.track_id=t.id and p.owner_id<>%s)""",
+            (held, user_id, user_id)).fetchall()]
         if orphans:
             # Anything still pointing at it — a list that never made it into
             # library_items — would otherwise be left with a hole in its numbering.

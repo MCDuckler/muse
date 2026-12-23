@@ -6,10 +6,16 @@ needs to be able to open: what is on a record, and what an artist has.
 """
 from __future__ import annotations
 
+import json
+import re
+
 from fastapi import APIRouter, Depends, HTTPException
 
-from . import catalog, db, match, recommend, search, spotify, ytm
+from . import catalog, db, jobs, match, recommend, search, spotify, ytm
 from .deps import cfg, current_user
+
+# As many songs at a time as one record or list holds.
+LINE_UP = 200
 
 router = APIRouter(prefix="/search")
 
@@ -32,6 +38,41 @@ def everything(q: str, where: str = "all", kind: str = "all", lyrics: bool = Fal
 
 @router.get("/album")
 def album(place: str, id: str, kind: str = "album", user: dict = Depends(current_user)):
+    """What is on a record or a public playlist, each song with what this house has of it."""
+    found = _album(place, id, kind, user)
+    search.ours(user["id"], found["tracks"])
+    return found
+
+
+@router.get("/tube")
+def tube(user: dict = Depends(current_user)):
+    """Which of YouTube's own apps a player here should ask it as, when what the player
+    was built with no longer works: a file on the box rather than a new build of the app.
+    Empty: what it was built with is fine."""
+    path = cfg().data_dir / "tube-client.json"
+    try:
+        client = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {"client": None}
+    return {"client": client if isinstance(client, dict) else None}
+
+
+@router.get("/videos")
+def videos(tracks: str, user: dict = Depends(current_user)):
+    """Which YouTube video each of these songs would be fetched from, for a player that can
+    play one straight from there while the house does not have it yet. Songs the house has,
+    and ones that come from somewhere else, are left out."""
+    ids = [int(x) for x in tracks.split(",") if x.strip().isdigit()][:LINE_UP]
+    rows = db.all_("select id from tracks where id = any(%s) and state = 'pending'", (ids,))
+    out = {}
+    for r in rows:
+        src = jobs.best_source(r["id"])
+        if src and src["provider"] == "ytmusic":
+            out[str(r["id"])] = src["provider_id"]
+    return {"videos": out}
+
+
+def _album(place: str, id: str, kind: str, user: dict) -> dict:
     """What is on a record (or a public playlist) somebody found, before any of it is
     added.
 
@@ -274,6 +315,55 @@ def add(body: dict, user: dict = Depends(current_user)):
         return _take(user, ident, meta)
 
     raise HTTPException(400, f"{place} is not somewhere a song can be taken from")
+
+
+@router.post("/line-up")
+def line_up(body: dict, user: dict = Depends(current_user)):
+    """Songs found elsewhere about to be played or queued: the house's record of each, in
+    the order asked, or why there is none.
+
+    /add is somebody taking a song, so it is theirs from then on, and it is looked up on
+    the way. This is a player that needs numbers for a queue, now: nothing is asked of
+    anybody (the app sends what its search said of the song), and nothing joins the
+    library. What is heard does that (schema.sql).
+    """
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        raise HTTPException(400, "items required")
+    if len(items) > LINE_UP:
+        raise HTTPException(400, f"{LINE_UP} songs at a time")
+    out = []
+    for hit in items:
+        try:
+            out.append({"track": _line_up(user, hit), "why": None})
+        except HTTPException as e:
+            out.append({"track": None, "why": str(e.detail)})
+    return {"items": out}
+
+
+def _line_up(user: dict, hit) -> dict:
+    hit = hit if isinstance(hit, dict) else {}
+    place, ident = hit.get("place"), str(hit.get("id") or "")
+    title = str(hit.get("title") or "").strip()
+    if place not in ("ytmusic", "youtube"):
+        # The rest have to be asked where the song is.
+        return add(hit, user)
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", ident) or not title:
+        raise HTTPException(400, "a video's id and its title")
+    cached = catalog.find_by_video_id(ident)
+    if cached:
+        if cached["state"] == "failed":
+            cached = catalog.retry(cached["id"], ident)
+        return catalog.public(cached)
+    who = str(hit.get("subtitle") or "").split(" · ")[0]
+    ms = hit.get("duration_ms")
+    made = catalog.create_from_ytm(
+        {"video_id": ident, "title": title,
+         "artists": [a.strip() for a in who.split(",") if a.strip()],
+         "album": hit.get("album") or None,
+         "duration_ms": int(ms) if isinstance(ms, (int, float)) else None, "raw": {}},
+        discovered_via=catalog.VIA_USER)
+    return catalog.public(made)
 
 
 def _take(user: dict, video_id: str, meta: dict | None):
