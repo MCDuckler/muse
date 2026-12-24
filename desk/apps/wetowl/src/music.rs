@@ -452,9 +452,10 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                 let rows = &d.library().rows;
                 range.iter().filter_map(|&i| rows.get(i).cloned()).collect()
             };
-            let arts: Vec<Option<PathBuf>> = {
+            let (arts, only_here): (Vec<Option<PathBuf>>, Vec<i64>) = {
                 let mut d = lock(&this.desk);
-                recs.iter().map(|r| this.covers.get(&mut d, r)).collect()
+                let only = if list_id.is_some() { recs.iter().map(|r| r.id).filter(|id| d.library().notes.contains_key(id)).collect() } else { vec![] };
+                (recs.iter().map(|r| this.covers.get(&mut d, r)).collect(), only)
             };
             let mut songs = recs
                 .into_iter()
@@ -484,6 +485,8 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                         )
                         .child(cover(art, &r, 20., 3.))
                         .child(div().flex_1().min_w_0().px(px(8.)).truncate().when(now && !sel, |d| d.text_color(rgb(pal().accent))).child(r.title.clone()))
+                        // (the service this list is kept on as well has not got it)
+                        .when(only_here.contains(&r.id), |d| d.child(div().flex_none().px(px(8.)).text_size(px(11.)).text_color(rgb(pal().text_dim)).child("Only here")))
                         .child(list::cell(COL_ARTIST, sel).child(r.artist.clone()))
                         .when(wide, |d| d.child(list::cell(COL_ALBUM, sel).child(r.tags.album.clone())))
                         .child(
@@ -565,7 +568,8 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
 /// a way to find it.
 fn missing_row(this: &mut WetOwl, list_id: i64, v: usize, m: &wo_house::Missing, wide: bool, cx: &mut Context<WetOwl>) -> AnyElement {
     // (only Spotify's are looked for by hand)
-    let finds = lock(&this.desk).library().playlists.iter().any(|p| p.id == list_id && p.source.as_ref().is_some_and(|s| s.provider == "spotify"));
+    let on = lock(&this.desk).library().playlists.iter().find(|p| p.id == list_id && p.source.as_ref().is_some_and(|s| s.provider == "spotify")).map(|p| p.missing_on.unwrap_or(p.id));
+    let (finds, list_id) = (on.is_some(), on.unwrap_or(list_id));
     let (title, artist) = (m.title.clone().unwrap_or_else(|| "A song with no name".into()), m.artist());
     let why = m.reason.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| "Not here".into());
     let it = m.clone();
@@ -590,6 +594,27 @@ fn missing_row(this: &mut WetOwl, list_id: i64, v: usize, m: &wo_house::Missing,
         }))
         .tooltip(lumen_ui::controls::tip(why))
         .into_any_element()
+}
+
+/// On Liked Songs, where some of them are liked on a service: only those hearted here.
+fn hearted_here(this: &WetOwl, list: Option<i64>, cx: &mut Context<WetOwl>) -> Option<AnyElement> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let list = list?;
+    let one = lock(&this.desk).library().playlists.iter().any(|p| p.id == list && p.missing_on.is_some());
+    let only = &wo_deskcore::library::HEARTED_HERE;
+    let on = only.load(Relaxed);
+    (one || on).then(|| {
+        crate::library::pill("lh-here")
+            .px(px(10.))
+            .when(on, |d| d.bg(rgb(pal().accent)).text_color(rgb(0xffffff)))
+            .child(div().text_size(px(12.)).child("Hearted Here"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                only.fetch_xor(true, Relaxed);
+                this.reopen_list();
+                cx.notify();
+            }))
+            .into_any_element()
+    })
 }
 
 /// A list page's head: four covers, its name, how many songs, Play and Shuffle; a playlist's
@@ -712,6 +737,7 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
                             cx.notify();
                         })))
                         .child(div().flex_1())
+                        .children(hearted_here(this, playlist.as_ref().map(|p| p.0), cx))
                         .when(matches!(this.page, crate::Page::Playlist { .. } | crate::Page::Smart { .. }), |d| d.child(this.filter_field(cx)))
                         .child({
                             let me = cx.entity();

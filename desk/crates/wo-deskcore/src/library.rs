@@ -213,6 +213,10 @@ pub(crate) fn fetch_more(tx: &Sender<Done>, house: &House, offset: i64, turn: u6
     });
 }
 
+/// Of the liked songs, only those hearted on this house (not those liked on a linked
+/// service as well as or instead of here).
+pub static HEARTED_HERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// The shelf's first page (200 records).
 pub(crate) fn fetch_shelf(tx: &Sender<Done>, house: &House, shelf: Shelf, turn: u64, sort: &'static str) {
     let (tx, house) = (tx.clone(), house.clone());
@@ -222,9 +226,10 @@ pub(crate) fn fetch_shelf(tx: &Sender<Done>, house: &House, shelf: Shelf, turn: 
         let mut missing: Vec<wo_house::Missing> = vec![];
         let rows = match shelf {
             Shelf::All => house.tracks(sort, 0, 200).map(|p| (p.items, p.total)),
-            Shelf::Playlist { id, .. } => house.playlist(id).map(|p| {
+            Shelf::Playlist { id, .. } => if HEARTED_HERE.load(std::sync::atomic::Ordering::Relaxed) { house.playlist_here(id) } else { house.playlist(id) }.map(|p| {
                 let n = p.items.len() as i64;
                 missing = p.missing;
+                notes.extend(p.items.iter().filter(|t| t.only_here).map(|t| (t.id, "Only here".to_owned())));
                 (p.items, n)
             }),
             Shelf::Smart { id, .. } => house.smart_list(&id).map(|v| {

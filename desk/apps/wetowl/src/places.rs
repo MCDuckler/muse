@@ -279,9 +279,9 @@ impl WetOwl {
 }
 
 /// Songs can be added to `p`: one of this person's own (not a station, nor the mirror of a
-/// list on another service, which the house refuses).
+/// list on another service, unless that may be changed from here).
 pub fn takes_songs(p: &wo_house::PlaylistSummary) -> bool {
-    p.owner_name.is_none() && matches!(p.kind.as_deref(), None | Some("local" | "favourites"))
+    p.owner_name.is_none() && (p.both_ways || matches!(p.kind.as_deref(), None | Some("local" | "favourites")))
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]

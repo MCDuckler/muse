@@ -9,7 +9,7 @@ use lumen_ui::controls::{button, placeholder};
 use lumen_ui::input::TextInput;
 use lumen_ui::menu::{self, Item};
 use lumen_ui::theme::pal;
-use wo_house::{Follow, Guess, LinkedService, ListSource, ListThere, PlaylistSummary, RemoteList};
+use wo_house::{Follow, Guess, LinkedService, ListSource, ListThere, PlaylistSummary, RemoteList, Sent, Writing};
 
 use crate::library::{Load, count, dim, h1, pill};
 use crate::{Page, WetOwl, lock};
@@ -31,6 +31,10 @@ pub struct ServicesUi {
     /// The one being opened (its id over there).
     opening: Option<String>,
     follows: Load<Vec<Follow>>,
+    /// What letting changes go to Spotify means, shown before it is allowed.
+    preview: Option<Writing>,
+    /// The changes sent, while they are shown.
+    sent: Option<Load<Vec<Sent>>>,
 }
 
 /// What the playlists page shows by where they come from: the word in the prefs, the menu's.
@@ -84,20 +88,52 @@ pub struct TakeGuess {
 pub struct LookFor(pub String);
 
 impl WetOwl {
-    fn want_services(&mut self, cx: &mut Context<Self>) {
+    pub fn want_services(&mut self, cx: &mut Context<Self>) {
         if self.services.list.idle() && self.ask_house(cx, |h| h.linked_services(), |this, r| this.services.list = r.map_or_else(Load::Err, Load::Ok)) {
             self.services.list = Load::Busy;
         }
     }
 
     /// What the services were read to hold is out of date: asked again where it shows.
-    pub fn services_changed(&mut self) {
+    pub fn services_changed(&mut self, cx: &mut Context<Self>) {
         self.services.list = Load::Idle;
         self.services.there = Load::Idle;
         self.services.follows = Load::Idle;
+        if self.services.sent.is_some() {
+            self.show_sent(cx);
+        }
+        self.lib.favs_asked = false;
         lock(&self.desk).refresh_playlists();
         // (not under the pointer: a page being looked at stays as it is until opened again)
         self.lib.services_changed(&self.page);
+    }
+
+    /// Whether changes here go to Spotify too, as far as is known.
+    pub fn sends_there(&mut self, cx: &mut Context<Self>) -> bool {
+        self.want_services(cx);
+        self.services.list.ok().is_some_and(|l| l.iter().any(|s| s.writing.as_ref().is_some_and(|w| w.on)))
+    }
+
+    /// Something about the changes asked of the house, and the page read again.
+    fn writing(&mut self, cx: &mut Context<Self>, f: impl FnOnce(wo_house::House) -> Result<(), wo_house::Error> + Send + 'static) {
+        self.services.preview = None;
+        self.ask_house_cx(cx, f, |this, r, cx| {
+            if let Err(e) = r {
+                this.toast(format!("Not changed: {e}"));
+            }
+            this.services_changed(cx);
+        });
+    }
+
+    fn show_sent(&mut self, cx: &mut Context<Self>) {
+        if self.services.sent.is_none() {
+            self.services.sent = Some(Load::Busy);
+        }
+        self.ask_house(cx, |h| h.sent_changes(), |this, r| {
+            if this.services.sent.is_some() {
+                this.services.sent = Some(r.map_or_else(Load::Err, Load::Ok));
+            }
+        });
     }
 
     /// The playlists over there not opened here yet; none while they are asked for, or
@@ -154,28 +190,16 @@ impl WetOwl {
             this.services.follows = Load::Idle;
             this.lib.services_changed(&this.page);
         };
-        match now {
-            Some(f) if f.here => {
-                let on: Vec<_> = f.on.iter().filter(|o| o.here).cloned().collect();
-                let still = f.on.iter().find(|o| !o.here).map(|o| label(&o.provider));
-                self.ask_house(cx, move |h| on.iter().try_for_each(|o| h.unfollow(&o.provider, &o.remote_id)), move |this, r| {
-                    match (r, still) {
-                        (Ok(()), Some(s)) => this.toast(format!("Not followed here any more; still followed on {s}")),
-                        (Ok(()), None) => {}
-                        (Err(e), _) => this.toast(format!("Still followed: {e}")),
-                    }
-                    done(this);
-                });
+        // (followed only over there, where nothing may be changed: followed here as well)
+        let on = !now.is_some_and(|f| f.here || self.sends_there(cx));
+        self.ask_house(cx, move |h| h.follow(&name, on), move |this, r| {
+            match r {
+                Ok(true) => this.toast("Not followed here any more; still followed on Spotify".to_string()),
+                Ok(false) => {}
+                Err(e) => this.toast(format!("{}: {e}", if on { "Not followed" } else { "Still followed" })),
             }
-            _ => {
-                self.ask_house(cx, move |h| h.follow(&name), move |this, r| {
-                    if let Err(e) = r {
-                        this.toast(format!("Not followed: {e}"));
-                    }
-                    done(this);
-                });
-            }
-        }
+            done(this);
+        });
     }
 
     /// "Find It…" on a missing song: what it could be, to pick from.
@@ -223,12 +247,14 @@ impl WetOwl {
     }
 
     /// Spotify's sign-in opened in the browser, and waited for.
-    fn link_spotify(&mut self, cx: &mut Context<Self>) {
-        self.ask_house_cx(cx, |h| h.spotify_authorize(), |this, r, cx| match r {
+    /// (`write`: one that also allows changes there).
+    fn link_spotify(&mut self, write: bool, cx: &mut Context<Self>) {
+        self.services.preview = None;
+        self.ask_house_cx(cx, move |h| h.spotify_authorize(write), move |this, r, cx| match r {
             Ok(url) => {
                 cx.open_url(&url);
                 this.toast("Finish in the browser: this page follows".to_string());
-                this.wait_for_spotify(cx);
+                this.wait_for_spotify(write, cx);
             }
             Err(e) => this.toast(format!("No link: {e}")),
         });
@@ -236,7 +262,7 @@ impl WetOwl {
 
     /// The services asked again every few seconds until Spotify is linked (five minutes at
     /// most, and only while their page is open).
-    fn wait_for_spotify(&mut self, cx: &mut Context<Self>) {
+    fn wait_for_spotify(&mut self, write: bool, cx: &mut Context<Self>) {
         if std::mem::replace(&mut self.services.waiting, true) {
             return;
         }
@@ -244,7 +270,7 @@ impl WetOwl {
             for _ in 0..60 {
                 cx.background_executor().timer(Duration::from_secs(5)).await;
                 let on = this.update(cx, |this, cx| {
-                    let done = this.services.list.ok().is_some_and(|l| l.iter().any(|s| s.provider == "spotify" && s.linked && !s.needs_relink));
+                    let done = this.services.list.ok().is_some_and(|l| l.iter().any(|s| s.provider == "spotify" && s.linked && !s.needs_relink && (!write || s.writing.as_ref().is_some_and(|w| w.on))));
                     if done || this.page != Page::Services {
                         return false;
                     }
@@ -268,8 +294,8 @@ impl WetOwl {
 
     fn unlink(&mut self, provider: String, keep: bool, cx: &mut Context<Self>) {
         self.services.unlinking = false;
-        self.ask_house(cx, move |h| if provider == "spotify" { h.unlink_spotify(keep) } else { h.unlink_service(&provider) }, |this, r| match r {
-            Ok(()) => this.services_changed(),
+        self.ask_house_cx(cx, move |h| if provider == "spotify" { h.unlink_spotify(keep) } else { h.unlink_service(&provider) }, |this, r, cx| match r {
+            Ok(()) => this.services_changed(cx),
             Err(e) => this.toast(format!("Not unlinked: {e}")),
         });
     }
@@ -294,10 +320,6 @@ impl WetOwl {
             Err(e) => this.toast(format!("Not added: {e}")),
         });
     }
-}
-
-fn label(provider: &str) -> String {
-    SOURCES.iter().find(|s| from_there(Some(s.0), Some(provider))).map_or_else(|| provider.to_owned(), |s| s.1.trim_start_matches("From ").to_owned())
 }
 
 /// "Title — Artist · Album · 3:24"
@@ -383,7 +405,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         .p(px(26.))
         .max_w(px(860.))
         .child(h1("Services"))
-        .child(dim("Where else you keep music. What is there shows in your library beside what is here. Nothing is changed over there.", 13.).mb(px(8.)));
+        .child(dim("Where else you keep music. What is there shows in your library beside what is here.", 13.).mb(px(8.)));
     let open = this.services.open.clone();
     for s in list {
         let provider = s.provider.clone();
@@ -409,7 +431,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
                 if wants && this.services.waiting {
                     head = head.child(dim("Waiting for the browser…", 12.));
                 } else if s.needs_relink || s.ends_at.as_deref().and_then(days_to).is_some_and(|d| d < 14) {
-                    head = head.child(button("svc-relink", None, "Link Again").on_click(cx.listener(|this, _, _, cx| this.link_spotify(cx))));
+                    head = head.child(button("svc-relink", None, "Link Again").on_click(cx.listener(|this, _, _, cx| this.link_spotify(false, cx))));
                 }
                 head = head.child(button("svc-check", None, "Check Now").on_click(cx.listener(|this, _, _, cx| {
                     this.ask_house(cx, |h| h.check_services(), |this, r| match r {
@@ -440,7 +462,7 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
             head = head.child(if this.services.waiting {
                 dim("Waiting for the browser…", 12.).into_any_element()
             } else {
-                button("svc-link-spotify", None, "Link").on_click(cx.listener(|this, _, _, cx| this.link_spotify(cx))).into_any_element()
+                button("svc-link-spotify", None, "Link").on_click(cx.listener(|this, _, _, cx| this.link_spotify(false, cx))).into_any_element()
             });
         } else if sign_in == "name" {
             let field = this.services.fields.entry(provider.clone()).or_insert_with(|| cx.new(|cx| TextInput::new("", "Profile name or link", cx))).clone();
@@ -454,10 +476,10 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
                         return;
                     }
                     let p = p3.clone();
-                    this.services.busy = this.ask_house(cx, move |h| h.link_service(&p, &handle), |this, r| {
+                    this.services.busy = this.ask_house_cx(cx, move |h| h.link_service(&p, &handle), |this, r, cx| {
                         this.services.busy = false;
                         match r {
-                            Ok(()) => this.services_changed(),
+                            Ok(()) => this.services_changed(cx),
                             Err(e) => this.toast(format!("Not linked: {e}")),
                         }
                     });
@@ -467,6 +489,9 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
             head = head.child(dim("Needs a sign-in: link it from the phone app", 12.));
         }
         let mut card = div().flex().flex_col().gap(px(10.)).p(px(14.)).rounded(px(12.)).bg(rgba(pal().hover)).child(head);
+        if let Some(w) = s.writing.as_ref().filter(|_| s.linked) {
+            card = card.child(writing_part(this, w, cx));
+        }
         if spotify && s.linked && this.services.unlinking {
             card = card.child(
                 div()
@@ -492,6 +517,133 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         col = col.child(card);
     }
     div().id("services-page").size_full().overflow_y_scroll().track_scroll(&this.nav.scroll).pt(px(crate::TOP)).child(col).into_any_element()
+}
+
+/// What is sent to Spotify: allowing it, how it goes, and what went.
+fn writing_part(this: &WetOwl, w: &Writing, cx: &mut Context<WetOwl>) -> AnyElement {
+    let line = |s: String| dim(s, 12.).flex_1().min_w_0();
+    let row = || div().flex().items_center().gap(px(8.));
+    let mut col = div().flex().flex_col().gap(px(8.)).pt(px(10.)).border_t_1().border_color(rgba(pal().separator));
+    if !w.on {
+        let Some(p) = this.services.preview.as_ref() else {
+            return col
+                .child(row().child(line("Only read: nothing is changed on Spotify.".into())).child(button("svc-write", None, "Send Changes to Spotify…").on_click(cx.listener(|this, _, _, cx| {
+                    this.ask_house(cx, |h| h.writing_preview(), |this, r| match r {
+                        Ok(p) => this.services.preview = Some(p),
+                        Err(e) => this.toast(format!("Could not ask: {e}")),
+                    });
+                }))))
+                .into_any_element();
+        };
+        let allowed = p.allowed;
+        let mut words = format!(
+            "From then on a heart or a follow here is one on Spotify too, and your own playlists there ({}, {} open here) can be edited here. Nothing is sent now. Each change is listed here and can be undone, and many songs taken off at once wait for your yes.",
+            p.lists, p.lists_here
+        );
+        if p.hearts_unsent > 0 {
+            words += &format!(" Your {} not liked there stay here until you send them.", count(p.hearts_unsent, "heart"));
+        }
+        if !allowed {
+            words += " Spotify asks you to allow it in the browser.";
+        }
+        return col
+            .child(dim(words, 12.))
+            .child(
+                row()
+                    .child(div().flex_1())
+                    .child(button("svc-write-no", None, "Not Now").on_click(cx.listener(|this, _, _, cx| {
+                        this.services.preview = None;
+                        cx.notify();
+                    })))
+                    .child(button("svc-write-yes", None, "Allow").on_click(cx.listener(move |this, _, _, cx| if allowed { this.writing(cx, |h| h.set_writing(true)) } else { this.link_spotify(true, cx) }))),
+            )
+            .into_any_element();
+    }
+    let mut words = "Hearts, follows and your own playlists change on both sides.".to_owned();
+    if w.waiting > 0 {
+        words += &format!(" {} on the way.", count(w.waiting, "change"));
+    }
+    if w.failed > 0 {
+        words += &format!(" {} turned down.", w.failed);
+    }
+    let showing = this.services.sent.is_some();
+    col = col.child(
+        row()
+            .child(line(words))
+            .child(button("svc-sent", None, if showing { "Hide Changes" } else { "Changes…" }).on_click(cx.listener(|this, _, _, cx| {
+                if this.services.sent.take().is_none() {
+                    this.show_sent(cx);
+                }
+                cx.notify();
+            })))
+            .child(button("svc-write-off", None, "Stop Sending").on_click(cx.listener(|this, _, _, cx| this.writing(cx, |h| h.set_writing(false))))),
+    );
+    if let Some(e) = &w.error {
+        col = col.child(dim(e.clone(), 12.).text_color(rgb(pal().accent)));
+    }
+    if w.held > 0 {
+        col = col.child(
+            row()
+                .child(line(format!("{} taken off at once. Take them off on Spotify too?", count(w.held, "song"))).text_color(rgb(pal().accent)))
+                .child(button("svc-held-no", None, "Put Them Back").on_click(cx.listener(|this, _, _, cx| this.writing(cx, |h| h.held_changes(false)))))
+                .child(button("svc-held-yes", None, "Take Them Off").on_click(cx.listener(|this, _, _, cx| this.writing(cx, |h| h.held_changes(true))))),
+        );
+    }
+    if w.hearts_unsent > 0 {
+        col = col.child(
+            row()
+                .child(line(format!("Not liked on Spotify yet: {} from before.", count(w.hearts_unsent, "heart"))))
+                .child(button("svc-hearts", None, "Send Them").on_click(cx.listener(|this, _, _, cx| this.writing(cx, |h| h.send_hearts())))),
+        );
+    }
+    match this.services.sent.as_ref() {
+        Some(Load::Ok(l)) if l.is_empty() => col = col.child(dim("Nothing was sent yet.", 12.)),
+        Some(Load::Ok(l)) => {
+            for s in l.iter().take(100) {
+                let id = s.id;
+                let when = s.made_at.as_deref().map(crate::people::ago).unwrap_or_default();
+                col = col.child(row().child(line(format!("{} · {when}", sent_words(s))).truncate()).when(s.can_undo, |d| {
+                    d.child(pill(SharedString::from(format!("svc-undo-{id}"))).px(px(10.)).child(div().text_size(px(12.)).child("Undo")).on_click(cx.listener(move |this, _, _, cx| this.writing(cx, move |h| h.undo_sent(id)))))
+                }));
+            }
+        }
+        Some(Load::Err(e)) => col = col.child(dim(format!("Could not read them: {e}"), 12.)),
+        Some(_) => col = col.child(dim("Asking…", 12.)),
+        None => {}
+    }
+    col.into_any_element()
+}
+
+/// One change in words: "Liked “Glue”", "“Glue” onto Late: not on Spotify".
+fn sent_words(s: &Sent) -> String {
+    let what = format!("“{}”", s.name.as_deref().unwrap_or("a song"));
+    let list = s.playlist.as_deref().unwrap_or("a playlist");
+    let mut out = match s.kind.as_str() {
+        "like" => format!("Liked {what}"),
+        "unlike" => format!("No longer liked: {what}"),
+        "follow" => format!("Followed {what}"),
+        "unfollow" => format!("No longer followed: {what}"),
+        "add" => format!("{what} put on {list}"),
+        "remove" => format!("{what} taken off {list}"),
+        "move" => format!("{what} moved on {list}"),
+        "rename" => format!("A playlist renamed {what}"),
+        "create" => format!("Playlist {what} made"),
+        "delete" => format!("Playlist {what} deleted"),
+        "undelete" => format!("Playlist {what} back"),
+        _ => what,
+    };
+    if s.origin == "there" {
+        out += " · on Spotify";
+    }
+    match s.state.as_str() {
+        "waiting" => out += " · on the way",
+        "held" => out += " · waits for your yes",
+        "lacking" => out += " · Spotify has not got it",
+        "undone" => out += " · undone",
+        "failed" => out += &format!(" · {}", s.error.as_deref().unwrap_or("turned down")),
+        _ => {}
+    }
+    out
 }
 
 fn remote_rows(provider: &str, lists: &[RemoteList], cx: &mut Context<WetOwl>) -> AnyElement {
@@ -549,6 +701,14 @@ mod tests {
         assert!(same_name("BICEP", "Bicep") && same_name("S.P.Y", "S.PY"));
         assert!(!same_name("Moderat", "Modeselektor"));
         assert!(!same_name("!!!", "???") && same_name("!!!", "!!!"));
+    }
+
+    #[test]
+    fn a_change_in_words() {
+        let s = |v: serde_json::Value| sent_words(&serde_json::from_value::<Sent>(v).unwrap());
+        assert_eq!(s(serde_json::json!({ "id": 1, "kind": "like", "state": "sent", "name": "Glue", "origin": "here" })), "Liked “Glue”");
+        assert_eq!(s(serde_json::json!({ "id": 2, "kind": "add", "state": "lacking", "name": "Edit", "playlist": "Late", "origin": "here" })), "“Edit” put on Late · Spotify has not got it");
+        assert_eq!(s(serde_json::json!({ "id": 3, "kind": "unlike", "state": "sent", "name": "Glue", "origin": "there" })), "No longer liked: “Glue” · on Spotify");
     }
 
     #[test]

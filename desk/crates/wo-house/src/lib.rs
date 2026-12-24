@@ -96,6 +96,9 @@ pub struct Track {
     /// Where its audio comes from ("ytmusic", "soundcloud", "bandcamp"…).
     #[serde(default)]
     pub source: Option<String>,
+    /// On a playlist kept on a service as well: that service has not got this one.
+    #[serde(default)]
+    pub only_here: bool,
 }
 
 /// A record's tempo and key, as the house has them on file (/booth/traits).
@@ -448,6 +451,12 @@ pub struct PlaylistSummary {
     /// The service it comes from, when it was not made here.
     #[serde(default)]
     pub source: Option<ListSource>,
+    /// A copy of a service's list that can be changed from here, and changes there too.
+    #[serde(default)]
+    pub both_ways: bool,
+    /// The list its missing songs are looked for on, when it is not this one.
+    #[serde(default)]
+    pub missing_on: Option<i64>,
 }
 
 /// Where a playlist comes from (`source` on /playlists).
@@ -462,6 +471,9 @@ pub struct ListSource {
     /// The service's own list of what this person likes.
     #[serde(default)]
     pub liked: bool,
+    /// Made here, and kept there as well.
+    #[serde(default)]
+    pub born_here: bool,
     #[serde(default)]
     pub synced_at: Option<String>,
     /// Why it is not in step, when it is not.
@@ -539,6 +551,53 @@ pub struct LinkedService {
     /// When its sign-in ends (ISO 8601).
     #[serde(default)]
     pub ends_at: Option<String>,
+    /// How changing things there goes (only Spotify's, and only linked).
+    #[serde(default)]
+    pub writing: Option<Writing>,
+}
+
+/// Hearts, follows and playlists changed on a service as well.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Writing {
+    pub on: bool,
+    /// The sign-in allows it.
+    pub allowed: bool,
+    pub error: Option<String>,
+    /// Changes on their way; held until a person says yes; turned down.
+    pub waiting: i64,
+    pub held: i64,
+    pub failed: i64,
+    /// Hearts given here before it was on.
+    pub hearts_unsent: i64,
+    /// (In the preview.) This person's own playlists there, and those open here.
+    pub lists: i64,
+    pub lists_here: i64,
+}
+
+/// One change sent to a service, or on its way.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Sent {
+    pub id: i64,
+    pub kind: String,
+    pub state: String,
+    pub name: Option<String>,
+    pub playlist: Option<String>,
+    /// `there`: it was changed on the service.
+    pub origin: String,
+    pub error: Option<String>,
+    pub made_at: Option<String>,
+    pub can_undo: bool,
+}
+
+/// What keeping a playlist on a service as well would take.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct KeepPlan {
+    pub songs: i64,
+    pub known: i64,
+    pub to_find: i64,
 }
 
 /// A playlist on a linked service that is not one here yet: it becomes one when opened.
@@ -1343,10 +1402,16 @@ impl House {
     }
 
     pub fn playlists(&self) -> Result<Vec<PlaylistSummary>> {
-        self.json("/playlists")
+        // (Favourites and the songs liked on a linked service as the one list they are)
+        self.json("/playlists?services=1")
     }
 
     pub fn playlist(&self, id: i64) -> Result<Playlist> {
+        self.json(&format!("/playlists/{id}?services=1"))
+    }
+
+    /// Playlist `id` as this house alone has it: of the liked songs, those hearted here.
+    pub fn playlist_here(&self, id: i64) -> Result<Playlist> {
         self.json(&format!("/playlists/{id}"))
     }
 
@@ -1841,18 +1906,20 @@ impl House {
             #[serde(default)]
             track_ids: Vec<i64>,
         }
-        let f: F = self.json("/favourites")?;
+        let f: F = self.json("/favourites?services=1")?;
         Ok((f.playlist_id, f.track_ids))
     }
 
-    /// A heart on a record or off it (None toggles); whether it is a favourite now.
-    pub fn set_favourite(&self, id: i64, on: Option<bool>) -> Result<bool> {
+    /// A heart on a record or off it (None toggles); whether it is a favourite now, and
+    /// whether it is still liked on a service that may not be changed from here.
+    pub fn set_favourite(&self, id: i64, on: Option<bool>) -> Result<(bool, bool)> {
         let body = match on {
             Some(b) => serde_json::json!({ "favourite": b }),
             None => serde_json::json!({}),
         };
         let v = self.send("POST", &format!("/favourites/{id}"), Some(&body))?;
-        Ok(v.get("favourite").and_then(|f| f.as_bool()).unwrap_or(false))
+        let is = |k: &str| v.get(k).and_then(|f| f.as_bool()).unwrap_or(false);
+        Ok((is("favourite"), is("liked_there")))
     }
 
     /// The house's picks for this person, in sections.
@@ -1929,8 +1996,9 @@ impl House {
     }
 
     /// Where to send the browser to link Spotify (again).
-    pub fn spotify_authorize(&self) -> Result<String> {
-        let v: serde_json::Value = self.json("/spotify/authorize")?;
+    /// Spotify's sign-in page; with `write`, one that also allows changing things there.
+    pub fn spotify_authorize(&self, write: bool) -> Result<String> {
+        let v: serde_json::Value = self.json(if write { "/spotify/authorize?write=1" } else { "/spotify/authorize" })?;
         v.get("url").and_then(|u| u.as_str()).map(str::to_owned).ok_or_else(|| Error::Net("no link came back".into()))
     }
 
@@ -2093,12 +2161,47 @@ impl House {
     }
 
     /// An artist followed on the house, by name.
-    pub fn follow(&self, name: &str) -> Result<()> {
-        self.post_said("/follows", &serde_json::json!({ "name": name })).map(|_| ())
+    /// Follow an artist, or stop; whether they are still followed on a service that may
+    /// not be changed from here.
+    pub fn follow(&self, name: &str, on: bool) -> Result<bool> {
+        let v = self.post_said("/linked/all/follow", &serde_json::json!({ "name": name, "following": on }))?;
+        Ok(v.get("still_there").and_then(|b| b.as_bool()).unwrap_or(false))
     }
 
-    pub fn unfollow(&self, provider: &str, remote_id: &str) -> Result<()> {
-        self.send("DELETE", &format!("/follows/{}?provider={}", enc(remote_id), enc(provider)), None).map(|_| ())
+    /// What letting this house change things on Spotify would mean.
+    pub fn writing_preview(&self) -> Result<Writing> {
+        self.json("/linked/all/writing/preview")
+    }
+
+    pub fn set_writing(&self, on: bool) -> Result<()> {
+        self.post_said("/linked/all/writing", &serde_json::json!({ "on": on })).map(|_| ())
+    }
+
+    /// The many changes held back: sent, or put back here.
+    pub fn held_changes(&self, send: bool) -> Result<()> {
+        self.post_said("/linked/all/writing/held", &serde_json::json!({ "send": send })).map(|_| ())
+    }
+
+    /// The older hearts liked there too.
+    pub fn send_hearts(&self) -> Result<()> {
+        self.post_said("/linked/all/writing/hearts", &serde_json::json!({})).map(|_| ())
+    }
+
+    pub fn sent_changes(&self) -> Result<Vec<Sent>> {
+        self.items("/linked/all/writing/log")
+    }
+
+    pub fn undo_sent(&self, id: i64) -> Result<()> {
+        self.post_said(&format!("/linked/all/writing/log/{id}/undo"), &serde_json::json!({})).map(|_| ())
+    }
+
+    pub fn keep_plan(&self, id: i64) -> Result<KeepPlan> {
+        self.json(&format!("/linked/all/keep/{id}"))
+    }
+
+    /// Playlist `id` kept on Spotify as well, or each its own again.
+    pub fn keep_there(&self, id: i64, on: bool) -> Result<()> {
+        self.send(if on { "POST" } else { "DELETE" }, &format!("/linked/all/keep/{id}"), on.then(|| serde_json::json!({})).as_ref()).map(|_| ())
     }
 
     /// What the song missing at `pos` of playlist `id` could be.
@@ -2251,8 +2354,9 @@ impl House {
         self.send("PATCH", &format!("/playlists/{id}"), Some(&serde_json::json!({ "name": name }))).map(|_| ())
     }
 
-    pub fn delete_playlist(&self, id: i64) -> Result<()> {
-        self.send("DELETE", &format!("/playlists/{id}"), None).map(|_| ())
+    /// `there`: deleted on the service it is kept on as well.
+    pub fn delete_playlist(&self, id: i64, there: bool) -> Result<()> {
+        self.send("DELETE", &format!("/playlists/{id}{}", if there { "?there=1" } else { "" }), None).map(|_| ())
     }
 
     pub fn remove_from_playlist(&self, id: i64, tracks: &[i64]) -> Result<()> {

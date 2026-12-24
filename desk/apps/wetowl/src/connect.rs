@@ -192,9 +192,9 @@ impl WetOwl {
                 }
             }
             // the linked services were looked at, or one of their playlists read
-            "services_checked" => self.services_changed(),
+            "services_checked" => self.services_changed(cx),
             "mirror_done" => {
-                self.services_changed();
+                self.services_changed(cx);
                 if matches!(self.page, crate::Page::Playlist { id, .. } if Some(id) == jid(d, "playlist_id")) {
                     self.reopen_list();
                 }

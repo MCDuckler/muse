@@ -111,7 +111,7 @@ fn the_diary_spotify_and_made_lists_as_the_routes_take_them() {
     assert_eq!((d.owed, history), (40, 40));
     let sp = h.spotify().unwrap();
     assert!(sp.linked && sp.needs_relink && sp.name.as_deref() == Some("Joe"));
-    assert!(h.spotify_authorize().unwrap().starts_with("https://accounts.spotify.com/"));
+    assert!(h.spotify_authorize(false).unwrap().starts_with("https://accounts.spotify.com/"));
     let lists = h.made_lists().unwrap();
     assert_eq!((lists[0].slug.as_str(), lists[0].tracks[0].id), ("lb:weekly-exploration", 5));
     let a = asked.lock().unwrap();
@@ -149,19 +149,61 @@ fn the_linked_services_are_asked_as_their_routes_take_it() {
     assert!(h.artists("", "name", 0, 10, Among::All).unwrap().items[0].following);
     h.artists("", "name", 0, 10, Among::Here).unwrap();
     h.check_services().unwrap();
-    h.follow("Bicep").unwrap();
-    h.unfollow("deezer", "9").unwrap();
+    assert!(!h.follow("Bicep", true).unwrap());
     h.resolve_missing(41, 0, "abc").unwrap();
     h.unlink_spotify(true).unwrap();
     let asked = asked.lock().unwrap();
     let said = |m: &str, p: &str| asked.iter().find(|a| a.0 == m && a.1 == p).unwrap_or_else(|| panic!("{m} {p} was not asked: {asked:?}")).2.clone();
     assert_eq!(said("POST", "/linked/all/open"), json!({"provider": "spotify", "remote_id": "37i"}));
-    assert_eq!(said("POST", "/follows"), json!({"name": "Bicep"}));
+    assert_eq!(said("POST", "/linked/all/follow"), json!({"name": "Bicep", "following": true}));
     assert_eq!(said("POST", "/spotify/playlists/41/unmatched/0/resolve"), json!({"video_id": "abc"}));
     said("POST", "/linked/all/check");
-    said("DELETE", "/follows/9?provider=deezer");
     said("DELETE", "/spotify/account?lists=keep");
     said("GET", "/library/albums?limit=10&offset=0&sort=name&saved=1");
     said("GET", "/library/artists?limit=10&offset=0&sort=name&services=1");
     said("GET", "/library/artists?limit=10&offset=0&sort=name");
+}
+
+#[test]
+fn changes_on_spotify_are_asked_as_their_routes_take_it() {
+    let (server, asked) = fake(vec![
+        ("GET", "/linked/all/writing/preview", json!({"on": false, "allowed": false, "error": null, "waiting": 0, "held": 0, "failed": 0, "hearts_unsent": 7, "lists": 13, "lists_here": 2, "changes_now": 0})),
+        ("GET", "/linked/all/writing/log", json!({"items": [{"id": 5, "kind": "add", "state": "sent", "name": "Glue", "was": null, "origin": "here", "error": null, "made_at": "2026-12-24T10:00:00+00:00", "sent_at": null, "playlist_id": 41, "playlist": "Late", "track_id": 1, "artists": ["Bicep"], "can_undo": true}]})),
+        ("GET", "/linked/all/keep/41", json!({"songs": 20, "known": 15, "to_find": 5, "on": null})),
+        ("GET", "/linked/all", json!({"items": [{"provider": "spotify", "linked": true, "writing": {"on": true, "allowed": true, "error": null, "waiting": 2, "held": 30, "failed": 1, "hearts_unsent": 4}}]})),
+        ("GET", "/spotify/authorize", json!({"url": "https://accounts.spotify.com/x"})),
+        ("GET", "/favourites", json!({"playlist_id": 1, "track_ids": [1, 2], "here": [1], "both_ways": false})),
+        ("POST", "/favourites/2", json!({"favourite": false, "liked_there": true})),
+        ("POST", "/linked/all/follow", json!({"following": false, "still_there": true})),
+        ("GET", "/playlists", json!([{"id": 1, "name": "Liked Songs", "both_ways": false, "missing_on": 9, "source": {"provider": "spotify", "liked": true}}, {"id": 41, "name": "Late", "both_ways": true, "source": {"provider": "spotify", "born_here": true}}])),
+    ]);
+    let h = House::new(Session { server, token: "t".into(), user: None });
+    let p = h.writing_preview().unwrap();
+    assert_eq!((p.on, p.allowed, p.hearts_unsent, p.lists, p.lists_here), (false, false, 7, 13, 2));
+    let w = h.linked_services().unwrap()[0].writing.clone().unwrap();
+    assert!(w.on && (w.waiting, w.held, w.failed) == (2, 30, 1));
+    let s = &h.sent_changes().unwrap()[0];
+    assert!(s.can_undo && s.playlist.as_deref() == Some("Late"));
+    assert_eq!(h.keep_plan(41).unwrap(), wo_house::KeepPlan { songs: 20, known: 15, to_find: 5 });
+    h.spotify_authorize(true).unwrap();
+    assert_eq!(h.favourites().unwrap(), (1, vec![1, 2]));
+    assert_eq!(h.set_favourite(2, Some(false)).unwrap(), (false, true));
+    assert!(h.follow("Bicep", false).unwrap());
+    let l = h.playlists().unwrap();
+    assert!(l[0].missing_on == Some(9) && l[1].both_ways && l[1].source.as_ref().unwrap().born_here);
+    h.set_writing(true).unwrap();
+    h.held_changes(false).unwrap();
+    h.send_hearts().unwrap();
+    h.undo_sent(5).unwrap();
+    h.keep_there(41, true).unwrap();
+    h.keep_there(41, false).unwrap();
+    h.delete_playlist(41, true).unwrap();
+    h.delete_playlist(42, false).unwrap();
+    let asked = asked.lock().unwrap();
+    let said = |m: &str, p: &str| asked.iter().find(|a| a.0 == m && a.1 == p).unwrap_or_else(|| panic!("{m} {p} was not asked: {asked:?}")).2.clone();
+    assert_eq!(said("POST", "/linked/all/writing"), json!({"on": true}));
+    assert_eq!(said("POST", "/linked/all/writing/held"), json!({"send": false}));
+    for (m, p) in [("POST", "/linked/all/writing/hearts"), ("POST", "/linked/all/writing/log/5/undo"), ("POST", "/linked/all/keep/41"), ("DELETE", "/linked/all/keep/41"), ("DELETE", "/playlists/41?there=1"), ("DELETE", "/playlists/42"), ("GET", "/spotify/authorize?write=1"), ("GET", "/playlists?services=1"), ("GET", "/favourites?services=1")] {
+        said(m, p);
+    }
 }

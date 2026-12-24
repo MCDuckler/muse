@@ -19,6 +19,9 @@ pub enum Ask {
     DeleteFolder(i64, String),
     /// The equalizer's curve kept as a preset of this person's.
     EqPreset,
+    /// A playlist kept on Spotify as well (what it takes), or each its own again.
+    Keep(i64, String, wo_house::KeepPlan),
+    LetGo(i64, String),
 }
 
 pub struct Prompt {
@@ -50,6 +53,9 @@ pub enum PlOp {
     ClearCover(i64),
     /// The playlist on the service it comes from, in the browser.
     OpenThere(String),
+    /// Kept on Spotify as well, or not any more.
+    Keep(i64, String),
+    LetGo(i64, String),
 }
 
 /// The orders a playlist can be shown in: the house's name, the menu's words.
@@ -127,6 +133,8 @@ impl Shelves {
 impl WetOwl {
     /// The folders and the smart lists read (once; again after a change).
     pub fn want_shelves(&mut self, cx: &mut Context<Self>) {
+        // (a playlist's menu goes by what is linked)
+        self.want_services(cx);
         if self.shelves.asked {
             return;
         }
@@ -171,7 +179,12 @@ impl WetOwl {
             PlOp::RenameFolder(id, name) => (Ask::RenameFolder(id), name),
             PlOp::DeleteFolder(id, name) => (Ask::DeleteFolder(id, name), String::new()),
             PlOp::Menu(id, name, at) => {
-                let source = lock(&self.desk).library().playlists.iter().find(|p| p.id == id).and_then(|p| p.source.clone());
+                let (source, both_ways, plain) = {
+                    let d = lock(&self.desk);
+                    let p = d.library().playlists.iter().find(|p| p.id == id);
+                    (p.and_then(|p| p.source.clone()), p.is_some_and(|p| p.both_ways), p.is_some_and(|p| p.kind.as_deref() == Some("local")))
+                };
+                let sends = self.sends_there(cx);
                 let (folder, theirs, sort, custom, station) = {
                     let d = lock(&self.desk);
                     let p = d.library().playlists.iter().find(|p| p.id == id).cloned();
@@ -210,9 +223,23 @@ impl WetOwl {
                             if let Some(url) = s.url {
                                 items.push(Item::new(format!("Open on {}", s.label), PlDo(PlOp::OpenThere(url))));
                             }
-                            items.push(Item::new("Remove from Here…", PlDo(PlOp::Delete(id, name))));
+                            if s.born_here {
+                                items.push(Item::new(format!("Stop Keeping on {}…", s.label), PlDo(PlOp::LetGo(id, name.clone()))));
+                            }
+                            if both_ways {
+                                items.push(Item::new("Rename…", PlDo(PlOp::Rename(id, name.clone()))));
+                            }
+                            // (the liked songs are always there)
+                            if !s.liked {
+                                items.push(Item::new("Remove from Here…", PlDo(PlOp::Delete(id, name))));
+                            }
                         }
-                        None => items.extend([Item::new("Rename…", PlDo(PlOp::Rename(id, name.clone()))), Item::new("Delete Playlist…", PlDo(PlOp::Delete(id, name)))]),
+                        None => {
+                            if sends && plain {
+                                items.push(Item::new("Also Keep on Spotify…", PlDo(PlOp::Keep(id, name.clone()))));
+                            }
+                            items.extend([Item::new("Rename…", PlDo(PlOp::Rename(id, name.clone()))), Item::new("Delete Playlist…", PlDo(PlOp::Delete(id, name)))]);
+                        }
                     }
                 }
                 menu::open(window, at, items, cx);
@@ -228,6 +255,20 @@ impl WetOwl {
                 return;
             }
             PlOp::OpenThere(url) => return cx.open_url(&url),
+            PlOp::LetGo(id, name) => (Ask::LetGo(id, name), String::new()),
+            PlOp::Keep(id, name) => {
+                let Some(house) = lock(&self.desk).house_client() else { return };
+                let task = cx.background_executor().spawn(async move { house.keep_plan(id).map_err(|e| e.to_string()) });
+                cx.spawn_in(window, async move |this, cx| {
+                    let r = task.await;
+                    let _ = this.update_in(cx, |this, window, cx| match r {
+                        Ok(plan) => this.open_name_prompt(Ask::Keep(id, name, plan), "", window, cx),
+                        Err(e) => this.toast(format!("Could not ask: {e}")),
+                    });
+                })
+                .detach();
+                return;
+            }
             PlOp::Pin(id, on) => {
                 self.ask_house(cx, move |h| h.pin_playlist(id, on), |this, r| match r {
                     Ok(()) => this.shelves_changed(),
@@ -288,7 +329,7 @@ impl WetOwl {
         let field = cx.new(|cx| TextInput::new(text, hint, cx));
         cx.subscribe_in(&field, window, |this, _, ev: &InputEvent, _, cx| {
             if matches!(ev, InputEvent::Submit) {
-                this.pl_prompt_done(true, cx);
+                this.pl_prompt_done(true, false, cx);
             }
         })
         .detach();
@@ -298,7 +339,8 @@ impl WetOwl {
         cx.notify();
     }
 
-    fn pl_prompt_done(&mut self, ok: bool, cx: &mut Context<Self>) {
+    /// `there`: a playlist deleted on the service it is on as well.
+    fn pl_prompt_done(&mut self, ok: bool, there: bool, cx: &mut Context<Self>) {
         let Some(p) = self.pl_prompt.take() else { return };
         cx.notify();
         if !ok {
@@ -333,6 +375,21 @@ impl WetOwl {
                         });
                     }
                     Err(e) => this.toast(format!("Not renamed: {e}")),
+                });
+            }
+            Ask::Keep(id, name, _) => {
+                self.ask_house(cx, move |h| h.keep_there(id, true), move |this, r| match r {
+                    Ok(()) => this.toast(format!("“{name}” is on its way to Spotify")),
+                    Err(e) => this.toast(format!("Not kept there: {e}")),
+                });
+            }
+            Ask::LetGo(id, name) => {
+                self.ask_house(cx, move |h| h.keep_there(id, false), move |this, r| match r {
+                    Ok(()) => {
+                        refresh(this);
+                        this.toast(format!("“{name}” stays on Spotify as it is, and goes its own way"));
+                    }
+                    Err(e) => this.toast(format!("Not changed: {e}")),
                 });
             }
             Ask::EqPreset if !name.is_empty() => {
@@ -372,7 +429,7 @@ impl WetOwl {
                 });
             }
             Ask::Delete(id, name) => {
-                self.ask_house_cx(cx, move |h| h.delete_playlist(id), move |this, r, cx| match r {
+                self.ask_house_cx(cx, move |h| h.delete_playlist(id, there), move |this, r, cx| match r {
                     Ok(()) => {
                         refresh(this);
                         let it = |p: &Page| matches!(p, Page::Playlist { id: pid, .. } if *pid == id);
@@ -395,7 +452,9 @@ impl WetOwl {
 /// The sheet, over the window, while it asks.
 pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyElement> {
     let p = this.pl_prompt.as_ref()?;
+    let theirs = matches!(&p.ask, Ask::Delete(id, _) if lock(&this.desk).library().playlists.iter().any(|p| p.id == *id && p.source.is_some()));
     let (title, ok, danger) = match &p.ask {
+        Ask::Delete(_, name) if theirs => (format!("Remove “{name}” from here?"), "Remove", true),
         Ask::New => ("New Playlist".to_owned(), "Create", false),
         Ask::Rename(_) => ("Rename Playlist".to_owned(), "Rename", false),
         Ask::Delete(_, name) => (format!("Delete “{name}”?"), "Delete", true),
@@ -403,7 +462,12 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
         Ask::NewFolder(_) => ("New Folder".to_owned(), "Create", false),
         Ask::RenameFolder(_) => ("Rename Folder".to_owned(), "Rename", false),
         Ask::DeleteFolder(_, name) => (format!("Delete the folder “{name}”?"), "Delete", true),
+        Ask::Keep(_, name, _) => (format!("Keep “{name}” on Spotify too?"), "Keep There Too", false),
+        Ask::LetGo(_, name) => (format!("Stop keeping “{name}” on Spotify?"), "Stop", false),
     };
+    // one that can be changed over there can be deleted there too, if that is asked for
+    let there = matches!(&p.ask, Ask::Delete(id, _) if lock(&this.desk).library().playlists.iter().any(|p| p.id == *id && p.both_ways));
+    let said = |s: String| div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(s).into_any_element();
     let body = match &p.ask {
         Ask::Delete(id, _) => {
             let from = lock(&this.desk).library().playlists.iter().find(|p| p.id == *id).and_then(|p| p.source.as_ref().map(|s| s.label.clone()));
@@ -413,6 +477,13 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
             };
             div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(said).into_any_element()
         }
+        Ask::Keep(_, _, k) => said(format!(
+            "A private playlist is made there with its {}. {} known there already{}. Songs Spotify has not got stay here only. From then on a change on either side is made on both.",
+            crate::library::count(k.songs, "song"),
+            k.known,
+            if k.to_find > 0 { format!(", {} to be looked for", k.to_find) } else { String::new() },
+        )),
+        Ask::LetGo(..) => said("Both playlists stay as they are now. A change to one is no longer made to the other.".into()),
         Ask::DeleteFolder(..) => div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("Its playlists stay, out of any folder.").into_any_element(),
         _ => div().h(px(32.)).px(px(10.)).rounded(px(8.)).bg(rgb(pal().field_bg)).flex().items_center().child(p.field.clone()).into_any_element(),
     };
@@ -427,7 +498,7 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
             .flex()
             .items_center()
             .justify_center()
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.pl_prompt_done(false, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.pl_prompt_done(false, false, cx)))
             .child(
                 div()
                     .id("pl-sheet")
@@ -450,13 +521,16 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
                             .flex()
                             .justify_end()
                             .gap(px(8.))
-                            .child(capsule("pl-cancel").px(px(14.)).child(div().text_size(px(13.)).child("Cancel")).on_click(cx.listener(|this, _, _, cx| this.pl_prompt_done(false, cx))))
+                            .child(capsule("pl-cancel").px(px(14.)).child(div().text_size(px(13.)).child("Cancel")).on_click(cx.listener(|this, _, _, cx| this.pl_prompt_done(false, false, cx))))
+                            .when(there, |d| {
+                                d.child(capsule("pl-there").px(px(14.)).child(div().text_size(px(13.)).text_color(rgb(pal().danger)).child("Delete There Too")).on_click(cx.listener(|this, _, _, cx| this.pl_prompt_done(true, true, cx))))
+                            })
                             .child(
                                 capsule(SharedString::from("pl-ok"))
                                     .px(px(14.))
                                     .bg(rgb(if danger { pal().danger } else { pal().accent }))
                                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(0xffffff)).child(ok))
-                                    .on_click(cx.listener(|this, _, _, cx| this.pl_prompt_done(true, cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.pl_prompt_done(true, false, cx))),
                             ),
                     ),
             )

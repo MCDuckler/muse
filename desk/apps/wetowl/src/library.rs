@@ -144,7 +144,7 @@ pub struct Lib {
     /// The hearts: the records' ids, and the playlist that keeps them.
     pub favs: HashSet<i64>,
     pub fav_list: Option<i64>,
-    favs_asked: bool,
+    pub favs_asked: bool,
     pub albums: Paged<AlbumSummary>,
     pub artists: Paged<ArtistSummary>,
     pub shown: Shown,
@@ -295,11 +295,14 @@ impl WetOwl {
             self.lib.favs.remove(&id);
         }
         self.ask_house(cx, move |h| h.set_favourite(id, Some(on)), move |this, r| match r {
-            Ok(now) if now != on => {
-                if now {
+            Ok((now, there)) if (now || there) != on => {
+                if now || there {
                     this.lib.favs.insert(id);
                 } else {
                     this.lib.favs.remove(&id);
+                }
+                if there {
+                    this.toast("Still liked on Spotify: Services can let hearts go there too".to_string());
                 }
             }
             Err(e) => {
