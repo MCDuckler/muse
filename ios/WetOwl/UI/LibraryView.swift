@@ -73,6 +73,62 @@ struct PlaylistsTab: View {
     @State private var filter = ""
     @State private var creating = false
     @State private var newName = ""
+    /// Only what comes from this service ("here": made here; empty: everything).
+    @AppStorage("wo.playlistsFrom") private var from = ""
+    /// The one over there being opened.
+    @State private var opening: String?
+
+    /// A playlist here, or one on a service that was not opened here yet.
+    private enum Entry: Identifiable {
+        case here(Playlist)
+        case there(ListThere)
+        var id: String {
+            switch self {
+            case .here(let p): return "p\(p.id)"
+            case .there(let l): return l.id
+            }
+        }
+        var name: String {
+            switch self {
+            case .here(let p): return p.shownName
+            case .there(let l): return l.name
+            }
+        }
+        var count: Int {
+            switch self {
+            case .here(let p): return p.count
+            case .there(let l): return l.count ?? 0
+            }
+        }
+    }
+
+    /// The services something here or there comes from: their word and their name.
+    private var sources: [(key: String, label: String)] {
+        var out: [(key: String, label: String)] = []
+        let all = store.playlists.compactMap { $0.source.map { ($0.provider, $0.label) } } + store.there.map { ($0.provider, $0.label) }
+        for (k, l) in all where !out.contains(where: { $0.key == k }) { out.append((key: k, label: l)) }
+        return out
+    }
+
+    /// The filter, unless the service it names is gone (all shows again).
+    private var picked: String { from == "here" && !sources.isEmpty || sources.contains { $0.key == from } ? from : "" }
+
+    private var unopened: [ListThere] {
+        let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
+        return store.there.filter { (picked.isEmpty || $0.provider == picked) && (q.isEmpty || $0.name.lowercased().contains(q)) }
+    }
+
+    /// A shelf's lists, and those not opened yet among them. By when they were opened,
+    /// those never opened here come last.
+    private func entries(_ g: Shelf) -> [Entry] {
+        var out = g.lists.map(Entry.here) + g.there.map(Entry.there)
+        switch sort {
+        case "name": out.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        case "songs": out.sort { $0.count > $1.count }
+        default: break
+        }
+        return out
+    }
 
     private static let sorts: [(key: String, label: String)] = [
         ("opened", "Recently Opened"), ("name", "Name"), ("songs", "Most Songs"),
@@ -83,11 +139,15 @@ struct PlaylistsTab: View {
         let title: String
         let folder: PlaylistFolder?
         let lists: [Playlist]
+        var there: [ListThere] = []
     }
 
     private var ordered: [Playlist] {
         let q = filter.trimmingCharacters(in: .whitespaces).lowercased()
-        var out = store.playlists.filter { q.isEmpty || $0.shownName.lowercased().contains(q) }
+        let only = picked
+        var out = store.playlists.filter {
+            (q.isEmpty || $0.shownName.lowercased().contains(q)) && (only.isEmpty || ($0.source?.provider ?? "here") == only)
+        }
         switch sort {
         case "name": out.sort { $0.shownName.localizedCaseInsensitiveCompare($1.shownName) == .orderedAscending }
         case "songs": out.sort { $0.count > $1.count }
@@ -108,13 +168,13 @@ struct PlaylistsTab: View {
         let filed = { (p: Playlist) -> Int? in p.folderId.flatMap { folderIds.contains($0) ? $0 : nil } }
         var out = [Shelf(id: "pinned", title: "Pinned", folder: nil, lists: lists.filter { $0.pinned })]
         out.append(Shelf(id: "lists", title: "Playlists", folder: nil,
-                         lists: lists.filter { !$0.pinned && !$0.isStation && filed($0) == nil }))
+                         lists: lists.filter { !$0.pinned && !$0.isStation && filed($0) == nil }, there: unopened))
         for f in store.folders {
             out.append(Shelf(id: "f\(f.id)", title: f.name, folder: f, lists: lists.filter { !$0.pinned && filed($0) == f.id }))
         }
         out.append(Shelf(id: "stations", title: "Stations", folder: nil,
                          lists: lists.filter { !$0.pinned && $0.isStation && filed($0) == nil }))
-        return out.filter { !$0.lists.isEmpty || $0.folder != nil }
+        return out.filter { !$0.lists.isEmpty || !$0.there.isEmpty || $0.folder != nil }
     }
 
     private var smart: [SmartList] {
@@ -130,15 +190,20 @@ struct PlaylistsTab: View {
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if store.playlists.isEmpty && keptOnly.isEmpty {
+                if store.playlists.isEmpty && store.there.isEmpty && keptOnly.isEmpty {
                     emptyState.padding(.top, 40)
                 }
                 ForEach(groups) { g in
                     groupHead(g)
                     if covers {
-                        grid(g.lists)
+                        grid(entries(g))
                     } else {
-                        ForEach(g.lists) { p in row(p) }
+                        ForEach(entries(g)) { e in
+                            switch e {
+                            case .here(let p): row(p)
+                            case .there(let l): thereRow(l)
+                            }
+                        }
                     }
                 }
                 if !keptOnly.isEmpty {
@@ -190,8 +255,10 @@ struct PlaylistsTab: View {
         .navigationTitle("Playlists")
         .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "Filter")
         .refreshable {
+            try? await app.api.checkServices()
             await store.refreshPlaylists()
             await store.refreshShelves()
+            await store.refreshThere()
         }
         .task { if store.folders.isEmpty && store.smartLists.isEmpty { await store.refreshShelves() } }
         .toolbar {
@@ -203,6 +270,13 @@ struct PlaylistsTab: View {
                     Picker("View", selection: $covers) {
                         Label("Covers", systemImage: "square.grid.2x2").tag(true)
                         Label("Compact", systemImage: "list.bullet").tag(false)
+                    }
+                    if !sources.isEmpty {
+                        Picker("Source", selection: $from) {
+                            Text("From Everywhere").tag("")
+                            Text("Made Here").tag("here")
+                            ForEach(sources, id: \.key) { Text("From \($0.label)").tag($0.key) }
+                        }
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down.circle")
@@ -291,7 +365,7 @@ struct PlaylistsTab: View {
                     .padding(.bottom, 4)
             }
         } else {
-            head(g.title, count: g.lists.count)
+            head(g.title, count: g.lists.count + g.there.count)
         }
     }
 
@@ -305,33 +379,95 @@ struct PlaylistsTab: View {
         .contextMenu { PlaylistMenuItems(playlist: p, ask: ask) }
     }
 
-    private func grid(_ lists: [Playlist]) -> some View {
+    /// One on a service, not opened here yet: a tap makes it a playlist here.
+    private func thereRow(_ l: ListThere) -> some View {
+        Button { open(l) } label: {
+            HStack(spacing: 12) {
+                thereCover(l, size: 52, radius: 4)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(l.name).font(.system(size: 16, weight: .medium)).foregroundColor(Theme.text).lineLimit(1)
+                    Text(opening == l.id ? "Opening…" : l.subtitle)
+                        .font(.system(size: 13)).foregroundColor(Theme.muted).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(height: 64)
+            .padding(.horizontal, Theme.gutter)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func thereCard(_ l: ListThere, _ w: CGFloat) -> some View {
+        Button { open(l) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                thereCover(l, size: w, radius: 8)
+                Text(l.name).font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text).lineLimit(1)
+                Text(opening == l.id ? "Opening…" : l.subtitle)
+                    .font(.system(size: 12)).foregroundColor(Theme.muted).lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func thereCover(_ l: ListThere, size: CGFloat, radius: CGFloat) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Theme.raised)
+            if let u = app.api.remoteImage(l.image) {
+                CoverView(url: u, color: nil, size: size, radius: radius)
+            } else {
+                Image(systemName: "music.note.list").font(.system(size: size * 0.36)).foregroundColor(Theme.soft)
+            }
+        }
+        .frame(width: size, height: size)
+    }
+
+    private func open(_ l: ListThere) {
+        guard opening == nil else { return }
+        Haptics.tap()
+        opening = l.id
+        Task {
+            let id = await store.openThere(l)
+            opening = nil
+            if let id = id { app.go(.playlist(PlaylistRef(id: id, name: l.name))) }
+        }
+    }
+
+    private func grid(_ lists: [Entry]) -> some View {
         let w = floor((UIScreen.main.bounds.width - Theme.gutter * 2 - 12) / 2)
         return LazyVGrid(columns: [GridItem(.fixed(w), spacing: 12), GridItem(.fixed(w), spacing: 12)],
                          alignment: .leading, spacing: 16) {
-            ForEach(lists) { p in
-                NavigationLink(value: Route.playlist(PlaylistRef(id: p.id, name: p.shownName))) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        PlaylistCover(playlist: p, size: w, radius: 8)
-                        HStack(spacing: 4) {
-                            Text(p.shownName)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(Theme.text)
-                                .lineLimit(1)
-                            KeptBadge(playlistId: p.id)
-                        }
-                        Text(p.subtitle)
-                            .font(.system(size: 12))
-                            .foregroundColor(Theme.muted)
-                            .lineLimit(1)
-                    }
-                    .contentShape(Rectangle())
+            ForEach(lists) { e in
+                switch e {
+                case .there(let l): thereCard(l, w)
+                case .here(let p): card(p, w)
                 }
-                .buttonStyle(.plain)
-                .contextMenu { PlaylistMenuItems(playlist: p, ask: ask) }
             }
         }
         .padding(.horizontal, Theme.gutter)
+    }
+
+    private func card(_ p: Playlist, _ w: CGFloat) -> some View {
+        NavigationLink(value: Route.playlist(PlaylistRef(id: p.id, name: p.shownName))) {
+            VStack(alignment: .leading, spacing: 6) {
+                PlaylistCover(playlist: p, size: w, radius: 8)
+                HStack(spacing: 4) {
+                    Text(p.shownName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(Theme.text)
+                        .lineLimit(1)
+                    KeptBadge(playlistId: p.id)
+                }
+                Text(p.subtitle)
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.muted)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .contextMenu { PlaylistMenuItems(playlist: p, ask: ask) }
     }
 
     @ViewBuilder

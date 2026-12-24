@@ -1,0 +1,365 @@
+import Foundation
+
+/// Where a playlist comes from (`source` on /playlists): a linked service.
+struct ListSource: Decodable, Hashable {
+    var provider: String
+    var label: String
+    /// Whose it is over there.
+    var owner: String?
+    /// The service's own list of what this person likes.
+    var liked: Bool
+    var syncedAt: String?
+    /// Why it is not in step, when it is not.
+    var trouble: String?
+    var url: String?
+
+    enum CodingKeys: String, CodingKey { case provider, label, owner, liked, syncedAt, trouble, url }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        label = c.opt(String.self, .label) ?? provider.capitalized
+        owner = c.opt(String.self, .owner)
+        liked = c.opt(Bool.self, .liked) ?? false
+        syncedAt = c.opt(String.self, .syncedAt)
+        trouble = c.opt(String.self, .trouble)
+        url = c.opt(String.self, .url)
+    }
+
+    /// "Spotify · by Anna · read 5 min ago · 2 not here"
+    func line(missing: Int) -> String {
+        var parts = [label]
+        if let o = owner, !o.isEmpty, !liked, o != label { parts.append("by \(o)") }
+        if let t = trouble {
+            parts.append(t)
+        } else if let at = HouseTime.ago(syncedAt) {
+            parts.append("read \(at)")
+        }
+        if missing > 0 { parts.append("\(missing) not here") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// A song that is on a playlist and not here: its name, where it stands there, and why.
+struct MissingSong: Decodable, Hashable, Identifiable {
+    var pos: Int
+    var title: String
+    var artists: [String]
+    var reason: String
+
+    var id: Int { pos }
+    var artistLine: String { artists.joined(separator: ", ") }
+
+    enum CodingKeys: String, CodingKey { case pos, title, artists, reason }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pos = try c.decode(Int.self, forKey: .pos)
+        title = c.opt(String.self, .title) ?? "A song with no name"
+        artists = c.opt([String].self, .artists) ?? []
+        reason = c.opt(String.self, .reason) ?? "Not here"
+    }
+
+    /// Where the missing songs show among `shown` rows: in the list's own order each at its
+    /// place there (`pos` counts the whole list), in another order after the rest. A missing
+    /// one is `shown` + its index.
+    static func placed(shown: Int, missing: [Int], ownOrder: Bool) -> [Int] {
+        var out = Array(0..<shown)
+        for (k, pos) in missing.enumerated() {
+            out.insert(shown + k, at: ownOrder ? min(max(pos, 0), out.count) : out.count)
+        }
+        return out
+    }
+}
+
+/// What a missing song could be.
+struct SongGuess: Decodable, Hashable, Identifiable {
+    var videoId: String
+    var title: String
+    var artists: [String]
+    var album: String?
+    var durationMs: Int?
+
+    var id: String { videoId }
+
+    enum CodingKeys: String, CodingKey { case videoId, title, artists, album, durationMs }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        videoId = try c.decode(String.self, forKey: .videoId)
+        title = c.opt(String.self, .title) ?? "Untitled"
+        artists = c.opt([String].self, .artists) ?? []
+        album = c.opt(String.self, .album)
+        durationMs = c.opt(Int.self, .durationMs)
+    }
+}
+
+/// A playlist on a linked service that is not one here yet: it becomes one when opened.
+struct ListThere: Decodable, Hashable, Identifiable {
+    var provider: String
+    var remoteId: String
+    var name: String
+    var label: String
+    var owner: String?
+    var mine: Bool
+    var count: Int?
+    var image: String?
+
+    var id: String { "\(provider):\(remoteId)" }
+
+    enum CodingKeys: String, CodingKey { case provider, remoteId, name, label, owner, mine, count, image }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        remoteId = try c.decode(String.self, forKey: .remoteId)
+        name = c.opt(String.self, .name) ?? ""
+        label = c.opt(String.self, .label) ?? provider.capitalized
+        owner = c.opt(String.self, .owner)
+        mine = c.opt(Bool.self, .mine) ?? false
+        count = c.opt(Int.self, .count)
+        image = c.opt(String.self, .image)
+    }
+
+    var subtitle: String {
+        var parts: [String] = []
+        if let n = count { parts.append("\(n) song\(n == 1 ? "" : "s")") }
+        if let o = owner, !mine, o != label { parts.append(o) }
+        parts.append(label)
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// An artist this person follows, here or on a service.
+struct Follow: Decodable, Hashable {
+    struct Place: Decodable, Hashable {
+        var provider: String
+        var remoteId: String
+        /// A follow of the house's own, not one read from the service.
+        var here: Bool
+    }
+
+    var name: String
+    /// Followed on the house: its feed watches them.
+    var here: Bool
+    var on: [Place]
+
+    enum CodingKeys: String, CodingKey { case name, here, on }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        here = c.opt(Bool.self, .here) ?? false
+        on = c.opt(Lossy<Place>.self, .on)?.items ?? []
+    }
+
+    /// Two spellings of one name: case, spaces and marks set aside, as the house does.
+    static func same(_ a: String, _ b: String) -> Bool {
+        func fold(_ s: String) -> String { String(s.lowercased().filter { $0.isLetter || $0.isNumber }) }
+        let x = fold(a), y = fold(b)
+        return x.isEmpty || y.isEmpty ? a.lowercased() == b.lowercased() : x == y
+    }
+}
+
+/// A linked service, or one that could be, as /linked/all tells it.
+struct LinkedService: Decodable, Hashable, Identifiable {
+    var provider: String
+    var label: String
+    var linked: Bool
+    var name: String?
+    var listsHere: Int
+    var troubled: Int
+    var checkedAt: String?
+    var error: String?
+    /// How it is linked: `name`, `browser`, or a sign-in this app has no page for.
+    var signIn: String
+    var configured: Bool
+    var hint: String
+    /// The house keeps it in step by itself.
+    var keepsUp: Bool
+    var needsRelink: Bool
+    var endsAt: String?
+
+    var id: String { provider }
+
+    enum CodingKeys: String, CodingKey {
+        case provider, label, linked, name, listsHere, troubled, checkedAt, error, signIn, configured, hint
+        case keepsUp, needsRelink, endsAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        label = c.opt(String.self, .label) ?? provider.capitalized
+        linked = c.opt(Bool.self, .linked) ?? false
+        name = c.opt(String.self, .name)
+        listsHere = c.opt(Int.self, .listsHere) ?? 0
+        troubled = c.opt(Int.self, .troubled) ?? 0
+        checkedAt = c.opt(String.self, .checkedAt)
+        error = c.opt(String.self, .error)
+        signIn = c.opt(String.self, .signIn) ?? ""
+        configured = c.opt(Bool.self, .configured) ?? false
+        hint = c.opt(String.self, .hint) ?? ""
+        keepsUp = c.opt(Bool.self, .keepsUp) ?? false
+        needsRelink = c.opt(Bool.self, .needsRelink) ?? false
+        endsAt = c.opt(String.self, .endsAt)
+    }
+
+    /// The days its sign-in has left, once they are few.
+    var endsIn: Int? {
+        guard let d = HouseTime.date(endsAt) else { return nil }
+        let s = d.timeIntervalSinceNow
+        return s > 0 && s < 14 * 86_400 ? max(1, Int(s / 86_400)) : nil
+    }
+
+    /// How it goes in one line, and whether it wants something done.
+    var state: (line: String, wants: Bool) {
+        if needsRelink && endsIn == nil {
+            return ("Its sign-in ended, or does not allow all it should. Link it again.", true)
+        }
+        if let e = error { return (e, true) }
+        var parts: [String] = []
+        if let at = HouseTime.ago(checkedAt) {
+            parts.append("Checked \(at)")
+        } else {
+            parts.append(keepsUp ? "Not checked yet" : "Read when you add or update a playlist")
+        }
+        if listsHere > 0 { parts.append("\(listsHere) playlist\(listsHere == 1 ? "" : "s") here") }
+        if troubled > 0 { parts.append("\(troubled) could not be read") }
+        if let d = endsIn {
+            parts.append("sign-in ends in \(d) day\(d == 1 ? "" : "s")")
+            return (parts.joined(separator: " · "), true)
+        }
+        return (parts.joined(separator: " · "), false)
+    }
+}
+
+/// A playlist on a service the house does not keep up by itself, with its copy here.
+struct RemoteList: Decodable, Hashable, Identifiable {
+    struct Copy: Decodable, Hashable {
+        var playlistId: Int
+    }
+
+    var remoteId: String
+    var name: String
+    var count: Int?
+    var mirror: Copy?
+
+    var id: String { remoteId }
+
+    enum CodingKeys: String, CodingKey { case remoteId, name, count, mirror }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        remoteId = try c.decode(String.self, forKey: .remoteId)
+        name = c.opt(String.self, .name) ?? remoteId
+        count = c.opt(Int.self, .count)
+        mirror = c.opt(Copy.self, .mirror)
+    }
+}
+
+/// The house's moments: ISO 8601, with or without parts of a second.
+enum HouseTime {
+    static func date(_ iso: String?) -> Date? {
+        guard let s = iso else { return nil }
+        // (parts of a second as Python writes them, six digits, are more than the parser takes)
+        let whole = s.replacingOccurrences(of: "\\.[0-9]+", with: "", options: .regularExpression)
+        return ISO8601DateFormatter().date(from: whole)
+    }
+
+    static func ago(_ iso: String?) -> String? {
+        guard let d = date(iso) else { return nil }
+        let s = max(0, Int(-d.timeIntervalSinceNow))
+        switch s {
+        case 0..<120: return "just now"
+        case 120..<7200: return "\(s / 60) min ago"
+        case 7200..<172_800: return "\(s / 3600) hours ago"
+        default: return "\(s / 86_400) days ago"
+        }
+    }
+}
+
+/// `{"items": […]}`, a broken one left out.
+private struct Listed<T: Decodable>: Decodable {
+    var items: [T]
+    enum CodingKeys: String, CodingKey { case items }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        items = c.opt(Lossy<T>.self, .items)?.items ?? []
+    }
+}
+
+extension API {
+    private func list<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> [T] {
+        let v: Listed<T> = try await get(path, query: query)
+        return v.items
+    }
+
+    func linkedServices() async throws -> [LinkedService] { try await list("/linked/all") }
+
+    /// The house asked to look at the services now; it says `services_checked` when it has.
+    func checkServices() async throws { _ = try await data("POST", "/linked/all/check") }
+
+    func listsThere() async throws -> [ListThere] { try await list("/linked/all/lists") }
+
+    /// A playlist over there made one here: its id.
+    func openListThere(_ l: ListThere) async throws -> Int {
+        struct Opened: Decodable { var playlistId: Int }
+        let a: Opened = try await send("POST", "/linked/all/open", json: ["provider": l.provider, "remote_id": l.remoteId])
+        return a.playlistId
+    }
+
+    func follows() async throws -> [Follow] { try await list("/linked/all/follows") }
+
+    func follow(_ name: String) async throws { _ = try await data("POST", "/follows", json: ["name": name]) }
+
+    func unfollow(_ p: Follow.Place) async throws {
+        // (a Bandcamp follow's id is a page's address: its slashes and all in one piece)
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        let id = p.remoteId.addingPercentEncoding(withAllowedCharacters: allowed) ?? p.remoteId
+        _ = try await data("DELETE", "/follows/\(id)", query: ["provider": p.provider])
+    }
+
+    func guesses(playlist: Int, pos: Int) async throws -> [SongGuess] {
+        try await list("/spotify/playlists/\(playlist)/suggestions", query: ["pos": String(pos)])
+    }
+
+    /// The missing song at `pos` is this one: said once, kept for good.
+    func resolveMissing(playlist: Int, pos: Int, videoId: String) async throws {
+        _ = try await data("POST", "/spotify/playlists/\(playlist)/unmatched/\(pos)/resolve", json: ["video_id": videoId])
+    }
+
+    /// The page that links Spotify, for the browser.
+    func spotifySignIn() async throws -> URL {
+        struct Page: Decodable { var url: String }
+        let p: Page = try await get("/spotify/authorize")
+        guard let u = URL(string: p.url) else { throw APIError(status: -1, message: "Bad address") }
+        return u
+    }
+
+    func linkService(_ provider: String, handle: String) async throws {
+        _ = try await data("POST", "/linked/\(provider)", json: ["handle": handle], timeout: 60)
+    }
+
+    /// Spotify's playlists here stay as they are with `keep`, or go with it.
+    func unlinkService(_ provider: String, keep: Bool) async throws {
+        if provider == "spotify" {
+            _ = try await data("DELETE", "/spotify/account", query: ["lists": keep ? "keep" : "remove"])
+        } else {
+            _ = try await data("DELETE", "/linked/\(provider)")
+        }
+    }
+
+    func remoteLists(_ provider: String) async throws -> [RemoteList] { try await list("/linked/\(provider)/playlists") }
+
+    func takeList(_ provider: String, _ l: RemoteList) async throws {
+        _ = try await data("POST", "/linked/\(provider)/sync", json: ["remote_id": l.remoteId, "name": l.name])
+    }
+
+    /// A cover the house keeps, or a picture elsewhere.
+    func anyCover(_ url: String?, size: String) -> URL? {
+        guard let u = url, !u.isEmpty else { return nil }
+        return u.hasPrefix("/") ? self.url(u, ["size": size]) : remoteImage(u)
+    }
+}

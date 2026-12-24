@@ -18,11 +18,35 @@ struct PlaylistView: View {
     @State private var selecting = false
     @State private var picked: Set<String> = []
     @State private var suggested: [Track] = []
+    @State private var finding: MissingSong?
 
     struct PRow: Identifiable {
         let id: String
         let index: Int
         let track: Track
+    }
+
+    /// A row as it shows: a song, or one a service's list has and the house has not.
+    enum Line: Identifiable {
+        case song(PRow)
+        case missing(MissingSong)
+        var id: String {
+            switch self {
+            case .song(let r): return r.id
+            case .missing(let m): return "missing-\(m.pos)"
+            }
+        }
+    }
+
+    private var missing: [MissingSong] { playlist?.missing ?? [] }
+
+    private var lines: [Line] {
+        let songs = shown
+        let gone = missing
+        guard !gone.isEmpty, !selecting, filter.trimmingCharacters(in: .whitespaces).isEmpty else { return songs.map(Line.song) }
+        return MissingSong.placed(shown: songs.count, missing: gone.map(\.pos), ownOrder: playlist?.sort == "manual").map { i in
+            i < songs.count ? Line.song(songs[i]) : Line.missing(gone[i - songs.count])
+        }
     }
 
     private var shown: [PRow] {
@@ -37,7 +61,7 @@ struct PlaylistView: View {
     private var canEdit: Bool { playlist?.canEdit ?? false }
     /// Kept in its own order: rows can be dragged.
     private var canReorder: Bool {
-        canEdit && playlist?.sort == "manual" && filter.trimmingCharacters(in: .whitespaces).isEmpty && !selecting
+        canEdit && missing.isEmpty && playlist?.sort == "manual" && filter.trimmingCharacters(in: .whitespaces).isEmpty && !selecting
     }
     private var pickedTracks: [Track] { rows.filter { picked.contains($0.id) }.map(\.track) }
     /// Songs that would fit a list of one's own (not Favourites, not a station).
@@ -64,49 +88,17 @@ struct PlaylistView: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 0, leading: Theme.gutter, bottom: 0, trailing: Theme.gutter))
                 }
-            } else if rows.isEmpty {
+            } else if rows.isEmpty && missing.isEmpty {
                 EmptyNote(icon: "music.note", title: "No songs in here yet",
                           detail: canEdit ? "Add songs from any ⋯ menu." : nil)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
             }
-            ForEach(shown) { row in
-                Button {
-                    if selecting {
-                        if picked.contains(row.id) { picked.remove(row.id) } else { picked.insert(row.id) }
-                    } else {
-                        player.play(tracks, from: row.index, name: playlistName, stationId: playlist?.station?.id)
-                    }
-                } label: {
-                    HStack(spacing: 10) {
-                        if selecting {
-                            Image(systemName: picked.contains(row.id) ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 21))
-                                .foregroundColor(picked.contains(row.id) ? Theme.high : Theme.faint)
-                        }
-                        TrackRow(track: row.track, playing: player.current?.id == row.track.id,
-                                 dimmed: !player.isOffered(row.track)) {
-                            if !selecting { TrackMenu(track: row.track) }
-                        }
-                    }
+            ForEach(lines) { line in
+                switch line {
+                case .song(let row): songRow(row)
+                case .missing(let m): missingRow(m)
                 }
-                .buttonStyle(.plain)
-                .rowStyle()
-                .contextMenu { TrackMenuItems(track: row.track) }
-                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                    Button { player.add(row.track, next: true) } label: { Label("Next", systemImage: "text.insert") }
-                        .tint(Theme.blue)
-                }
-                .swipeActions(edge: .trailing, allowsFullSwipe: canEdit) {
-                    if canEdit {
-                        Button(role: .destructive) {
-                            Task { await store.remove([row.track.id], from: ref.id) }
-                        } label: { Label("Remove", systemImage: "minus.circle") }
-                    }
-                    Button { player.add(row.track, next: false) } label: { Label("Queue", systemImage: "text.append") }
-                        .tint(Theme.edge)
-                }
-                .moveDisabled(!canReorder)
             }
             .onMove { from, to in
                 guard canReorder, let f = from.first else { return }
@@ -191,6 +183,7 @@ struct PlaylistView: View {
             }
         }
         .playlistAsks(ask)
+        .sheet(item: $finding) { m in FindMissingSheet(playlistId: ref.id, song: m).models(app) }
         .onAppear { ask.onDeleted = { id in if id == ref.id { dismiss() } } }
         .task { await open() }
         .onChange(of: store.readyTick) { _ in
@@ -204,6 +197,79 @@ struct PlaylistView: View {
             // renamed, sorted, a new cover, a song's tags put right
             if let p = p { set(p) }
         }
+    }
+
+    private func songRow(_ row: PRow) -> some View {
+        Button {
+            if selecting {
+                if picked.contains(row.id) { picked.remove(row.id) } else { picked.insert(row.id) }
+            } else {
+                player.play(tracks, from: row.index, name: playlistName, stationId: playlist?.station?.id)
+            }
+        } label: {
+            HStack(spacing: 10) {
+                if selecting {
+                    Image(systemName: picked.contains(row.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 21))
+                        .foregroundColor(picked.contains(row.id) ? Theme.high : Theme.faint)
+                }
+                TrackRow(track: row.track, playing: player.current?.id == row.track.id,
+                         dimmed: !player.isOffered(row.track)) {
+                    if !selecting { TrackMenu(track: row.track) }
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .rowStyle()
+        .contextMenu { TrackMenuItems(track: row.track) }
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button { player.add(row.track, next: true) } label: { Label("Next", systemImage: "text.insert") }
+                .tint(Theme.blue)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: canEdit) {
+            if canEdit {
+                Button(role: .destructive) {
+                    Task { await store.remove([row.track.id], from: ref.id) }
+                } label: { Label("Remove", systemImage: "minus.circle") }
+            }
+            Button { player.add(row.track, next: false) } label: { Label("Queue", systemImage: "text.append") }
+                .tint(Theme.edge)
+        }
+        .moveDisabled(!canReorder)
+    }
+
+    /// A song that is not here: its name greyed, why, and a way to find it.
+    private func missingRow(_ m: MissingSong) -> some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .stroke(Theme.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .frame(width: Theme.rowCover, height: Theme.rowCover)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(m.title)
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundColor(Theme.muted)
+                    .lineLimit(1)
+                Text(m.artists.isEmpty ? m.reason : "\(m.artistLine) · \(m.reason)")
+                    .font(.system(size: 13))
+                    .foregroundColor(Theme.faint)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            // (only Spotify's are looked for by hand)
+            if playlist?.source?.provider == "spotify" {
+                Button("Find It") {
+                    Haptics.tap()
+                    finding = m
+                }
+                .buttonStyle(.borderless)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(Theme.blue)
+                .padding(.trailing, 10)
+            }
+        }
+        .frame(height: Theme.rowHeight)
+        .rowStyle()
+        .moveDisabled(true)
     }
 
     private var playlistName: String {
@@ -249,6 +315,12 @@ struct PlaylistView: View {
                         .font(.system(size: 13))
                         .foregroundColor(Theme.muted)
                         .lineLimit(2)
+                    if let s = playlist?.source {
+                        Text(s.line(missing: missing.count))
+                            .font(.system(size: 12))
+                            .foregroundColor(s.trouble == nil ? Theme.muted : Theme.warm)
+                            .lineLimit(3)
+                    }
                     if let k = offline.progress(ref.id) {
                         HStack(spacing: 4) {
                             Image(systemName: k.have >= k.want ? "arrow.down.circle.fill" : "arrow.down.circle")

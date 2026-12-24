@@ -19,6 +19,8 @@ enum Route: Hashable {
     case made(slug: String, name: String)
     /// Everything played lately.
     case recent
+    /// The linked services.
+    case services
 }
 
 /// Each tab's navigation, so anything (the player sheet, a menu) can open a page.
@@ -156,6 +158,11 @@ final class Live: ObservableObject {
             room?.handle(obj)
         case "devices":
             Task { await refreshDevices() }
+        case "services_checked":
+            Task { await store?.servicesChanged() }
+        case "mirror_done":
+            let list = int("playlist_id")
+            Task { await store?.mirrored(list) }
         default:
             break
         }

@@ -25,6 +25,12 @@ struct DemoTransport: Transport {
             body = ["key": "demo", "expires_at": 4_000_000_000] as [String: Any]
         case ("GET", "/playlists"):
             body = DemoData.playlists.map { $0.summary }
+        case ("GET", "/linked/all"):
+            body = ["items": DemoData.services]
+        case ("GET", "/linked/all/lists"):
+            body = ["items": DemoData.listsThere]
+        case ("GET", "/linked/all/follows"):
+            body = ["items": [["name": "Mira Holt", "here": true, "on": [["provider": "spotify", "remote_id": "s1", "here": false]]]]] as [String: Any]
         case ("GET", "/playlist-folders"):
             body = ["items": [["id": 1, "name": "Moods", "count": 2]]] as [String: Any]
         case ("GET", "/library/smart"):
@@ -171,6 +177,12 @@ enum DemoData {
              "sort": id == 2 ? "manual" : "added_desc", "last_opened_at": "2026-12-\(10 + id)T20:00:00Z"]
             // two of them filed in the demo's folder
             if id == 6 || id == 7 { d["folder_id"] = 1 }
+            if id == 8 {
+                d["source"] = ["provider": "spotify", "label": "Spotify", "owner": "Anna", "liked": false,
+                               "synced_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-900)),
+                               "url": "https://open.spotify.com/playlist/demo"] as [String: Any]
+                d["sort"] = "manual"
+            }
             return d
         }
     }
@@ -183,6 +195,7 @@ enum DemoData {
         List(id: 5, name: "Running 170", kind: "local", range: 8..<22),
         List(id: 6, name: "Kitchen disco", kind: "local", range: 1..<12),
         List(id: 7, name: "Bandcamp Fridays", kind: "local", range: 10..<24),
+        List(id: 8, name: "Road Trip North", kind: "local", range: 3..<16),
     ]
 
     static func playlist(_ id: Int) -> [String: Any] {
@@ -193,8 +206,29 @@ enum DemoData {
             t["pos"] = pos
             return t
         }
+        if id == 8 {
+            d["missing"] = [["pos": 2, "title": "Harbour Lights (Edit)", "artists": ["Halvard"], "reason": "Not found yet"],
+                            ["pos": 5, "title": "Slow Ferry", "artists": ["Mira Holt"], "reason": "Looking for this song…"]] as [[String: Any]]
+        }
         return d
     }
+
+    static var services: [[String: Any]] {
+        let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-900))
+        return [
+            ["provider": "spotify", "label": "Spotify", "linked": true, "name": "Chris", "lists_here": 4, "troubled": 1,
+             "checked_at": now, "sign_in": "browser", "configured": true, "hint": "", "keeps_up": true],
+            ["provider": "deezer", "label": "Deezer", "linked": true, "name": "chris", "lists_here": 2,
+             "sign_in": "name", "configured": true, "hint": "", "keeps_up": false],
+            ["provider": "soundcloud", "label": "SoundCloud", "linked": false, "sign_in": "name", "configured": true,
+             "hint": "Your profile's name or its link."],
+        ]
+    }
+
+    static let listsThere: [[String: Any]] = [
+        ["provider": "spotify", "remote_id": "r1", "name": "Winter Sun", "label": "Spotify", "mine": true, "count": 64],
+        ["provider": "spotify", "remote_id": "r2", "name": "Office Radio", "label": "Spotify", "owner": "Anna", "mine": false, "count": 212],
+    ]
 
     static var queueItems: [[String: Any]] {
         (2..<20).enumerated().map { pos, i -> [String: Any] in
@@ -472,6 +506,12 @@ enum DemoScreen {
         case "library", "playlist": app.tab = .library
         case "nowplaying", "queue", "lyrics": app.nowPlayingOpen = true
         case "settings": app.showSettings = true
+        case "services":
+            app.tab = .library
+            app.router.push(.services, on: .library)
+        case "missing":
+            app.tab = .library
+            app.router.push(.playlist(PlaylistRef(id: 8, name: "Road Trip North")), on: .library)
         case "artist": app.router.push(.artist("Mira Holt"), on: .home)
         case "album": app.router.push(.album(AlbumRef(name: "Demo Record 2", artist: nil, remoteId: nil)), on: .home)
         case "albums":

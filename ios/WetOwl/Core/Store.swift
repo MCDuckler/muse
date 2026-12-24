@@ -22,6 +22,12 @@ final class Store: ObservableObject {
     /// The lists the house made overnight, and the records that came in last.
     @Published private(set) var made: [MadeList] = []
     @Published private(set) var newAlbums: [AlbumSummary] = []
+    /// The playlists on the linked services that are not playlists here yet.
+    @Published private(set) var there: [ListThere] = []
+    /// Who this person follows, here or on a service; nil until it is known.
+    @Published private(set) var follows: [Follow]?
+    /// Moves on when the linked services changed.
+    @Published private(set) var servicesTick = 0
 
     private let api: API
     private var lastRefresh = Date.distantPast
@@ -50,7 +56,8 @@ final class Store: ObservableObject {
         async let e: Void = refreshHome()
         async let f: Void = refreshShelves()
         async let g: Void = refreshMade()
-        _ = await (a, b, c, d, e, f, g)
+        async let h: Void = refreshThere()
+        _ = await (a, b, c, d, e, f, g, h)
     }
 
     /// Fetch, decode off the main thread, keep the bytes for next time.
@@ -70,6 +77,61 @@ final class Store: ObservableObject {
         } catch {
             playlistsError = APIError.from(error).message
         }
+    }
+
+    // MARK: The linked services
+
+    func refreshThere() async {
+        if let l = try? await api.listsThere() { there = l }
+        if let f = try? await api.follows() { follows = f }
+    }
+
+    /// The house looked at the services, or one was linked or let go.
+    func servicesChanged() async {
+        servicesTick += 1
+        async let a: Void = refreshPlaylists()
+        async let b: Void = refreshThere()
+        _ = await (a, b)
+    }
+
+    /// One of a service's playlists was read again: the open copy with it.
+    func mirrored(_ id: Int?) async {
+        await servicesChanged()
+        if let id = id, details[id] != nil { _ = try? await refreshPlaylist(id) }
+    }
+
+    /// A playlist over there made one here, its songs listed at once.
+    func openThere(_ l: ListThere) async -> Int? {
+        do {
+            let id = try await api.openListThere(l)
+            there.removeAll { $0.id == l.id }
+            await refreshPlaylists()
+            return id
+        } catch {
+            AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+            return nil
+        }
+    }
+
+    func follow(of name: String) -> Follow? { follows?.first { Follow.same($0.name, name) } }
+
+    /// Followed here, or not any more. What is followed on a service stays so there.
+    func toggleFollow(_ name: String) async {
+        let now = follow(of: name)
+        do {
+            if let f = now, f.here {
+                for p in f.on where p.here { try await api.unfollow(p) }
+                if f.on.contains(where: { !$0.here }) {
+                    AppModel.shared.say("Still followed on a linked service")
+                }
+            } else {
+                try await api.follow(name)
+            }
+            Haptics.done()
+        } catch {
+            AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+        }
+        if let f = try? await api.follows() { follows = f }
     }
 
     func refreshQueues() async {
@@ -379,6 +441,8 @@ final class Store: ObservableObject {
         queues = []
         favourites = []
         favouritesPlaylistId = nil
+        there = []
+        follows = nil
         lastRefresh = .distantPast
     }
 }

@@ -59,7 +59,7 @@ struct SearchView: View {
 
     private var records: [Card] {
         var out = albums.map { a in
-            Card(id: "l\(a.id)", url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, title: a.name, subtitle: a.artist,
+            Card(id: "l\(a.id)", url: app.api.anyCover(a.coverUrl, size: "md"), title: a.name, subtitle: a.artist,
                  route: .album(AlbumRef(name: a.name, artist: a.artist, remoteId: nil)))
         }
         var had = Set(albums.map { "\($0.name)|\($0.artist)".lowercased() })
@@ -79,7 +79,7 @@ struct SearchView: View {
 
     private var people: [Card] {
         var out = artists.map { a in
-            Card(id: "l\(a.id)", url: a.coverUrl.flatMap { app.api.url($0, ["size": "md"]) }, title: a.name,
+            Card(id: "l\(a.id)", url: app.api.anyCover(a.coverUrl, size: "md"), title: a.name,
                  subtitle: "\(a.tracks) songs", route: .artist(a.name))
         }
         var had = Set(artists.map { $0.name.lowercased() })

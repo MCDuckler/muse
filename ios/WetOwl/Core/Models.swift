@@ -158,10 +158,14 @@ struct Playlist: Decodable, Identifiable, Hashable {
     var sort: String?
     /// A picture of its owner's rather than the drawn one.
     var customCover: Bool
+    /// The service it comes from, when it was not made here.
+    var source: ListSource?
+    /// The songs on it that are not here (one playlist sends them).
+    var missing: [MissingSong]
 
     enum CodingKeys: String, CodingKey {
         case id, name, kind, items, coverUrl, coverVersion, pinned, saved, ownerName, waiting, station, lastOpenedAt, editable
-        case folderId, sort, customCover
+        case folderId, sort, customCover, source, missing
     }
 
     init(from decoder: Decoder) throws {
@@ -191,6 +195,8 @@ struct Playlist: Decodable, Identifiable, Hashable {
         folderId = c.opt(Int.self, .folderId)
         sort = c.opt(String.self, .sort)
         customCover = c.opt(Bool.self, .customCover) ?? false
+        source = c.opt(ListSource.self, .source)
+        missing = c.opt(Lossy<MissingSong>.self, .missing)?.items ?? []
     }
 
     var isFavourites: Bool { kind == "favourites" }
@@ -207,6 +213,7 @@ struct Playlist: Decodable, Identifiable, Hashable {
         var parts = ["\(count) song\(count == 1 ? "" : "s")"]
         if isStation { parts.append("station") }
         if let o = ownerName, saved { parts.append(o) }
+        if let s = source { parts.append(s.label) }
         return parts.joined(separator: " · ")
     }
 }

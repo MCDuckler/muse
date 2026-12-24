@@ -100,6 +100,8 @@ final class AppModel: ObservableObject {
             _ = await (key, all, jam)
             if !demo {
                 live.start()
+                // what changed on the linked services: said on the live stream when it is known
+                try? await api.checkServices()
                 await live.refreshDevices()
                 await updates.check()
             }

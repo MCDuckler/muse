@@ -139,6 +139,13 @@ struct SettingsView: View {
                     .padding(.vertical, 6)
                 }
                 Section {
+                    NavigationLink("Services") { ServicesView() }
+                } header: {
+                    Text("Music elsewhere")
+                } footer: {
+                    Text("Spotify, Deezer, SoundCloud and others: their playlists in your library.")
+                }
+                Section {
                     Toggle("Autoplay", isOn: $player.autoplay)
                         .tint(Theme.ok)
                 } header: {

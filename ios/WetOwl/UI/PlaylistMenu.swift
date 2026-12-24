@@ -96,12 +96,19 @@ struct PlaylistMenuItems: View {
                     }
                 }
                 if !playlist.isFavourites {
-                    Button {
-                        ask.text = playlist.name
-                        ask.renaming = playlist
-                    } label: { Label("Rename…", systemImage: "pencil") }
+                    // (a service's list has the service's name)
+                    if let s = playlist.source {
+                        if let u = s.url.flatMap(URL.init(string:)) {
+                            Link(destination: u) { Label("Open on \(s.label)", systemImage: "arrow.up.forward.app") }
+                        }
+                    } else {
+                        Button {
+                            ask.text = playlist.name
+                            ask.renaming = playlist
+                        } label: { Label("Rename…", systemImage: "pencil") }
+                    }
                     Button(role: .destructive) { ask.deleting = playlist } label: {
-                        Label("Delete Playlist…", systemImage: "trash")
+                        Label(playlist.source == nil ? "Delete Playlist…" : "Remove from Here…", systemImage: "trash")
                     }
                 }
             }
@@ -149,6 +156,12 @@ struct PlaylistAskDialogs: ViewModifier {
         Binding(get: { ask[keyPath: kp] != nil }, set: { if !$0 { ask[keyPath: kp] = nil } })
     }
 
+    private var deleteQuestion: String {
+        let name = ask.deleting?.shownName ?? ""
+        if let s = ask.deleting?.source { return "Remove \(name)? It stays on \(s.label), and its songs stay in your library." }
+        return "Delete \(name)? The songs stay in your library."
+    }
+
     func body(content: Content) -> some View {
         content
             .alert("Rename", isPresented: binding(\.renaming)) {
@@ -160,9 +173,9 @@ struct PlaylistAskDialogs: ViewModifier {
                 }
                 Button("Cancel", role: .cancel) {}
             }
-            .confirmationDialog("Delete \(ask.deleting?.shownName ?? "")? The songs stay in your library.",
+            .confirmationDialog(deleteQuestion,
                                 isPresented: binding(\.deleting), titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
+                Button(ask.deleting?.source == nil ? "Delete" : "Remove", role: .destructive) {
                     guard let p = ask.deleting else { return }
                     Task {
                         if await store.delete(p.id) {

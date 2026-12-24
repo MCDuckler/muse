@@ -95,6 +95,7 @@ struct RouteView: View {
         case .found(let f): FoundListView(found: f)
         case let .made(slug, name): MadeListView(slug: slug, name: name)
         case .recent: RecentView()
+        case .services: ServicesView()
         }
     }
 }

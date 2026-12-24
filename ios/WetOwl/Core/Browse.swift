@@ -86,10 +86,12 @@ struct AlbumSummary: Decodable, Hashable, Identifiable {
     var year: Int?
     var coverUrl: String?
     var durationMs: Int?
+    /// The service it is saved on.
+    var savedOn: String?
 
     var id: String { artist + "\u{1}" + name }
 
-    enum CodingKeys: String, CodingKey { case name, artist, tracks, year, coverUrl, durationMs }
+    enum CodingKeys: String, CodingKey { case name, artist, tracks, year, coverUrl, durationMs, savedOn }
 
     init(name: String, artist: String, tracks: Int = 0, coverUrl: String? = nil) {
         self.name = name
@@ -106,6 +108,7 @@ struct AlbumSummary: Decodable, Hashable, Identifiable {
         year = c.opt(Int.self, .year)
         coverUrl = c.opt(String.self, .coverUrl)
         durationMs = c.opt(Int.self, .durationMs)
+        savedOn = c.opt(String.self, .savedOn)
     }
 }
 
@@ -114,10 +117,11 @@ struct ArtistSummary: Decodable, Hashable, Identifiable {
     var tracks: Int
     var albums: Int
     var coverUrl: String?
+    var following: Bool
 
     var id: String { name }
 
-    enum CodingKeys: String, CodingKey { case name, tracks, albums, coverUrl }
+    enum CodingKeys: String, CodingKey { case name, tracks, albums, coverUrl, following }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -125,6 +129,7 @@ struct ArtistSummary: Decodable, Hashable, Identifiable {
         tracks = c.opt(Int.self, .tracks) ?? 0
         albums = c.opt(Int.self, .albums) ?? 0
         coverUrl = c.opt(String.self, .coverUrl)
+        following = c.opt(Bool.self, .following) ?? false
     }
 }
 
@@ -361,15 +366,19 @@ extension API {
         return try await get("/library/albums/detail", query: q)
     }
 
-    func libraryArtists(offset: Int, q: String?) async throws -> Page<ArtistSummary> {
+    /// With those followed among them; `following`, only those.
+    func libraryArtists(offset: Int, q: String?, following: Bool = false) async throws -> Page<ArtistSummary> {
         var query = ["offset": String(offset), "limit": "200", "sort": "name"]
         if let q = q, !q.isEmpty { query["q"] = q }
+        query[following ? "following" : "services"] = "true"
         return try await get("/library/artists", query: query)
     }
 
-    func libraryAlbums(offset: Int, q: String?, sort: String) async throws -> Page<AlbumSummary> {
+    /// With `services`, those saved on a linked service among them; `saved`, only those.
+    func libraryAlbums(offset: Int, q: String?, sort: String, services: Bool = false, saved: Bool = false) async throws -> Page<AlbumSummary> {
         var query = ["offset": String(offset), "limit": "120", "sort": sort]
         if let q = q, !q.isEmpty { query["q"] = q }
+        if saved { query["saved"] = "true" } else if services { query["services"] = "true" }
         return try await get("/library/albums", query: query)
     }
 

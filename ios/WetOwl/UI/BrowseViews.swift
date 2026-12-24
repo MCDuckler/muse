@@ -5,6 +5,9 @@ import SwiftUI
 struct ArtistView: View {
     let name: String
     @EnvironmentObject private var app: AppModel
+    @EnvironmentObject private var store: Store
+    /// A follow on its way to the house.
+    @State private var following = false
     @EnvironmentObject private var player: Player
     @State private var detail: ArtistDetail?
     @State private var error: String?
@@ -159,6 +162,7 @@ struct ArtistView: View {
                     .font(.system(size: 13))
                     .foregroundColor(Theme.muted)
             }
+            if store.follows != nil { followButton }
             PlayShuffleRow(enabled: !songs.isEmpty) {
                 player.play(songs, name: detail?.artist.name ?? name)
             } shuffle: {
@@ -171,6 +175,27 @@ struct ArtistView: View {
             .padding(.top, 4)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var followButton: some View {
+        let on = store.follow(of: name) != nil
+        return Button {
+            Haptics.tap()
+            following = true
+            Task {
+                await store.toggleFollow(name)
+                following = false
+            }
+        } label: {
+            Label(on ? "Following" : "Follow", systemImage: on ? "checkmark" : "plus")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(on ? Theme.soft : Theme.ground)
+                .padding(.horizontal, 16)
+                .frame(height: 34)
+                .background(Capsule().fill(on ? Theme.raised : Theme.high))
+        }
+        .buttonStyle(.plain)
+        .disabled(following)
     }
 
     /// What Play plays: yours by them, or what was found where there is none.
@@ -517,19 +542,25 @@ struct ArtistsList: View {
     @StateObject private var pager = Pager<ArtistSummary>(fetch: { _ in Page<ArtistSummary>.empty })
     @State private var query = ""
     @State private var started = false
+    @AppStorage("wo.artistsFollowing") private var following = false
+
+    private func words(_ a: ArtistSummary) -> String {
+        guard a.tracks > 0 else { return "Following" }
+        return "\(a.tracks) song\(a.tracks == 1 ? "" : "s")" + (a.albums > 0 ? " · \(a.albums) record\(a.albums == 1 ? "" : "s")" : "")
+    }
 
     var body: some View {
         List {
             ForEach(pager.items) { a in
                 NavigationLink(value: Route.artist(a.name)) {
                     HStack(spacing: 12) {
-                        CoverView(url: a.coverUrl.flatMap { app.api.url($0, ["size": "sm"]) }, color: nil, size: 48, radius: 24)
+                        CoverView(url: app.api.anyCover(a.coverUrl, size: "sm"), color: nil, size: 48, radius: 24)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(a.name)
                                 .font(.system(size: 16, weight: .medium))
                                 .foregroundColor(Theme.text)
                                 .lineLimit(1)
-                            Text("\(a.tracks) song\(a.tracks == 1 ? "" : "s")" + (a.albums > 0 ? " · \(a.albums) record\(a.albums == 1 ? "" : "s")" : ""))
+                            Text(words(a))
                                 .font(.system(size: 13))
                                 .foregroundColor(Theme.muted)
                         }
@@ -542,20 +573,31 @@ struct ArtistsList: View {
                 .task { await pager.more(after: a) }
             }
             ListFooter(loading: pager.loading, empty: pager.items.isEmpty, error: pager.error,
-                       emptyText: query.isEmpty ? "No artists yet" : "No artist called that")
+                       emptyText: !query.isEmpty ? "No artist called that" : following ? "You follow nobody yet" : "No artists yet")
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(Theme.ground)
         .navigationTitle("Artists")
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find an artist")
-        .task(id: query) {
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Menu {
+                    Toggle("Following Only", isOn: $following)
+                } label: {
+                    Image(systemName: following ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                }
+                .accessibilityLabel("Which artists show")
+            }
+        }
+        .task(id: "\(query)|\(following)") {
             if started { try? await Task.sleep(nanoseconds: 300_000_000) }
             started = true
             guard !Task.isCancelled else { return }
             let api = app.api
             let q = query
-            pager.replaceFetch { offset in try await api.libraryArtists(offset: offset, q: q) }
+            let f = following
+            pager.replaceFetch { offset in try await api.libraryArtists(offset: offset, q: q, following: f) }
             await pager.reload()
         }
     }
@@ -567,6 +609,7 @@ struct AlbumsGrid: View {
     @State private var query = ""
     @State private var sort = "added"
     @State private var started = false
+    @AppStorage("wo.albumsSaved") private var saved = false
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
 
@@ -578,7 +621,7 @@ struct AlbumsGrid: View {
                     ForEach(pager.items) { a in
                         NavigationLink(value: Route.album(AlbumRef(name: a.name, artist: a.artist, remoteId: nil))) {
                             VStack(alignment: .leading, spacing: 4) {
-                                CoverView(url: a.coverUrl.flatMap { app.api.url($0, ["size": "lg"]) }, color: nil, size: side, radius: 6)
+                                CoverView(url: app.api.anyCover(a.coverUrl, size: "lg"), color: nil, size: side, radius: 6)
                                 Text(a.name)
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundColor(Theme.text)
@@ -611,19 +654,23 @@ struct AlbumsGrid: View {
                         Text("Artist").tag("artist")
                         Text("Year").tag("year")
                     }
+                    Toggle("Saved on a Service Only", isOn: $saved)
                 } label: {
                     Image(systemName: "arrow.up.arrow.down.circle")
                 }
             }
         }
-        .task(id: "\(query)|\(sort)") {
+        .task(id: "\(query)|\(sort)|\(saved)") {
             if started { try? await Task.sleep(nanoseconds: 300_000_000) }
             started = true
             guard !Task.isCancelled else { return }
             let api = app.api
             let q = query
             let s = sort
-            pager.replaceFetch { offset in try await api.libraryAlbums(offset: offset, q: q, sort: s) }
+            let only = saved
+            pager.replaceFetch { offset in
+                try await api.libraryAlbums(offset: offset, q: q, sort: s, services: true, saved: only)
+            }
             await pager.reload()
         }
     }

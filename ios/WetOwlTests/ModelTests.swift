@@ -6,6 +6,39 @@ final class ModelTests: XCTestCase {
         try API.decode(Data(json.utf8))
     }
 
+    func testAServicesListSaysWhereItIsFromAndWhatIsMissing() throws {
+        let p: Playlist = try decode("""
+        {"id": 2, "name": "Road", "kind": "spotify", "items": [],
+         "source": {"provider": "spotify", "label": "Spotify", "owner": "Anna", "liked": false,
+                    "synced_at": "2026-12-24T10:00:00.123456+00:00", "url": "https://open.spotify.com/playlist/x"},
+         "missing": [{"pos": 1, "title": "Gone", "artists": ["X"], "reason": "Not found"}, {"title": "no place"}]}
+        """)
+        XCTAssertEqual(p.source?.provider, "spotify")
+        XCTAssertNotNil(HouseTime.date(p.source?.syncedAt))
+        XCTAssertEqual(p.missing.map(\.pos), [1])
+        XCTAssertTrue(p.source!.line(missing: 1).hasPrefix("Spotify · by Anna · read "))
+        XCTAssertTrue(p.source!.line(missing: 1).hasSuffix("1 not here"))
+        let own: Playlist = try decode(#"{"id": 1, "name": "Mine", "kind": "local", "items": 3}"#)
+        XCTAssertNil(own.source)
+        XCTAssertTrue(own.missing.isEmpty)
+    }
+
+    func testMissingSongsStandAtTheirPlace() {
+        XCTAssertEqual(MissingSong.placed(shown: 3, missing: [1, 4], ownOrder: true), [0, 3, 1, 2, 4])
+        XCTAssertEqual(MissingSong.placed(shown: 2, missing: [0], ownOrder: false), [0, 1, 2])
+        XCTAssertEqual(MissingSong.placed(shown: 0, missing: [7], ownOrder: true), [0])
+    }
+
+    func testAServiceTellsHowItGoes() throws {
+        let s: LinkedService = try decode(#"{"provider": "spotify", "label": "Spotify", "linked": true, "lists_here": 1, "keeps_up": true}"#)
+        XCTAssertEqual(s.state.line, "Not checked yet · 1 playlist here")
+        XCTAssertFalse(s.state.wants)
+        let old: LinkedService = try decode(#"{"provider": "spotify", "linked": true, "needs_relink": true}"#)
+        XCTAssertTrue(old.state.wants)
+        XCTAssertTrue(Follow.same("Björk ", "björk"))
+        XCTAssertFalse(Follow.same("A", "B"))
+    }
+
     func testPlaylistListSendsACountAndOneSendsTheSongs() throws {
         let list: Lossy<Playlist> = try decode("""
         [{"id": 1, "name": "Favourites", "kind": "favourites", "items": 14022, "pinned": false},
