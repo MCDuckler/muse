@@ -117,3 +117,51 @@ fn the_diary_spotify_and_made_lists_as_the_routes_take_them() {
     let a = asked.lock().unwrap();
     assert_eq!((a[1].0.as_str(), a[1].1.as_str(), a[1].2.clone()), ("PUT", "/scrobbling/listenbrainz", json!({"token": "tok"})));
 }
+
+#[test]
+fn the_linked_services_are_asked_as_their_routes_take_it() {
+    let (server, asked) = fake(vec![
+        ("GET", "/linked/all/lists", json!({"items": [{"provider": "spotify", "remote_id": "37i", "name": "Late", "owner": "Me", "mine": true, "collaborative": false, "count": 12, "image": null, "label": "Spotify"}]})),
+        ("GET", "/linked/all/follows", json!({"items": [{"name": "Bicep", "image": null, "here": true, "on": [{"provider": "deezer", "remote_id": "9", "here": true}, {"provider": "spotify", "remote_id": "f1", "here": false}]}]})),
+        ("GET", "/linked/all", json!({"items": [{"provider": "spotify", "label": "Spotify", "linked": true, "name": "Me", "lists_here": 2, "troubled": 0, "checked_at": "2026-12-24T10:00:00+00:00", "error": null, "sign_in": "browser", "configured": true, "hint": "", "keeps_up": true, "needs_relink": false, "ends_at": null}]})),
+        ("POST", "/linked/all/open", json!({"playlist_id": 41})),
+        ("GET", "/playlists/41", json!({"id": 41, "name": "Late", "items": [track(1, "One")], "missing": [{"pos": 0, "remote_id": "x", "title": "Lost", "artists": ["A", "B"], "reason": "Nothing matched"}, {"pos": 2, "remote_id": null, "title": null, "artists": null, "reason": null}]})),
+        ("GET", "/playlists", json!([{"id": 41, "name": "Late", "source": {"provider": "spotify", "label": "Spotify", "owner": "Me", "remote_id": "37i", "liked": false, "synced_at": null, "trouble": null, "url": "https://open.spotify.com/playlist/37i"}}, {"id": 1, "name": "Mine", "source": null}])),
+        ("GET", "/spotify/playlists/41/suggestions", json!({"items": [{"video_id": "abc", "title": "Lost", "artists": ["A"], "album": null, "duration_ms": 1000, "confidence": 0.5}]})),
+        ("GET", "/library/albums", json!({"items": [{"name": "Homework", "artist": "Daft Punk", "tracks": 0, "year": 1997, "cover_track_id": null, "duration_ms": null, "saved_on": "spotify", "tracks_there": 16, "cover_url": "http://img"}], "total": 1})),
+        ("GET", "/library/artists", json!({"items": [{"name": "Bicep", "tracks": 0, "albums": 0, "cover_track_id": null, "cover_url": null, "following": true}], "total": 1})),
+    ]);
+    let h = House::new(Session { server, token: "t".into(), user: None });
+    let s = h.linked_services().unwrap();
+    assert!(s[0].linked && s[0].keeps_up && s[0].lists_here == 2);
+    let there = h.lists_there().unwrap();
+    assert_eq!((there[0].name.as_str(), there[0].count, there[0].mine), ("Late", Some(12), true));
+    assert_eq!(h.open_list_there("spotify", "37i").unwrap(), 41);
+    let p = h.playlist(41).unwrap();
+    assert_eq!((p.missing.len(), p.missing[0].artist().as_str(), p.missing[1].artist().as_str()), (2, "A, B", ""));
+    let lists = h.playlists().unwrap();
+    assert_eq!((lists[0].source.as_ref().map(|s| s.label.as_str()), lists[1].source.is_none()), (Some("Spotify"), true));
+    let f = h.follows().unwrap();
+    assert!(f[0].here && f[0].on[0].here && !f[0].on[1].here);
+    assert_eq!(h.guesses(41, 0).unwrap()[0].video_id, "abc");
+    use wo_house::Among;
+    assert_eq!(h.albums("", "name", 0, 10, Among::Theirs).unwrap().items[0].saved_on.as_deref(), Some("spotify"));
+    assert!(h.artists("", "name", 0, 10, Among::All).unwrap().items[0].following);
+    h.artists("", "name", 0, 10, Among::Here).unwrap();
+    h.check_services().unwrap();
+    h.follow("Bicep").unwrap();
+    h.unfollow("deezer", "9").unwrap();
+    h.resolve_missing(41, 0, "abc").unwrap();
+    h.unlink_spotify(true).unwrap();
+    let asked = asked.lock().unwrap();
+    let said = |m: &str, p: &str| asked.iter().find(|a| a.0 == m && a.1 == p).unwrap_or_else(|| panic!("{m} {p} was not asked: {asked:?}")).2.clone();
+    assert_eq!(said("POST", "/linked/all/open"), json!({"provider": "spotify", "remote_id": "37i"}));
+    assert_eq!(said("POST", "/follows"), json!({"name": "Bicep"}));
+    assert_eq!(said("POST", "/spotify/playlists/41/unmatched/0/resolve"), json!({"video_id": "abc"}));
+    said("POST", "/linked/all/check");
+    said("DELETE", "/follows/9?provider=deezer");
+    said("DELETE", "/spotify/account?lists=keep");
+    said("GET", "/library/albums?limit=10&offset=0&sort=name&saved=1");
+    said("GET", "/library/artists?limit=10&offset=0&sort=name&services=1");
+    said("GET", "/library/artists?limit=10&offset=0&sort=name");
+}

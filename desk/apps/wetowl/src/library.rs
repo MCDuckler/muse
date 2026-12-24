@@ -10,7 +10,7 @@ use lumen_ui::controls::{placeholder, symbol};
 use lumen_ui::{list, theme::*};
 use wo_deskcore::listens::Source;
 use wo_deskcore::{Audio, Loudness, Record, Snapshot, Tags};
-use wo_house::{AlbumSummary, ArtistSummary, House, Lyrics};
+use wo_house::{AlbumSummary, Among, ArtistSummary, House, Lyrics};
 
 use crate::made::Made;
 use crate::music::{cover, mmss};
@@ -118,6 +118,9 @@ pub struct Shown {
     pub artists_kept: bool,
     /// Only the artists with an album of their own.
     pub with_albums: bool,
+    /// Only the albums saved on a linked service; only the artists followed.
+    pub saved: bool,
+    pub following: bool,
     /// The albums as a list, the artists as a grid (not the other way round).
     pub albums_list: bool,
     pub artists_grid: bool,
@@ -132,9 +135,8 @@ pub struct Lib {
     pub made_kept: HashMap<String, i64>,
     /// When what was played lately and what came in were last asked, and the made lists.
     asked_at: [Option<Instant>; 2],
-    /// The listening diary and the Spotify link, for the settings.
+    /// The listening diary, for the settings.
     pub diary: Load<wo_house::Diary>,
-    pub spotify: Load<wo_house::SpotifyLink>,
     pub diary_field: Option<gpui::Entity<lumen_ui::input::TextInput>>,
     pub recent: Load<Vec<Record>>,
     /// The albums that came in last (for Home).
@@ -174,7 +176,6 @@ impl Lib {
             made_kept: HashMap::new(),
             asked_at: [None; 2],
             diary: Load::Idle,
-            spotify: Load::Idle,
             diary_field: None,
             recent: Load::Idle,
             new_albums: Load::Idle,
@@ -188,6 +189,8 @@ impl Lib {
                 albums_kept: on("albums_kept"),
                 artists_kept: on("artists_kept"),
                 with_albums: on("artists_with_albums"),
+                saved: on("albums_saved"),
+                following: on("artists_following"),
                 albums_list: crate::prefs::word("albums_view").as_deref() == Some("list"),
                 artists_grid: crate::prefs::word("artists_view").as_deref() == Some("grid"),
             },
@@ -326,7 +329,7 @@ impl WetOwl {
         }
         if due(self.lib.asked_at[0], 60) && self.ask_house(cx, |h| h.history(), |this, r| put(&mut this.lib.recent, r.map(|t| t.iter().map(Record::from_house).collect()))) {
             self.lib.asked_at[0] = Some(Instant::now());
-            self.ask_house(cx, |h| h.albums("", "added", 0, 120), |this, r| put(&mut this.lib.new_albums, r.map(|l| newest(l.items, 14))));
+            self.ask_house(cx, |h| h.albums("", "added", 0, 120, Among::Here), |this, r| put(&mut this.lib.new_albums, r.map(|l| newest(l.items, 14))));
         }
         if due(self.lib.asked_at[1], 3 * 3600) && self.ask_house(cx, |h| h.home(), |this, r| put(&mut this.lib.home, r.map(|l| Rc::new(l.iter().map(|s| Rc::new(Made::of_section(s))).collect())))) {
             self.lib.asked_at[1] = Some(Instant::now());
@@ -359,7 +362,8 @@ impl WetOwl {
         }
         // (looked for by name, a single is an answer too)
         let singles = self.lib.shown.singles || !q.is_empty();
-        if self.ask_house(cx, move |h| h.albums(&q, sort, off, 240), move |this, r| this.lib.albums.take(turn, r, |a| singles || a.tracks > 1)) {
+        let which = if self.lib.shown.saved { Among::Theirs } else { Among::All };
+        if self.ask_house(cx, move |h| h.albums(&q, sort, off, 240, which), move |this, r| this.lib.albums.take(turn, r, |a| singles || a.tracks > 1 || a.saved_on.is_some())) {
             self.lib.albums.busy = true;
         }
     }
@@ -381,7 +385,8 @@ impl WetOwl {
             }
             return p.take(turn, Ok(wo_house::Listing { total: Some(all.len() as i64), items: all }), |a| !only || a.albums > 0);
         }
-        if self.ask_house(cx, move |h| h.artists(&q, sort, off, 300), move |this, r| this.lib.artists.take(turn, r, |a| !only || a.albums > 0)) {
+        let which = if self.lib.shown.following { Among::Theirs } else { Among::All };
+        if self.ask_house(cx, move |h| h.artists(&q, sort, off, 300, which), move |this, r| this.lib.artists.take(turn, r, |a| !only || a.albums > 0 || a.following)) {
             self.lib.artists.busy = true;
         }
     }
@@ -553,8 +558,21 @@ pub(crate) fn album_card(this: &mut WetOwl, id: &str, i: usize, a: &AlbumSummary
         Some(y) => format!("{} · {y}", a.artist),
         None => a.artist.clone(),
     };
+    // saved elsewhere, none of it here: nothing to play or to do with it but open it
+    if a.tracks == 0 {
+        let page = Page::Album { name: a.name.clone(), artist: a.artist.clone() };
+        return card(SharedString::from(format!("{id}-{i}")), art, a.name.clone(), sub, w).on_click(cx.listener(move |this, _, _, cx| this.set_page(page.clone(), cx))).into_any_element();
+    }
     let page = Page::Album { name: a.name.clone(), artist: a.artist.clone() };
     crate::places::place_card(format!("{id}-{i}").into(), art, page, a.cover_track_id, sub, w, false, cx)
+}
+
+/// "12 songs", "Following" of one with none here.
+fn artist_word(a: &ArtistSummary) -> String {
+    match a.tracks {
+        0 => "Following".into(),
+        n => count(n, "song"),
+    }
 }
 
 /// An artist as a card, round.
@@ -564,7 +582,7 @@ pub(crate) fn artist_card(this: &mut WetOwl, id: &str, i: usize, a: &ArtistSumma
         (None, Some(u)) => this.url_cover(Some(u), side, side / 2.),
         (id, _) => this.id_cover(id, side, side / 2.),
     };
-    crate::places::place_card(format!("{id}-{i}").into(), art, Page::Artist { name: a.name.clone() }, a.cover_track_id, count(a.tracks, "song"), w, true, cx)
+    crate::places::place_card(format!("{id}-{i}").into(), art, Page::Artist { name: a.name.clone() }, a.cover_track_id, artist_word(a), w, true, cx)
 }
 
 /// A row of cards `w` wide each that scrolls sideways, under its title.
@@ -729,6 +747,8 @@ fn card_grid(this: &mut WetOwl, id: &'static str, n: usize, more: fn(&mut WetOwl
 struct Line {
     page: Page,
     cover: Option<i64>,
+    /// Its picture elsewhere, with no cover here.
+    url: Option<String>,
     by: String,
     end: String,
 }
@@ -748,7 +768,11 @@ fn line_list(this: &mut WetOwl, id: &'static str, n: usize, more: fn(&mut WetOwl
             for i in range {
                 let Some(l) = line(this, i) else { continue };
                 let round = matches!(l.page, Page::Artist { .. });
-                let art = this.id_cover(l.cover, 32., if round { 16. } else { 5. });
+                let r = if round { 16. } else { 5. };
+                let art = match (l.cover, l.url.as_deref()) {
+                    (None, Some(u)) => this.url_cover(Some(u), 32., r),
+                    (id, _) => this.id_cover(id, 32., r),
+                };
                 let to = l.page.clone();
                 out.push(
                     list::glide_row(&g, i, false, active, false)
@@ -809,7 +833,7 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
     let field = this.filter_field(cx);
     let bar = crate::mylib::bar(this, said, window, cx)
         .child(field)
-        .child(sort_button("albums", &ALBUM_SORTS, this.lib.albums.sort, vec![("singles", "Show One-Song Albums", show.singles), ("kept", "Downloaded Only", show.albums_kept)]))
+        .child(sort_button("albums", &ALBUM_SORTS, this.lib.albums.sort, vec![("singles", "Show One-Song Albums", show.singles), ("saved", "Saved on a Service Only", show.saved), ("kept", "Downloaded Only", show.albums_kept)]))
         .child(
             lumen_ui::controls::segmented("albums-view", &["view-grid", "view-list", "media-optical"], view, move |i, _, cx| {
                 me.update(cx, |this, cx| {
@@ -831,11 +855,12 @@ pub fn albums(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) 
     } else if view == 1 {
         line_list(this, "albums-list", n, WetOwl::more_albums, |this, i| {
             let a = this.lib.albums.items.get(i)?;
+            let songs = if a.tracks > 0 { count(a.tracks, "song") } else { "Saved, not here yet".into() };
             let end = match a.year {
-                Some(y) => format!("{y} · {}", count(a.tracks, "song")),
-                None => count(a.tracks, "song"),
+                Some(y) => format!("{y} · {songs}"),
+                None => songs,
             };
-            Some(Line { page: Page::Album { name: a.name.clone(), artist: a.artist.clone() }, cover: a.cover_track_id, by: a.artist.clone(), end })
+            Some(Line { page: Page::Album { name: a.name.clone(), artist: a.artist.clone() }, cover: a.cover_track_id, url: a.cover_url.clone(), by: a.artist.clone(), end })
         }, cx)
     } else {
         card_grid(this, "albums-grid", n, WetOwl::more_albums, |this, i, w, cx| {
@@ -869,7 +894,7 @@ pub fn artists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>)
     let field = this.filter_field(cx);
     let bar = crate::mylib::bar(this, said, window, cx)
         .child(field)
-        .child(sort_button("artists", &ARTIST_SORTS, this.lib.artists.sort, vec![("with-albums", "With Albums Only", show.with_albums), ("kept", "Downloaded Only", show.artists_kept)]))
+        .child(sort_button("artists", &ARTIST_SORTS, this.lib.artists.sort, vec![("with-albums", "With Albums Only", show.with_albums), ("following", "Following Only", show.following), ("kept", "Downloaded Only", show.artists_kept)]))
         .child(
             lumen_ui::controls::segmented("artists-view", &["view-grid", "view-list"], usize::from(!show.artists_grid), move |i, _, cx| {
                 me.update(cx, |this, cx| {
@@ -893,8 +918,8 @@ pub fn artists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>)
     } else {
         line_list(this, "artists-list", n, WetOwl::more_artists, |this, i| {
             let a = this.lib.artists.items.get(i)?;
-            let end = format!("{}{}", count(a.tracks, "song"), if a.albums > 0 { format!(" · {}", count(a.albums, "album")) } else { String::new() });
-            Some(Line { page: Page::Artist { name: a.name.clone() }, cover: a.cover_track_id, by: String::new(), end })
+            let end = format!("{}{}", artist_word(a), if a.albums > 0 { format!(" · {}", count(a.albums, "album")) } else { String::new() });
+            Some(Line { page: Page::Artist { name: a.name.clone() }, cover: a.cover_track_id, url: a.cover_url.clone(), by: String::new(), end })
         }, cx)
     };
     div().size_full().flex().flex_col().child(bar).child(body).into_any_element()
@@ -924,6 +949,23 @@ pub struct SortPick {
     pub key: &'static str,
 }
 
+impl Lib {
+    /// What is saved and followed on the services changed: read anew, unless `page` shows it.
+    pub fn services_changed(&mut self, page: &Page) {
+        if *page != Page::Albums {
+            self.albums.restart();
+        }
+        if *page != Page::Artists {
+            self.artists.restart();
+        }
+    }
+
+    /// An album listed for being saved on a service, none of its songs here: its picture.
+    pub fn only_saved(&self, name: &str, artist: &str) -> Option<Option<String>> {
+        self.albums.items.iter().find(|a| a.tracks == 0 && a.name == name && a.artist == artist).map(|a| a.cover_url.clone())
+    }
+}
+
 impl WetOwl {
     /// The albums in the order `key`, from the top.
     pub fn sort_albums(&mut self, key: &'static str) {
@@ -942,12 +984,27 @@ impl WetOwl {
         };
         let show = &mut self.lib.shown;
         match (a.what, a.key) {
-            ("albums", "singles" | "kept") => {
-                if a.key == "kept" { turn(&mut show.albums_kept, "albums_kept") } else { turn(&mut show.singles, "albums_singles") }
+            ("albums", "singles" | "kept" | "saved") => {
+                match a.key {
+                    "kept" => turn(&mut show.albums_kept, "albums_kept"),
+                    "saved" => turn(&mut show.saved, "albums_saved"),
+                    _ => turn(&mut show.singles, "albums_singles"),
+                }
+                // (what is downloaded is read off this computer, which knows of no service)
+                if show.albums_kept && show.saved {
+                    if a.key == "kept" { turn(&mut show.saved, "albums_saved") } else { turn(&mut show.albums_kept, "albums_kept") }
+                }
                 self.lib.albums.restart();
             }
-            ("artists", "with-albums" | "kept") => {
-                if a.key == "kept" { turn(&mut show.artists_kept, "artists_kept") } else { turn(&mut show.with_albums, "artists_with_albums") }
+            ("artists", "with-albums" | "kept" | "following") => {
+                match a.key {
+                    "kept" => turn(&mut show.artists_kept, "artists_kept"),
+                    "following" => turn(&mut show.following, "artists_following"),
+                    _ => turn(&mut show.with_albums, "artists_with_albums"),
+                }
+                if show.artists_kept && show.following {
+                    if a.key == "kept" { turn(&mut show.following, "artists_following") } else { turn(&mut show.artists_kept, "artists_kept") }
+                }
                 self.lib.artists.restart();
             }
             ("albums", key) => self.sort_albums(key),
@@ -955,6 +1012,11 @@ impl WetOwl {
                 self.lib.artists.sort = key;
                 self.lib.artists.restart();
                 crate::prefs::set_word("artists_sort", key);
+            }
+            // (picked again: every source shows)
+            ("playlists", key) if key.starts_with("from:") => {
+                let now = crate::prefs::word("playlists_from");
+                crate::prefs::set_word("playlists_from", if now.as_deref() == Some(key) { "" } else { key });
             }
             ("playlists", key) => crate::prefs::set_word("playlists_sort", key),
             _ => return,
@@ -1033,6 +1095,20 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
         Page::Artist { name } => Some(("artist", None, None, Some(name.clone()))),
         _ => None,
     };
+    let follow = match &page {
+        Page::Artist { name } => {
+            let name = name.clone();
+            this.follow_of(&name, cx).map(|f| {
+                // (followed only over there: shown, and followed here too when pressed)
+                let there = f.as_ref().filter(|f| !f.here).map(|_| "Followed on a linked service. Follow here too for new releases");
+                let word = if f.as_ref().is_some_and(|f| f.here) || there.is_some() { "Following" } else { "Follow" };
+                big_button("d-follow", if word == "Follow" { "list-add" } else { "object-select" }, word, false)
+                    .when_some(there, |d, t| d.tooltip(lumen_ui::controls::tip(t)))
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_follow(name.clone(), f.clone(), cx)))
+            })
+        }
+        _ => None,
+    };
     let head = div()
         .flex()
         .items_end()
@@ -1060,6 +1136,7 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
                         .when_some(station, |d, (kind, track, album, artist)| {
                             d.child(big_button("d-station", "radio", "Station", false).on_click(cx.listener(move |this, _, _, cx| this.start_station(kind, track, album.clone(), artist.clone(), cx))))
                         })
+                        .children(follow)
                         .when_some(found.clone(), |d, f| d.child(big_button("d-take", "list-add", "Add to Playlists", false).on_click(cx.listener(move |this, _, _, cx| this.take_found(f.clone(), cx)))))
                         .when(found.is_none(), |d| d.child({
                             let r3 = recs.clone();
@@ -1075,7 +1152,7 @@ pub fn detail(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut 
         _ => None,
     };
     let rows = track_rows(this, snap, "detail", &title, &recs, !matches!(page, Page::Album { .. }) && found.as_ref().is_none_or(|f| f.kind != "album"), window, cx);
-    let your_songs = more.is_some().then(|| div().px(px(28.)).pb(px(6.)).child(h2(if own == recs.len() { "Your Songs" } else { "Songs" })));
+    let your_songs = (more.is_some() && !recs.is_empty()).then(|| div().px(px(28.)).pb(px(6.)).child(h2(if own == recs.len() { "Your Songs" } else { "Songs" })));
     div()
         .id("detail")
         .size_full()
@@ -1250,7 +1327,8 @@ pub fn track_rows_why(this: &mut WetOwl, snap: &Snapshot, key: &'static str, nam
                     this.lib_sel = Some((key, i));
                     this.record_menu(r2.clone(), None, e.position, window, cx)
                 }))
-                .on_hover(cx.listener(move |this, on: &bool, _, cx| this.rest_on(&rh, *on, cx)))
+                // (on a layer of its own: the row's hover is the glide's)
+                .child(div().id(("rest", i)).absolute().inset_0().on_hover(cx.listener(move |this, on: &bool, _, cx| this.rest_on(&rh, *on, cx))))
                 .on_click(cx.listener(move |this, e: &ClickEvent, _, cx| {
                     this.lib_sel = Some((key, i));
                     if e.click_count() >= 2 {

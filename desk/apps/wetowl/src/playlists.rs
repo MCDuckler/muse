@@ -48,6 +48,8 @@ pub enum PlOp {
     Cover(i64),
     /// The drawn cover back.
     ClearCover(i64),
+    /// The playlist on the service it comes from, in the browser.
+    OpenThere(String),
 }
 
 /// The orders a playlist can be shown in: the house's name, the menu's words.
@@ -169,6 +171,7 @@ impl WetOwl {
             PlOp::RenameFolder(id, name) => (Ask::RenameFolder(id), name),
             PlOp::DeleteFolder(id, name) => (Ask::DeleteFolder(id, name), String::new()),
             PlOp::Menu(id, name, at) => {
+                let source = lock(&self.desk).library().playlists.iter().find(|p| p.id == id).and_then(|p| p.source.clone());
                 let (folder, theirs, sort, custom, station) = {
                     let d = lock(&self.desk);
                     let p = d.library().playlists.iter().find(|p| p.id == id).cloned();
@@ -200,7 +203,17 @@ impl WetOwl {
                             items.push(Item::new("Use the Drawn Cover", PlDo(PlOp::ClearCover(id))));
                         }
                     }
-                    items.extend([Item::Separator, Item::new("Rename…", PlDo(PlOp::Rename(id, name.clone()))), Item::new("Delete Playlist…", PlDo(PlOp::Delete(id, name)))]);
+                    items.push(Item::Separator);
+                    match source {
+                        // (its name is the service's; without it here it is one not opened)
+                        Some(s) => {
+                            if let Some(url) = s.url {
+                                items.push(Item::new(format!("Open on {}", s.label), PlDo(PlOp::OpenThere(url))));
+                            }
+                            items.push(Item::new("Remove from Here…", PlDo(PlOp::Delete(id, name))));
+                        }
+                        None => items.extend([Item::new("Rename…", PlDo(PlOp::Rename(id, name.clone()))), Item::new("Delete Playlist…", PlDo(PlOp::Delete(id, name)))]),
+                    }
                 }
                 menu::open(window, at, items, cx);
                 return;
@@ -214,6 +227,7 @@ impl WetOwl {
                 menu::open(window, at, vec![Item::new("New Playlist…", PlDo(PlOp::New)), Item::new("New Folder…", PlDo(PlOp::NewFolder(None)))], cx);
                 return;
             }
+            PlOp::OpenThere(url) => return cx.open_url(&url),
             PlOp::Pin(id, on) => {
                 self.ask_house(cx, move |h| h.pin_playlist(id, on), |this, r| match r {
                     Ok(()) => this.shelves_changed(),
@@ -391,7 +405,14 @@ pub fn prompt_view(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
         Ask::DeleteFolder(_, name) => (format!("Delete the folder “{name}”?"), "Delete", true),
     };
     let body = match &p.ask {
-        Ask::Delete(..) => div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("The playlist goes from the house; its songs stay.").into_any_element(),
+        Ask::Delete(id, _) => {
+            let from = lock(&this.desk).library().playlists.iter().find(|p| p.id == *id).and_then(|p| p.source.as_ref().map(|s| s.label.clone()));
+            let said = match from {
+                Some(s) => format!("It stays on {s}, and its songs stay in your library."),
+                None => "The playlist goes from the house; its songs stay.".into(),
+            };
+            div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(said).into_any_element()
+        }
         Ask::DeleteFolder(..) => div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child("Its playlists stay, out of any folder.").into_any_element(),
         _ => div().h(px(32.)).px(px(10.)).rounded(px(8.)).bg(rgb(pal().field_bg)).flex().items_center().child(p.field.clone()).into_any_element(),
     };

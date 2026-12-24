@@ -628,6 +628,8 @@ impl Render for WetOwl {
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::on_track_do))
             .on_action(cx.listener(Self::on_queue_do))
+            .on_action(cx.listener(Self::on_take_guess))
+            .on_action(cx.listener(Self::on_look_for))
             .on_action(cx.listener(Self::on_sel_do))
             .on_action(cx.listener(Self::on_sleep_do))
             .on_action(cx.listener(Self::on_dl_cap))

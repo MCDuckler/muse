@@ -445,6 +445,160 @@ pub struct PlaylistSummary {
     /// When this person last opened it, on any of their devices (ISO 8601).
     #[serde(default)]
     pub last_opened_at: Option<String>,
+    /// The service it comes from, when it was not made here.
+    #[serde(default)]
+    pub source: Option<ListSource>,
+}
+
+/// Where a playlist comes from (`source` on /playlists).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ListSource {
+    pub provider: String,
+    #[serde(default)]
+    pub label: String,
+    /// Whose it is over there.
+    #[serde(default)]
+    pub owner: Option<String>,
+    /// The service's own list of what this person likes.
+    #[serde(default)]
+    pub liked: bool,
+    #[serde(default)]
+    pub synced_at: Option<String>,
+    /// Why it is not in step, when it is not.
+    #[serde(default)]
+    pub trouble: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// A song that is on a playlist and not here: its name, where it stands, and why.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Missing {
+    pub pos: i64,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub artists: Option<Vec<String>>,
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+impl Missing {
+    pub fn artist(&self) -> String {
+        self.artists.as_deref().unwrap_or_default().join(", ")
+    }
+}
+
+/// A guess at a missing song (/spotify/playlists/{id}/suggestions).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Guess {
+    /// The song on YouTube Music.
+    #[serde(alias = "videoId", alias = "provider_id")]
+    pub video_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub artists: Vec<String>,
+    #[serde(default)]
+    pub album: Option<String>,
+    #[serde(default)]
+    pub duration_ms: Option<i64>,
+}
+
+/// A linked service (or one that could be), as /linked/all tells it.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LinkedService {
+    pub provider: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub linked: bool,
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Its playlists that are playlists here, and how many of them are in trouble.
+    #[serde(default)]
+    pub lists_here: i64,
+    #[serde(default)]
+    pub troubled: i64,
+    #[serde(default)]
+    pub checked_at: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// How it is linked: `name`, `browser`, or a sign-in only the phone has.
+    #[serde(default)]
+    pub sign_in: Option<String>,
+    #[serde(default)]
+    pub configured: bool,
+    #[serde(default)]
+    pub hint: Option<String>,
+    /// The house keeps it in step by itself.
+    #[serde(default)]
+    pub keeps_up: bool,
+    #[serde(default)]
+    pub needs_relink: bool,
+    /// When its sign-in ends (ISO 8601).
+    #[serde(default)]
+    pub ends_at: Option<String>,
+}
+
+/// A playlist on a linked service that is not one here yet: it becomes one when opened.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ListThere {
+    pub provider: String,
+    pub remote_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub owner: Option<String>,
+    #[serde(default)]
+    pub mine: bool,
+    #[serde(default)]
+    pub count: Option<i64>,
+    #[serde(default)]
+    pub image: Option<String>,
+}
+
+/// Whether a listing of the library has what the linked services add to it: the records
+/// saved there, the artists followed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Among {
+    /// Only what has songs here.
+    #[default]
+    Here,
+    All,
+    /// Only what is saved, or followed.
+    Theirs,
+}
+
+impl Among {
+    fn asked(self, only: &'static str) -> &'static str {
+        match self {
+            Among::Here => "",
+            Among::All => "&services=1",
+            Among::Theirs => only,
+        }
+    }
+}
+
+/// An artist this person follows, here or on a service.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Follow {
+    pub name: String,
+    /// Followed on the house (its feed watches them).
+    #[serde(default)]
+    pub here: bool,
+    #[serde(default)]
+    pub on: Vec<FollowedOn>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct FollowedOn {
+    pub provider: String,
+    pub remote_id: String,
+    /// A follow of the house's own, not one read from the service.
+    #[serde(default)]
+    pub here: bool,
 }
 
 impl PlaylistSummary {
@@ -698,6 +852,11 @@ pub struct AlbumSummary {
     pub cover_track_id: Option<i64>,
     #[serde(default)]
     pub cover_url: Option<String>,
+    /// The service it is saved on, and how many songs it has there.
+    #[serde(default)]
+    pub saved_on: Option<String>,
+    #[serde(default)]
+    pub tracks_there: Option<i64>,
 }
 
 /// An artist on the house (GET /library/artists).
@@ -713,6 +872,8 @@ pub struct ArtistSummary {
     pub cover_track_id: Option<i64>,
     #[serde(default)]
     pub cover_url: Option<String>,
+    #[serde(default)]
+    pub following: bool,
 }
 
 /// A record's words (GET /tracks/{id}/lyrics): timed ("[mm:ss.xx] line"), plain, or none.
@@ -755,6 +916,9 @@ pub struct Playlist {
     /// The station this list is (the machine writes it), when it is one.
     #[serde(default)]
     pub station: Option<StationRef>,
+    /// The songs on it that are not here.
+    #[serde(default)]
+    pub missing: Vec<Missing>,
 }
 
 /// Which station a list is (its own id, not the list's).
@@ -1771,9 +1935,10 @@ impl House {
     }
 
     /// The albums, `sort` name/artist/added/year; `q` narrows them.
-    pub fn albums(&self, q: &str, sort: &str, offset: i64, limit: i64) -> Result<Listing<AlbumSummary>> {
+    pub fn albums(&self, q: &str, sort: &str, offset: i64, limit: i64, saved: Among) -> Result<Listing<AlbumSummary>> {
         let q = if q.trim().is_empty() { String::new() } else { format!("&q={}", enc(q.trim())) };
-        self.json(&format!("/library/albums?limit={limit}&offset={offset}&sort={sort}{q}"))
+        let saved = saved.asked("&saved=1");
+        self.json(&format!("/library/albums?limit={limit}&offset={offset}&sort={sort}{saved}{q}"))
     }
 
     /// An album's records, in order.
@@ -1783,9 +1948,10 @@ impl House {
     }
 
     /// The artists, `sort` name/tracks/added; `q` narrows them.
-    pub fn artists(&self, q: &str, sort: &str, offset: i64, limit: i64) -> Result<Listing<ArtistSummary>> {
+    pub fn artists(&self, q: &str, sort: &str, offset: i64, limit: i64, following: Among) -> Result<Listing<ArtistSummary>> {
         let q = if q.trim().is_empty() { String::new() } else { format!("&q={}", enc(q.trim())) };
-        self.json(&format!("/library/artists?limit={limit}&offset={offset}&sort={sort}{q}"))
+        let following = following.asked("&following=1");
+        self.json(&format!("/library/artists?limit={limit}&offset={offset}&sort={sort}{following}{q}"))
     }
 
     /// An artist's records.
@@ -1893,10 +2059,61 @@ impl House {
         serde_json::from_value(v).map_err(|e| Error::Net(e.to_string()))
     }
 
-    /// Every service a profile can be linked from, linked or not (/linked).
-    pub fn services(&self) -> Result<Vec<Service>> {
-        let v: serde_json::Value = self.json("/linked")?;
-        serde_json::from_value(v["accounts"].clone()).map_err(|e| Error::Net(e.to_string()))
+    /// The `items` of an answer.
+    fn items<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Vec<T>> {
+        let v: serde_json::Value = self.get_said(path)?;
+        serde_json::from_value(v["items"].clone()).map_err(|e| Error::Net(e.to_string()))
+    }
+
+    /// Every service, linked or not, and how each goes (/linked/all).
+    pub fn linked_services(&self) -> Result<Vec<LinkedService>> {
+        self.items("/linked/all")
+    }
+
+    /// The house asked to look at the linked services now (at most every few minutes; it
+    /// says `services_checked` on the live stream when it has).
+    pub fn check_services(&self) -> Result<()> {
+        self.post_said("/linked/all/check", &serde_json::json!({})).map(|_| ())
+    }
+
+    /// The playlists on the linked services that are not playlists here yet.
+    pub fn lists_there(&self) -> Result<Vec<ListThere>> {
+        self.items("/linked/all/lists")
+    }
+
+    /// One of them made a playlist here: which.
+    pub fn open_list_there(&self, provider: &str, remote_id: &str) -> Result<i64> {
+        let v = self.post_said("/linked/all/open", &serde_json::json!({ "provider": provider, "remote_id": remote_id }))?;
+        v["playlist_id"].as_i64().ok_or_else(|| Error::Net("no playlist in the answer".into()))
+    }
+
+    /// Everybody this person follows, here or on a service, each once.
+    pub fn follows(&self) -> Result<Vec<Follow>> {
+        self.items("/linked/all/follows")
+    }
+
+    /// An artist followed on the house, by name.
+    pub fn follow(&self, name: &str) -> Result<()> {
+        self.post_said("/follows", &serde_json::json!({ "name": name })).map(|_| ())
+    }
+
+    pub fn unfollow(&self, provider: &str, remote_id: &str) -> Result<()> {
+        self.send("DELETE", &format!("/follows/{}?provider={}", enc(remote_id), enc(provider)), None).map(|_| ())
+    }
+
+    /// What the song missing at `pos` of playlist `id` could be.
+    pub fn guesses(&self, id: i64, pos: i64) -> Result<Vec<Guess>> {
+        self.items(&format!("/spotify/playlists/{id}/suggestions?pos={pos}"))
+    }
+
+    /// The missing song at `pos` is this one: said once, kept for good.
+    pub fn resolve_missing(&self, id: i64, pos: i64, video_id: &str) -> Result<()> {
+        self.post_said(&format!("/spotify/playlists/{id}/unmatched/{pos}/resolve"), &serde_json::json!({ "video_id": video_id })).map(|_| ())
+    }
+
+    /// Spotify unlinked; `keep` leaves its playlists here, as they are.
+    pub fn unlink_spotify(&self, keep: bool) -> Result<()> {
+        self.send("DELETE", &format!("/spotify/account?lists={}", if keep { "keep" } else { "remove" }), None).map(|_| ())
     }
 
     /// A service linked by the name on its profile (or the profile's link).

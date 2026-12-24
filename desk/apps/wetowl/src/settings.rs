@@ -134,13 +134,10 @@ impl WetOwl {
 }
 
 /// The Listening group: ListenBrainz (a token pasted in, or who it writes for and how far
-/// it has got) and Spotify (linked, or linked before it was asked what is played there).
+/// it has got), and the way to the linked services.
 fn listening(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> Div {
     if this.lib.diary.idle() && this.ask_house(cx, |h| h.diary(), |this, r| this.lib.diary = r.map_or_else(Load::Err, Load::Ok)) {
         this.lib.diary = Load::Busy;
-    }
-    if this.lib.spotify.idle() && this.ask_house(cx, |h| h.spotify(), |this, r| this.lib.spotify = r.map_or_else(Load::Err, Load::Ok)) {
-        this.lib.spotify = Load::Busy;
     }
     let field = match this.lib.diary_field.clone() {
         Some(f) => f,
@@ -191,40 +188,14 @@ fn listening(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
                 .child(button("st-lb-get", None, "Get Token").on_click(|_, _, cx| cx.open_url("https://listenbrainz.org/settings/"))),
         ),
     };
-    let link_spotify = |label: &'static str| {
-        button(SharedString::from(format!("st-sp-{label}")), None, label).on_click(cx.listener(|this, _, _, cx| {
-            this.ask_house_cx(cx, |h| h.spotify_authorize(), |this, r, cx| match r {
-                Ok(url) => {
-                    cx.open_url(&url);
-                    this.toast("Finish in the browser, then come back".to_string());
-                    this.lib.spotify = Load::Idle;
-                }
-                Err(e) => this.toast(format!("No link: {e}")),
-            });
-        }))
-    };
-    let sp = match this.lib.spotify.clone() {
-        Load::Ok(s) if !s.configured => row("audio-x-generic", GREY, "Spotify", "The house has no Spotify app set up", div()),
-        Load::Ok(s) if s.linked && s.needs_relink => row(
-            "audio-x-generic",
-            GREEN,
-            format!("Spotify: {}", s.name.unwrap_or_default()),
-            "Linked before WetOwl asked what you play there: link again for your top artists and songs",
-            link_spotify("Link Again"),
-        ),
-        Load::Ok(s) if s.linked => row("audio-x-generic", GREEN, format!("Spotify: {}", s.name.unwrap_or_default()), "What you play there counts for your picks", link_spotify("Link Again")),
-        Load::Ok(_) => row("audio-x-generic", GREEN, "Spotify", "Not linked", link_spotify("Link")),
-        Load::Err(e) => row("audio-x-generic", GREY, "Spotify", format!("Not known: {e}"), div()),
-        _ => row("audio-x-generic", GREY, "Spotify", "…", div()),
-    };
     let more = row(
         "network-server",
         TEAL,
-        "Other services",
-        "Deezer, SoundCloud, Bandcamp, YouTube Music: link a profile, mirror its playlists",
+        "Linked services",
+        "Spotify, Deezer, SoundCloud, Bandcamp, YouTube Music: their playlists in your library",
         button("st-services", None, "Services…").on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Services, cx))),
     );
-    group("Listening", vec![lb, sp, more])
+    group("Listening", vec![lb, more])
 }
 
 pub fn view(this: &mut WetOwl, snap: &wo_deskcore::Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {

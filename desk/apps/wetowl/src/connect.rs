@@ -96,6 +96,9 @@ impl WetOwl {
                 })
                 .ok();
             self.want_devices(cx);
+            // the app opened: what changed on the linked services is asked for (a house
+            // that does not know how says so, to nobody)
+            self.ask_house(cx, |h| h.check_services(), |_, _| ());
         }
         if !self.link.jam_asked {
             self.link.jam_asked = true;
@@ -186,6 +189,14 @@ impl WetOwl {
                         self.toast("The jam ended".to_string());
                     }
                     _ => self.refresh_jam(cx),
+                }
+            }
+            // the linked services were looked at, or one of their playlists read
+            "services_checked" => self.services_changed(),
+            "mirror_done" => {
+                self.services_changed();
+                if matches!(self.page, crate::Page::Playlist { id, .. } if Some(id) == jid(d, "playlist_id")) {
+                    self.reopen_list();
                 }
             }
             "queue_changed" => {

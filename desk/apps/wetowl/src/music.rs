@@ -352,12 +352,12 @@ pub fn cover(path: Option<PathBuf>, rec: &Record, side: f32, radius: f32) -> Any
 /// that record, in order.
 pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     this.songs_filtered();
-    let (n, total, loading, error) = {
+    let (n, total, loading, error, missing) = {
         let d = lock(&this.desk);
         let l = d.library();
-        (l.rows.len(), l.total, l.loading, l.error.clone())
+        (l.rows.len(), l.total, l.loading, l.error.clone(), if matches!(this.page, crate::Page::Playlist { .. }) { l.missing.clone() } else { vec![] })
     };
-    if n == 0 {
+    if n == 0 && missing.is_empty() {
         // (the filter stays to be typed in)
         if this.page == crate::Page::Songs && !this.filter_q.trim().is_empty() {
             let said = if loading { "Looking…".to_string() } else { error.unwrap_or_else(|| format!("No songs match “{}”", this.filter_q.trim())) };
@@ -411,6 +411,18 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
         .when(rail.is_some(), |d| d.child(div().w(px(18.))));
     // a playlist's filter: the rows shown (by their place in the list), else all
     let vis: Option<std::rc::Rc<Vec<usize>>> = shown_rows(this).map(std::rc::Rc::new);
+    let filtered = vis.is_some();
+    // a service's list with songs that are not here: they show too, greyed, each where it
+    // stands (past the last row by number: see with_missing)
+    let vis = match vis {
+        None if !missing.is_empty() => {
+            let own = this.list_sort().is_none_or(|s| s == "manual");
+            let at: Vec<i64> = missing.iter().map(|m| m.pos).collect();
+            Some(std::rc::Rc::new(crate::services::with_missing(n, &at, own)))
+        }
+        v => v,
+    };
+    let missing = std::rc::Rc::new(missing);
     let count = vis.as_ref().map_or(n, |v| v.len());
     let vis2 = vis.clone();
     let rows = uniform_list(
@@ -424,8 +436,9 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                 None => Some(i),
             };
             let g = list::glide(window, "songs", this.selected.and_then(at_shown));
-            let range: Vec<usize> = range.map(|v| vis2.as_ref().map_or(v, |s| s[v])).collect();
-            let filtered = vis2.is_some();
+            let first = range.start;
+            let asked: Vec<usize> = range.map(|v| vis2.as_ref().map_or(v, |s| s[v])).collect();
+            let range: Vec<usize> = asked.iter().copied().filter(|&i| i < n).collect();
             let list_id = match &this.page {
                 crate::Page::Playlist { id, .. } => Some(*id),
                 _ => None,
@@ -443,7 +456,8 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                 let mut d = lock(&this.desk);
                 recs.iter().map(|r| this.covers.get(&mut d, r)).collect()
             };
-            recs.into_iter()
+            let mut songs = recs
+                .into_iter()
                 .zip(arts)
                 .zip(range)
                 .enumerate()
@@ -510,6 +524,15 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
                         }))
                         .into_any_element()
                 })
+                .collect::<Vec<_>>()
+                .into_iter();
+            asked
+                .into_iter()
+                .enumerate()
+                .filter_map(|(k, i)| match i.checked_sub(n) {
+                    None => songs.next(),
+                    Some(m) => Some(missing_row(this, list_id?, first + k, missing.get(m)?, wide, cx)),
+                })
                 .collect()
         }),
     )
@@ -522,7 +545,7 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
         return div().size_full().flex().flex_col().child(head).child(div().h(px(1.)).mx(px(28.)).bg(gpui::rgba(pal().separator))).child(div().flex_1().min_h_0().child(blocks)).into_any_element();
     }
     let bar = crate::pick::bar(this, cx);
-    let suggest = if vis.is_none() { suggested_strip(this, cx) } else { None };
+    let suggest = if !filtered { suggested_strip(this, cx) } else { None };
     let none_shown = vis.as_ref().is_some_and(|v| v.is_empty());
     div()
         .size_full()
@@ -535,6 +558,37 @@ pub fn songs(this: &mut WetOwl, snap: &Snapshot, window: &mut Window, cx: &mut C
         .child(div().flex_1().min_h_0().flex().child(div().flex_1().min_w_0().flex().flex_col().child(rows)).children(rail))
         .children(suggest)
         .children(bar)
+        .into_any_element()
+}
+
+/// A song on a service's list that is not here: its name greyed, why under the pointer, and
+/// a way to find it.
+fn missing_row(this: &mut WetOwl, list_id: i64, v: usize, m: &wo_house::Missing, wide: bool, cx: &mut Context<WetOwl>) -> AnyElement {
+    // (only Spotify's are looked for by hand)
+    let finds = lock(&this.desk).library().playlists.iter().any(|p| p.id == list_id && p.source.as_ref().is_some_and(|s| s.provider == "spotify"));
+    let (title, artist) = (m.title.clone().unwrap_or_else(|| "A song with no name".into()), m.artist());
+    let why = m.reason.clone().filter(|r| !r.is_empty()).unwrap_or_else(|| "Not here".into());
+    let it = m.clone();
+    list::row(("missing", v), false, true, v % 2 == 1)
+        .px(px(10.))
+        .text_color(rgb(pal().text_dim))
+        .child(div().w(px(34.)))
+        .child(div().size(px(20.)).rounded(px(3.)).bg(rgba(pal().hover)))
+        .child(div().flex_1().min_w_0().px(px(8.)).truncate().opacity(0.7).child(title))
+        .child(list::cell(COL_ARTIST, false).opacity(0.7).child(artist))
+        .when(wide, |d| d.child(list::cell(COL_ALBUM, false).opacity(0.7).child(why.clone())))
+        .child(div().w(px(COL_FAV + COL_BPM + COL_KEY + COL_TIME)).flex().justify_end().when(finds, |d| {
+            d.child(
+                div()
+                    .id(("find", v))
+                    .text_size(px(12.))
+                    .text_color(rgb(pal().accent))
+                    .cursor_pointer()
+                    .child("Find It…")
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, window, cx| this.find_missing(list_id, &it, e.position, window, cx))),
+            )
+        }))
+        .tooltip(lumen_ui::controls::tip(why))
         .into_any_element()
 }
 
@@ -579,6 +633,13 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
         crate::Page::Smart { .. } => ("SMART LIST", None),
         _ => ("LIBRARY", None),
     };
+    // the service it comes from, and how that goes
+    let source = playlist.as_ref().and_then(|(id, _)| {
+        let d = lock(&this.desk);
+        let l = d.library();
+        let s = l.playlists.iter().find(|p| p.id == *id)?.source.clone()?;
+        Some(div().text_size(px(12.)).text_color(rgb(pal().text_dim)).truncate().child(crate::services::source_line(&s, l.missing.len())))
+    });
     let title = this.page.title();
     let shuffle_name = title.clone();
     // every song: one of the Library's tabs
@@ -628,8 +689,9 @@ fn list_head(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -
                 .child(div().truncate().text_size(px(28.)).font_weight(gpui::FontWeight::BOLD).child(title))
                 .child(div().text_size(px(13.)).text_color(rgb(pal().text_dim)).child(match shown_rows(this) {
                     Some(v) => format!("{} of {total} songs", v.len()),
-                    None => format!("{total} songs"),
+                    None => crate::library::count(total, "song"),
                 }))
+                .children(source)
                 .child(
                     div()
                         .flex()
@@ -679,7 +741,7 @@ fn suggested_strip(this: &mut WetOwl, cx: &mut Context<WetOwl>) -> Option<AnyEle
     let crate::Page::Playlist { id, .. } = this.page.clone() else { return None };
     let mine = {
         let d = lock(&this.desk);
-        d.library().playlists.iter().find(|p| p.id == id).is_some_and(|p| p.owner_name.is_none() && p.kind.as_deref() != Some("station") && p.kind.as_deref() != Some("favourites"))
+        d.library().playlists.iter().find(|p| p.id == id).is_some_and(|p| crate::places::takes_songs(p) && p.kind.as_deref() != Some("favourites"))
     };
     if !mine || this.suggest_hidden {
         return None;
@@ -839,6 +901,14 @@ impl WetOwl {
 
 /// How long the filter rests before the house is asked.
 const FILTER_REST: std::time::Duration = std::time::Duration::from_millis(250);
+
+impl WetOwl {
+    /// The order the open playlist is shown in, where the house says.
+    fn list_sort(&self) -> Option<String> {
+        let crate::Page::Playlist { id, .. } = &self.page else { return None };
+        lock(&self.desk).library().playlists.iter().find(|p| p.id == *id).and_then(|p| p.sort.clone())
+    }
+}
 
 /// The open list's songs, as its filter leaves them.
 fn shown_records(this: &WetOwl) -> Vec<Record> {

@@ -1,13 +1,15 @@
 //! Library: everything kept, in one place under tabs (Playlists, Albums, Artists, Songs,
 //! Downloads); and the playlists' page, with the folders, the stations and the lists that
 //! fill themselves in.
-use gpui::{AnyElement, Context, Div, Stateful, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, SharedString, Stateful, Window, div, prelude::*, px, rgba};
 use lumen_ui::controls::segmented_text;
-use wo_house::PlaylistSummary;
+use lumen_ui::theme::pal;
+use wo_house::{ListThere, PlaylistSummary};
 
 use crate::library::{big_button, count, dim, empty_state, h2};
 use crate::places::{TILE_ART, columns, place_card, symbol_face, tile};
 use crate::playlists::{PlDo, PlOp};
+use crate::services::{SOURCES, from_there, source_word};
 use crate::{Page, WetOwl, lock};
 
 const M: f32 = 28.;
@@ -95,6 +97,77 @@ fn ordered(lists: &[PlaylistSummary], q: &str, sort: &str) -> Vec<PlaylistSummar
     out
 }
 
+/// A playlist here, or one on a service that was not opened here yet.
+enum Either {
+    Here(PlaylistSummary),
+    There(ListThere),
+}
+
+/// Both in one order. By when they were opened, those never opened here come last.
+fn mixed(here: Vec<PlaylistSummary>, there: Vec<ListThere>, sort: &str) -> Vec<Either> {
+    let mut out: Vec<Either> = here.into_iter().map(Either::Here).chain(there.into_iter().map(Either::There)).collect();
+    match sort {
+        "name" => out.sort_by_key(|e| match e {
+            Either::Here(p) => p.name.to_lowercase(),
+            Either::There(l) => l.name.to_lowercase(),
+        }),
+        "songs" => out.sort_by_key(|e| match e {
+            Either::Here(p) => -p.items,
+            Either::There(l) => -l.count.unwrap_or(0),
+        }),
+        _ => {}
+    }
+    out
+}
+
+/// One not opened here yet, looking as the rest do; a click makes it a playlist here.
+fn there_tile(this: &mut WetOwl, l: &ListThere, covers: bool, w: f32, cx: &mut Context<WetOwl>) -> AnyElement {
+    let sub = match this.opening(l) {
+        true => "Opening…".to_owned(),
+        false => [l.count.map(|n| count(n, "song")), l.owner.clone().filter(|o| !l.mine && *o != l.label), Some(l.label.clone())].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+    };
+    let id = SharedString::from(format!("lib-there-{}-{}", l.provider, l.remote_id));
+    let (side, radius) = if covers { (w - 12., 8.) } else { TILE_ART };
+    let art = match l.image.as_deref() {
+        Some(u) => this.url_cover(Some(u), side, radius),
+        None => symbol_face("view-queue", side, radius),
+    };
+    let open = l.clone();
+    let on = cx.listener(move |this: &mut WetOwl, _: &gpui::ClickEvent, _, cx| {
+        this.open_there(open.clone(), cx);
+        cx.notify();
+    });
+    if covers {
+        return crate::library::card(id, art, l.name.clone(), sub, w).on_click(on).into_any_element();
+    }
+    div()
+        .id(id)
+        .flex_none()
+        .w(px(w))
+        .h(px(56.))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .pl(px(6.))
+        .pr(px(10.))
+        .rounded(px(10.))
+        .bg(rgba(pal().hover))
+        .hover(|d| d.bg(rgba(pal().pressed)))
+        .cursor_pointer()
+        .child(art)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(div().truncate().text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).child(l.name.clone()))
+                .child(dim(sub, 11.).truncate()),
+        )
+        .on_click(on)
+        .into_any_element()
+}
+
 /// Every playlist: the pinned, the loose ones, each folder, the stations, the smart lists.
 pub fn playlists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) -> AnyElement {
     this.want_shelves(cx);
@@ -104,7 +177,22 @@ pub fn playlists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl
     };
     let new = big_button("lib-new", "list-add", "New", false).on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| this.on_pl_do(&PlDo(PlOp::AddMenu(e.position())), window, cx)));
     let station = |p: &PlaylistSummary| p.kind.as_deref() == Some("station");
-    let n = lists.iter().filter(|p| !station(p)).count();
+    // by where they come from, when one source is picked; and those of the linked services
+    // that were not opened here yet
+    let from = crate::prefs::word("playlists_from").filter(|f| !f.is_empty());
+    let there = this.lists_there(cx);
+    let known = |key: &str| {
+        let is = |p: Option<&str>| from_there(Some(key), p);
+        lists.iter().any(|p| is(p.source.as_ref().map(|s| s.provider.as_str()))) || there.iter().any(|l| is(Some(&l.provider)))
+    };
+    let elsewhere = !there.is_empty() || lists.iter().any(|p| p.source.is_some());
+    let sources: Vec<(&str, &str, bool)> = SOURCES.iter().filter(|s| elsewhere && (known(s.0) || from.as_deref() == Some(s.0))).map(|s| (s.0, s.1, from.as_deref() == Some(s.0))).collect();
+    // (a source picked, then its service unlinked: all show again)
+    let from = from.filter(|_| elsewhere);
+    let lists: Vec<PlaylistSummary> = lists.iter().filter(|p| from_there(from.as_deref(), p.source.as_ref().map(|s| s.provider.as_str()))).cloned().collect();
+    let q = this.filter_q.trim().to_owned();
+    let there: Vec<ListThere> = there.into_iter().filter(|l| from_there(from.as_deref(), Some(&l.provider)) && l.name.to_lowercase().contains(&q)).collect();
+    let n = lists.iter().filter(|p| !station(p)).count() + there.len();
     let word = crate::prefs::word("playlists_sort");
     let sort = SORTS.iter().find(|s| Some(s.0) == word.as_deref()).unwrap_or(&SORTS[0]).0;
     let covers = crate::prefs::word("playlists_view").as_deref() == Some("covers");
@@ -112,7 +200,7 @@ pub fn playlists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl
     let field = this.filter_field(cx);
     let head = bar(this, count(n as i64, "playlist"), window, cx)
         .child(field)
-        .child(crate::library::sort_button("playlists", &SORTS, sort, vec![]))
+        .child(crate::library::sort_button("playlists", &SORTS, sort, sources))
         .child(
             lumen_ui::controls::segmented("playlists-view", &["view-grid", "view-list"], usize::from(!covers), move |i, _, cx| {
                 crate::prefs::set_word("playlists_view", if i == 0 { "covers" } else { "tiles" });
@@ -122,11 +210,10 @@ pub fn playlists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl
             .tooltip(lumen_ui::controls::tip("Covers · Compact")),
         )
         .child(new);
-    if lists.is_empty() {
+    if lists.is_empty() && there.is_empty() && q.is_empty() {
         let (title, hint) = if loading { ("Loading…", "") } else { ("No playlists yet", "Make one with New, then drag songs onto it or right-click a song › Add to Playlist.") };
         return div().size_full().flex().flex_col().child(head).child(empty_state("view-queue", title, hint, None)).into_any_element();
     }
-    let q = this.filter_q.trim().to_owned();
     let lists = ordered(&lists, &q, sort);
     let folders = this.shelves.folders.clone();
     let filed = |p: &PlaylistSummary| p.folder_id.filter(|f| folders.iter().any(|x| x.id == *f));
@@ -149,16 +236,25 @@ pub fn playlists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl
             .child(div().flex().flex_wrap().gap(px(12.)).when(covers, |d| d.mx(px(-6.))).children(tiles))
     };
     let mut col = div().flex().flex_col().gap(px(26.)).px(px(M)).pt(px(4.)).pb(px(36.));
+    let mut there = there;
+    let none_there = there.is_empty();
     for (title, lists) in groups {
-        if lists.is_empty() {
+        // the ones not opened yet stand among the loose ones
+        let more = if title == "Playlists" { std::mem::take(&mut there) } else { vec![] };
+        if lists.is_empty() && more.is_empty() {
             continue;
         }
+        let n = lists.len() + more.len();
         let mut tiles = vec![];
-        for p in &lists {
-            let sub = match &p.owner_name {
-                Some(who) => format!("{} · {who}", count(p.items, "song")),
-                None => count(p.items, "song"),
+        for either in mixed(lists, more, sort) {
+            let p = match &either {
+                Either::Here(p) => p,
+                Either::There(l) => {
+                    tiles.push(there_tile(this, l, covers, tw, cx));
+                    continue;
+                }
             };
+            let sub = [Some(count(p.items, "song")), p.owner_name.clone(), source_word(p)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let page = Page::Playlist { id: p.id, name: p.name.clone() };
             let id = format!("lib-pl-{}", p.id).into();
             tiles.push(if covers {
@@ -169,10 +265,10 @@ pub fn playlists(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl
                 tile(id, art, page, None, sub, tw, cx).into_any_element()
             });
         }
-        col = col.child(block(title, lists.len(), tiles));
+        col = col.child(block(title, n, tiles));
     }
     let smart: Vec<_> = this.shelves.smart.iter().filter(|s| s.count > 0 && s.name.to_lowercase().contains(&q)).cloned().collect();
-    let none = smart.is_empty() && lists.is_empty();
+    let none = smart.is_empty() && lists.is_empty() && none_there;
     if !smart.is_empty() {
         let tiles = smart
             .iter()
@@ -242,6 +338,24 @@ mod tests {
         assert_eq!(ids("", "name"), [2, 1, 3]);
         assert_eq!(ids("", "songs"), [2, 3, 1]);
         assert_eq!(ids("bet", "name"), [1]);
+    }
+
+    #[test]
+    fn lists_not_opened_yet_stand_in_the_same_order() {
+        let here = |n: &str, items: i64| serde_json::from_value::<PlaylistSummary>(serde_json::json!({ "id": 1, "name": n, "items": items })).unwrap();
+        let there = |n: &str, songs: i64| ListThere { name: n.into(), count: Some(songs), ..Default::default() };
+        let names = |sort: &str| {
+            mixed(vec![here("beta", 5), here("Delta", 1)], vec![there("Alpha", 3), there("Gamma", 9)], sort)
+                .iter()
+                .map(|e| match e {
+                    Either::Here(p) => p.name.clone(),
+                    Either::There(l) => l.name.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("name"), ["Alpha", "beta", "Delta", "Gamma"]);
+        assert_eq!(names("songs"), ["Gamma", "beta", "Alpha", "Delta"]);
+        assert_eq!(names("opened"), ["beta", "Delta", "Alpha", "Gamma"]);
     }
 
     #[test]

@@ -2180,6 +2180,10 @@ impl Desk {
         let Some(house) = &self.house else { return };
         self.shelf_gen += 1;
         self.more_asked = None;
+        // (the same list read again keeps them until the answer)
+        if self.library.shelf != shelf {
+            self.library.missing.clear();
+        }
         self.library.shelf = shelf.clone();
         self.library.loading = true;
         self.library.found.clear();
@@ -2296,7 +2300,7 @@ impl Desk {
                 self.library.signing_in = false;
                 self.library.error = Some(e);
             }
-            Done::Shelf { turn, rows, notes, checked } if turn == self.shelf_gen => {
+            Done::Shelf { turn, rows, notes, checked, missing } if turn == self.shelf_gen => {
                 self.library.loading = false;
                 match rows {
                     Ok((rows, total)) => {
@@ -2305,6 +2309,7 @@ impl Desk {
                         self.library.error = None;
                         self.library.notes = notes.into_iter().collect();
                         self.library.checked = checked.into_iter().collect();
+                        self.library.missing = missing;
                     }
                     Err(e) => self.library.error = Some(e),
                 }

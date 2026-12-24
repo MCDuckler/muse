@@ -84,6 +84,8 @@ pub struct Library {
     pub notes: std::collections::HashMap<i64, String>,
     /// The cue check's records already checked, by record: what their grid was said to be.
     pub checked: std::collections::HashMap<i64, Option<String>>,
+    /// The songs of the open playlist that are not here (a service's list).
+    pub missing: Vec<wo_house::Missing>,
     /// The rekordbox sticks plugged in.
     pub sticks: Vec<StickView>,
     /// A search's songs and lists from elsewhere (or an opened list's songs), and what
@@ -106,6 +108,7 @@ impl Default for Library {
             error: None,
             notes: Default::default(),
             checked: Default::default(),
+            missing: vec![],
             sticks: vec![],
             found: vec![],
             found_notes: vec![],
@@ -150,7 +153,7 @@ pub(crate) struct Analysed {
 /// What a worker thread hands back.
 pub(crate) enum Done {
     SignedIn(Result<Box<House>, String>),
-    Shelf { turn: u64, rows: Result<(Vec<Record>, i64), String>, notes: Vec<(i64, String)>, checked: Vec<(i64, Option<String>)> },
+    Shelf { turn: u64, rows: Result<(Vec<Record>, i64), String>, notes: Vec<(i64, String)>, checked: Vec<(i64, Option<String>)>, missing: Vec<wo_house::Missing> },
     /// The next page of the shelf (the whole library), for the shelf's turn.
     More { turn: u64, rows: Result<(Vec<Record>, i64), String> },
     Playlists(Result<Vec<PlaylistSummary>, String>),
@@ -216,10 +219,12 @@ pub(crate) fn fetch_shelf(tx: &Sender<Done>, house: &House, shelf: Shelf, turn: 
     thread::spawn(move || {
         let mut notes: Vec<(i64, String)> = vec![];
         let mut checked: Vec<(i64, Option<String>)> = vec![];
+        let mut missing: Vec<wo_house::Missing> = vec![];
         let rows = match shelf {
             Shelf::All => house.tracks(sort, 0, 200).map(|p| (p.items, p.total)),
             Shelf::Playlist { id, .. } => house.playlist(id).map(|p| {
                 let n = p.items.len() as i64;
+                missing = p.missing;
                 (p.items, n)
             }),
             Shelf::Smart { id, .. } => house.smart_list(&id).map(|v| {
@@ -286,7 +291,7 @@ pub(crate) fn fetch_shelf(tx: &Sender<Done>, house: &House, shelf: Shelf, turn: 
         if let Ok((r, _)) = &mut rows {
             keyed(&house, r);
         }
-        let _ = tx.send(Done::Shelf { turn, rows, notes, checked });
+        let _ = tx.send(Done::Shelf { turn, rows, notes, checked, missing });
     });
 }
 

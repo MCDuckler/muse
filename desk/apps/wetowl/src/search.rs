@@ -163,13 +163,13 @@ impl WetOwl {
         let (q1, q2) = (q.to_owned(), q.to_owned());
         let still = |this: &WetOwl, q: &str| this.found.q == q;
         let k = q.to_owned();
-        self.ask_house(cx, move |h| h.albums(&q1, "name", 0, 24), move |this, r| {
+        self.ask_house(cx, move |h| h.albums(&q1, "name", 0, 24, wo_house::Among::Here), move |this, r| {
             if still(this, &k) {
                 this.found.albums = r.map(|l| l.items).map_or_else(Load::Err, Load::Ok);
             }
         });
         let k = q.to_owned();
-        self.ask_house(cx, move |h| h.artists(&q2, "name", 0, 24), move |this, r| {
+        self.ask_house(cx, move |h| h.artists(&q2, "name", 0, 24, wo_house::Among::Here), move |this, r| {
             if still(this, &k) {
                 this.found.artists = r.map(|l| l.items).map_or_else(Load::Err, Load::Ok);
             }

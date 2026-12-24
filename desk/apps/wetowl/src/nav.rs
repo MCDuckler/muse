@@ -81,6 +81,12 @@ impl WetOwl {
     /// Opens `page`; the one left can be come back to. (The booth is no stop on the way:
     /// Listen | Perform switches to and from it.)
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        // an album saved elsewhere with nothing of it here: as a service has it
+        if let Page::Album { name, artist } = &page
+            && let Some(cover) = self.lib.only_saved(name, artist)
+        {
+            return self.open_album_named(name, artist, cover, cx);
+        }
         if page != self.page && page != Page::Booth && self.page != Page::Booth {
             let s = self.stop();
             push(&mut self.nav.back, s);
