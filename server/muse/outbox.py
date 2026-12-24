@@ -65,6 +65,16 @@ def writable(row: dict) -> bool:
         (row["owner_id"], row["remote_id"])))
 
 
+def writable_lists(user_id: int) -> set[str]:
+    """The ids over there of all the lists `writable` says yes to."""
+    return {r["remote_id"] for r in db.all_(
+        """select s.remote_id from service_state t join service_lists s
+                  on s.user_id=t.user_id and s.provider=t.provider
+            where t.user_id=%s and t.provider='spotify' and t.write_on
+              and (s.mine or s.collaborative) and not s.gone and s.remote_id <> %s""",
+        (user_id, spotify.LIKED))}
+
+
 def state(user_id: int) -> dict:
     """For the Services page."""
     s = db.one("""select write_on, write_error from service_state

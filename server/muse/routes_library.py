@@ -140,10 +140,17 @@ def list_playlists(services_too: bool = Query(False, alias="services"),
     )
     if services_too is True:
         rows = _one_liked_list(user["id"], rows)
+    theirs = outbox.writable_lists(user["id"])
     drawn = playlist_art.signatures([r for r in rows if not r.get("cover_sig")])
-    return [{**with_cover(r, drawn.get(r["id"])), "saved": bool(r["saved"]),
+    return [{**with_cover({k: v for k, v in r.items() if k != "liked"}, drawn.get(r["id"])),
+             "saved": bool(r["saved"]),
              "owner_name": r["owner_name"],
-             "source": services.source_of(r),
+             "source": services.source_of(r.get("liked") or r),
+             # A copy of a list elsewhere that can be changed from here.
+             "both_ways": (r["kind"] == "spotify" and not r["saved"]
+                           and r["remote_id"] in theirs),
+             # Favourites and Liked Songs as one: the list the missing songs are on.
+             "missing_on": (r.get("liked") or {}).get("id"),
              "open_edit": bool(r.get("open_edit")),
              "auto_split": bool(r.get("auto_split")),
              "folder_id": r.get("folder_id"),
@@ -667,7 +674,8 @@ def _one_liked_list(user_id: int, rows: list[dict]) -> list[dict]:
                                    (where t.state in ('pending','failed')) as waiting
                             from playlist_items i join tracks t on t.id=i.track_id
                            where i.playlist_id = any(%s)""", ([r["id"], liked["id"]],))
-            r = {**r, **n, "name": "Liked Songs", "unmatched": liked["unmatched"]}
+            r = {**r, **n, "name": "Liked Songs", "unmatched": liked["unmatched"],
+                 "liked": liked}
         out.append(r)
     return out
 

@@ -276,6 +276,8 @@ def test_a_list_made_here_can_be_kept_there_too(client, hdr, both):
     assert both.sent[0] == ("POST", "/me/playlists", {"name": "Mix", "public": False})
     p = client.get(f"/playlists/{pid}", headers=hdr).json()
     assert p["editable"] and p["source"]["born_here"]
+    assert [l["both_ways"] for l in client.get("/playlists", headers=hdr).json()
+            if l["id"] == pid] == [True]
     assert [t["title"] for t in p["items"]] == ["One", "Lost", "Two"]
     services.check(None, 1)
     work()
@@ -357,6 +359,7 @@ def test_liked_songs_and_favourites_are_one_list(client, hdr, both):
     assert [p["name"] for p in plain] == ["Favourites", "Liked Songs"]
     one = client.get("/playlists?services=1", headers=hdr).json()
     assert [(p["name"], p["kind"], p["items"]) for p in one] == [("Liked Songs", "favourites", 3)]
+    assert one[0]["source"]["liked"] and one[0]["missing_on"] and "liked" not in one[0]
     p = client.get(f"/playlists/{one[0]['id']}?services=1", headers=hdr).json()
     assert {t["title"]: t["hearted_here"] for t in p["items"]} == {"a": True, "b": False, "Mine": True}
     f = client.get("/favourites?services=1", headers=hdr).json()
