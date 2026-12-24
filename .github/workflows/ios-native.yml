@@ -111,6 +111,13 @@ jobs:
               xcrun simctl launch "$udid" dance.duckduck.wetowl -demo 1 -screen "$s" >/dev/null
               sleep 6
               xcrun simctl io "$udid" screenshot "shots/$tag-$s.png" >/dev/null
+              # a slow Mac: still black (a small file), so looked at again for up to a minute
+              for again in 1 2 3 4 5 6; do
+                [ "$(stat -f %z "shots/$tag-$s.png")" -gt 90000 ] && break
+                echo "$tag-$s: nothing drawn yet"
+                sleep 9
+                xcrun simctl io "$udid" screenshot "shots/$tag-$s.png" >/dev/null
+              done
             done
             xcrun simctl shutdown "$udid" || true
           }
