@@ -39,6 +39,29 @@ final class ModelTests: XCTestCase {
         XCTAssertFalse(Follow.same("A", "B"))
     }
 
+    func testWhatGoesToSpotifySaysSo() throws {
+        let s: LinkedService = try decode(#"{"provider": "spotify", "linked": true, "writing": {"on": true, "allowed": true, "waiting": 2, "held": 30, "hearts_unsent": 4}}"#)
+        XCTAssertEqual(s.writing?.on, true)
+        XCTAssertEqual(s.writing?.held, 30)
+        XCTAssertEqual(s.writing?.heartsUnsent, 4)
+        let c: SentChange = try decode(#"{"id": 1, "kind": "add", "state": "lacking", "name": "Glue", "playlist": "Late", "origin": "here", "can_undo": false}"#)
+        XCTAssertEqual(c.what, "“Glue” put on Late")
+        XCTAssertEqual(c.how, "Spotify has not got it")
+        let k: KeepPlan = try decode(#"{"songs": 20, "known": 15, "to_find": 5}"#)
+        XCTAssertTrue(k.words.contains("15 known there already, 5 to be looked for"))
+        let p: Playlist = try decode("""
+        {"id": 1, "name": "Liked Songs", "kind": "favourites", "missing_on": 9, "source": {"provider": "spotify", "liked": true},
+         "items": [{"id": 7, "title": "A", "hearted_here": true}, {"id": 8, "title": "B", "only_here": true}]}
+        """)
+        XCTAssertEqual(p.shownName, "Liked Songs")
+        XCTAssertEqual(p.missingOn, 9)
+        XCTAssertEqual(p.heartedHere, [7])
+        XCTAssertEqual(p.onlyHere, [8])
+        XCTAssertFalse(p.changesThere)
+        let theirs: Playlist = try decode(#"{"id": 2, "name": "Late", "kind": "spotify", "items": 3, "both_ways": true, "source": {"provider": "spotify"}}"#)
+        XCTAssertTrue(theirs.canEdit && theirs.changesThere)
+    }
+
     func testPlaylistListSendsACountAndOneSendsTheSongs() throws {
         let list: Lossy<Playlist> = try decode("""
         [{"id": 1, "name": "Favourites", "kind": "favourites", "items": 14022, "pinned": false},

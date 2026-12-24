@@ -354,11 +354,10 @@ final class API: @unchecked Sendable {
         try await get("/search", query: ["q": q, "limit": "20"])
     }
 
-    func favourites() async throws -> Favourites { try await get("/favourites") }
+    func favourites() async throws -> Favourites { try await get("/favourites", query: ["services": "1"]) }
 
-    func setFavourite(_ trackId: Int, _ on: Bool) async throws -> Bool {
-        let a: FavouriteAnswer = try await send("POST", "/favourites/\(trackId)", json: ["favourite": on])
-        return a.favourite
+    func setFavourite(_ trackId: Int, _ on: Bool) async throws -> FavouriteAnswer {
+        try await send("POST", "/favourites/\(trackId)", json: ["favourite": on])
     }
 
     func listen(trackId: Int, ms: Int, completed: Bool) async throws {

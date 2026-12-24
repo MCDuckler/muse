@@ -12,8 +12,10 @@ struct ListSource: Decodable, Hashable {
     /// Why it is not in step, when it is not.
     var trouble: String?
     var url: String?
+    /// Made here, and kept there as well.
+    var bornHere: Bool
 
-    enum CodingKeys: String, CodingKey { case provider, label, owner, liked, syncedAt, trouble, url }
+    enum CodingKeys: String, CodingKey { case provider, label, owner, liked, syncedAt, trouble, url, bornHere }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -24,6 +26,7 @@ struct ListSource: Decodable, Hashable {
         syncedAt = c.opt(String.self, .syncedAt)
         trouble = c.opt(String.self, .trouble)
         url = c.opt(String.self, .url)
+        bornHere = c.opt(Bool.self, .bornHere) ?? false
     }
 
     /// "Spotify · by Anna · read 5 min ago · 2 not here"
@@ -179,12 +182,14 @@ struct LinkedService: Decodable, Hashable, Identifiable {
     var keepsUp: Bool
     var needsRelink: Bool
     var endsAt: String?
+    /// How changing things there goes (only Spotify's, and only linked).
+    var writing: Writing?
 
     var id: String { provider }
 
     enum CodingKeys: String, CodingKey {
         case provider, label, linked, name, listsHere, troubled, checkedAt, error, signIn, configured, hint
-        case keepsUp, needsRelink, endsAt
+        case keepsUp, needsRelink, endsAt, writing
     }
 
     init(from decoder: Decoder) throws {
@@ -203,6 +208,7 @@ struct LinkedService: Decodable, Hashable, Identifiable {
         keepsUp = c.opt(Bool.self, .keepsUp) ?? false
         needsRelink = c.opt(Bool.self, .needsRelink) ?? false
         endsAt = c.opt(String.self, .endsAt)
+        writing = c.opt(Writing.self, .writing)
     }
 
     /// The days its sign-in has left, once they are few.
@@ -231,6 +237,122 @@ struct LinkedService: Decodable, Hashable, Identifiable {
             return (parts.joined(separator: " · "), true)
         }
         return (parts.joined(separator: " · "), false)
+    }
+}
+
+/// Hearts, follows and playlists changed on Spotify as well.
+struct Writing: Decodable, Hashable {
+    var on: Bool
+    /// The sign-in allows it.
+    var allowed: Bool
+    var error: String?
+    /// Changes on their way; held until a person says yes; turned down.
+    var waiting: Int
+    var held: Int
+    var failed: Int
+    /// Hearts given here before it was on.
+    var heartsUnsent: Int
+    /// (In the preview.) This person's own playlists there, and those open here.
+    var lists: Int
+    var listsHere: Int
+
+    enum CodingKeys: String, CodingKey { case on, allowed, error, waiting, held, failed, heartsUnsent, lists, listsHere }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        on = c.opt(Bool.self, .on) ?? false
+        allowed = c.opt(Bool.self, .allowed) ?? false
+        error = c.opt(String.self, .error)
+        waiting = c.opt(Int.self, .waiting) ?? 0
+        held = c.opt(Int.self, .held) ?? 0
+        failed = c.opt(Int.self, .failed) ?? 0
+        heartsUnsent = c.opt(Int.self, .heartsUnsent) ?? 0
+        lists = c.opt(Int.self, .lists) ?? 0
+        listsHere = c.opt(Int.self, .listsHere) ?? 0
+    }
+
+    /// What saying yes to it means.
+    var promise: String {
+        var s = "From then on a heart or a follow here is one on Spotify too, and your own playlists there (\(lists), \(listsHere) open here) can be edited here. Nothing is sent now. Each change is listed here and can be undone, and many songs taken off at once wait for your yes."
+        if heartsUnsent > 0 {
+            s += " Your \(heartsUnsent) heart\(heartsUnsent == 1 ? "" : "s") not liked there stay\(heartsUnsent == 1 ? "s" : "") here until you send them."
+        }
+        if !allowed { s += " Spotify asks you to allow it in the browser." }
+        return s
+    }
+}
+
+/// One change sent to Spotify, or on its way.
+struct SentChange: Decodable, Hashable, Identifiable {
+    var id: Int
+    var kind: String
+    var state: String
+    var name: String?
+    var playlist: String?
+    var origin: String
+    var error: String?
+    var madeAt: String?
+    var canUndo: Bool
+
+    enum CodingKeys: String, CodingKey { case id, kind, state, name, playlist, origin, error, madeAt, canUndo }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        kind = c.opt(String.self, .kind) ?? ""
+        state = c.opt(String.self, .state) ?? ""
+        name = c.opt(String.self, .name)
+        playlist = c.opt(String.self, .playlist)
+        origin = c.opt(String.self, .origin) ?? "here"
+        error = c.opt(String.self, .error)
+        madeAt = c.opt(String.self, .madeAt)
+        canUndo = c.opt(Bool.self, .canUndo) ?? false
+    }
+
+    /// "“Glue” put on Late"
+    var what: String {
+        let n = "“\(name ?? "a song")”", l = playlist ?? "a playlist"
+        switch kind {
+        case "like": return "Liked \(n)"
+        case "unlike": return "No longer liked: \(n)"
+        case "follow": return "Followed \(n)"
+        case "unfollow": return "No longer followed: \(n)"
+        case "add": return "\(n) put on \(l)"
+        case "remove": return "\(n) taken off \(l)"
+        case "move": return "\(n) moved on \(l)"
+        case "rename": return "A playlist renamed \(n)"
+        case "create": return "Playlist \(n) made"
+        case "delete": return "Playlist \(n) deleted"
+        case "undelete": return "Playlist \(n) back"
+        default: return n
+        }
+    }
+
+    /// "on Spotify · on the way · 5 min ago"
+    var how: String {
+        var parts: [String] = []
+        if origin == "there" { parts.append("on Spotify") }
+        switch state {
+        case "waiting": parts.append("on the way")
+        case "held": parts.append("waits for your yes")
+        case "lacking": parts.append("Spotify has not got it")
+        case "undone": parts.append("undone")
+        case "failed": parts.append(error ?? "turned down")
+        default: break
+        }
+        if let at = HouseTime.ago(madeAt) { parts.append(at) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// What keeping a playlist on Spotify as well would take.
+struct KeepPlan: Decodable, Hashable {
+    var songs: Int
+    var known: Int
+    var toFind: Int
+
+    var words: String {
+        "A private playlist is made there with its \(songs) song\(songs == 1 ? "" : "s"). \(known) known there already\(toFind > 0 ? ", \(toFind) to be looked for" : ""). Songs Spotify has not got stay here only. From then on a change on either side is made on both."
     }
 }
 
@@ -311,15 +433,34 @@ extension API {
 
     func follows() async throws -> [Follow] { try await list("/linked/all/follows") }
 
-    func follow(_ name: String) async throws { _ = try await data("POST", "/follows", json: ["name": name]) }
-
-    func unfollow(_ p: Follow.Place) async throws {
-        // (a Bandcamp follow's id is a page's address: its slashes and all in one piece)
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
-        let id = p.remoteId.addingPercentEncoding(withAllowedCharacters: allowed) ?? p.remoteId
-        _ = try await data("DELETE", "/follows/\(id)", query: ["provider": p.provider])
+    /// Follow an artist, or stop; whether they are still followed on Spotify, where nothing
+    /// may be changed from here.
+    func follow(_ name: String, _ on: Bool) async throws -> Bool {
+        struct Said: Decodable { var stillThere: Bool? }
+        let a: Said = try await send("POST", "/linked/all/follow", json: ["name": name, "following": on])
+        return a.stillThere ?? false
     }
+
+    // Changing things on Spotify as well.
+
+    func writingPreview() async throws -> Writing { try await get("/linked/all/writing/preview") }
+
+    func setWriting(_ on: Bool) async throws { _ = try await data("POST", "/linked/all/writing", json: ["on": on]) }
+
+    /// The many changes held back: sent, or put back here.
+    func heldChanges(send: Bool) async throws { _ = try await data("POST", "/linked/all/writing/held", json: ["send": send]) }
+
+    /// The older hearts liked there too.
+    func sendHearts() async throws { _ = try await data("POST", "/linked/all/writing/hearts") }
+
+    func sentChanges() async throws -> [SentChange] { try await list("/linked/all/writing/log") }
+
+    func undoSent(_ id: Int) async throws { _ = try await data("POST", "/linked/all/writing/log/\(id)/undo") }
+
+    func keepPlan(_ playlist: Int) async throws -> KeepPlan { try await get("/linked/all/keep/\(playlist)") }
+
+    /// A playlist kept on Spotify as well, or each its own again.
+    func keepThere(_ playlist: Int, _ on: Bool) async throws { _ = try await data(on ? "POST" : "DELETE", "/linked/all/keep/\(playlist)") }
 
     func guesses(playlist: Int, pos: Int) async throws -> [SongGuess] {
         try await list("/spotify/playlists/\(playlist)/suggestions", query: ["pos": String(pos)])
@@ -330,10 +471,11 @@ extension API {
         _ = try await data("POST", "/spotify/playlists/\(playlist)/unmatched/\(pos)/resolve", json: ["video_id": videoId])
     }
 
-    /// The page that links Spotify, for the browser.
-    func spotifySignIn() async throws -> URL {
+    /// The page that links Spotify, for the browser; with `write`, one that also allows
+    /// changing things there.
+    func spotifySignIn(write: Bool = false) async throws -> URL {
         struct Page: Decodable { var url: String }
-        let p: Page = try await get("/spotify/authorize")
+        let p: Page = try await get("/spotify/authorize", query: write ? ["write": "1"] : [:])
         guard let u = URL(string: p.url) else { throw APIError(status: -1, message: "Bad address") }
         return u
     }

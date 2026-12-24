@@ -138,7 +138,7 @@ final class Offline: ObservableObject {
     }
 
     private func refresh(_ playlistId: Int) async {
-        guard let answer: (Playlist, Data) = try? await api.fetch("/playlists/\(playlistId)") else { return }
+        guard let answer: (Playlist, Data) = try? await api.fetch("/playlists/\(playlistId)", query: ["services": "1"]) else { return }
         let (p, raw) = answer
         guard let i = kept.firstIndex(where: { $0.id == playlistId }) else { return }
         let ready = (p.tracks ?? []).filter { $0.isReady }

@@ -26,6 +26,8 @@ final class Store: ObservableObject {
     @Published private(set) var there: [ListThere] = []
     /// Who this person follows, here or on a service; nil until it is known.
     @Published private(set) var follows: [Follow]?
+    /// Hearts, follows and playlists here change Spotify too.
+    @Published private(set) var sendsThere = false
     /// Moves on when the linked services changed.
     @Published private(set) var servicesTick = 0
 
@@ -71,7 +73,7 @@ final class Store: ObservableObject {
         loadingPlaylists = true
         defer { loadingPlaylists = false }
         do {
-            let v: Lossy<Playlist> = try await fetch("/playlists", key: "playlists")
+            let v: Lossy<Playlist> = try await fetch("/playlists", key: "playlists", query: ["services": "1"])
             playlists = v.items
             playlistsError = nil
         } catch {
@@ -84,6 +86,7 @@ final class Store: ObservableObject {
     func refreshThere() async {
         if let l = try? await api.listsThere() { there = l }
         if let f = try? await api.follows() { follows = f }
+        if let s = try? await api.linkedServices() { sendsThere = s.contains { $0.writing?.on == true } }
     }
 
     /// The house looked at the services, or one was linked or let go.
@@ -91,7 +94,8 @@ final class Store: ObservableObject {
         servicesTick += 1
         async let a: Void = refreshPlaylists()
         async let b: Void = refreshThere()
-        _ = await (a, b)
+        async let c: Void = refreshFavourites()
+        _ = await (a, b, c)
     }
 
     /// One of a service's playlists was read again: the open copy with it.
@@ -115,18 +119,13 @@ final class Store: ObservableObject {
 
     func follow(of name: String) -> Follow? { follows?.first { Follow.same($0.name, name) } }
 
-    /// Followed here, or not any more. What is followed on a service stays so there.
+    /// Followed, or not any more; on Spotify as well where that is allowed.
     func toggleFollow(_ name: String) async {
         let now = follow(of: name)
+        // (followed only over there, where nothing may be changed: followed here as well)
+        let on = now.map { !($0.here || sendsThere) } ?? true
         do {
-            if let f = now, f.here {
-                for p in f.on where p.here { try await api.unfollow(p) }
-                if f.on.contains(where: { !$0.here }) {
-                    AppModel.shared.say("Still followed on a linked service")
-                }
-            } else {
-                try await api.follow(name)
-            }
+            if try await api.follow(name, on) { AppModel.shared.say("Still followed on Spotify") }
             Haptics.done()
         } catch {
             AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
@@ -162,7 +161,7 @@ final class Store: ObservableObject {
     func madeList(_ slug: String) -> Made? { allMade.first { $0.slug == slug } }
 
     func refreshFavourites() async {
-        if let v: Favourites = try? await fetch("/favourites", key: "favourites") {
+        if let v: Favourites = try? await fetch("/favourites", key: "favourites", query: ["services": "1"]) {
             favourites = Set(v.trackIds)
             favouritesPlaylistId = v.playlistId
         }
@@ -188,7 +187,7 @@ final class Store: ObservableObject {
 
     @discardableResult
     func refreshPlaylist(_ id: Int) async throws -> Playlist {
-        let p: Playlist = try await fetch("/playlists/\(id)", key: "playlist-\(id)")
+        let p: Playlist = try await fetch("/playlists/\(id)", key: "playlist-\(id)", query: ["services": "1"])
         details[id] = p
         return p
     }
@@ -203,10 +202,10 @@ final class Store: ObservableObject {
         Haptics.tap()
         Task {
             do {
-                let now = try await api.setFavourite(id, on)
-                if now != on {
-                    if now { favourites.insert(id) } else { favourites.remove(id) }
-                }
+                let a = try await api.setFavourite(id, on)
+                let there = a.likedThere ?? false
+                if a.favourite || there { favourites.insert(id) } else { favourites.remove(id) }
+                if there && !on { AppModel.shared.say("Still liked on Spotify") }
                 if let pid = favouritesPlaylistId { details[pid] = nil; DiskCache.remove("playlist-\(pid)") }
             } catch {
                 // Put it back as it was: the house did not take it.
@@ -377,9 +376,22 @@ final class Store: ObservableObject {
         }
     }
 
-    func delete(_ id: Int) async -> Bool {
+    /// Kept on Spotify as well, or each its own again.
+    func keepThere(_ id: Int, _ on: Bool) async {
         do {
-            try await api.deletePlaylist(id)
+            try await api.keepThere(id, on)
+            AppModel.shared.say(on ? "On its way to Spotify" : "Spotify's stays as it is")
+            details[id] = nil
+            await refreshPlaylists()
+            _ = try? await refreshPlaylist(id)
+        } catch {
+            AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+        }
+    }
+
+    func delete(_ id: Int, there: Bool = false) async -> Bool {
+        do {
+            try await api.deletePlaylist(id, there: there)
             details[id] = nil
             DiskCache.remove("playlist-\(id)")
             playlists.removeAll { $0.id == id }
@@ -395,8 +407,12 @@ final class Store: ObservableObject {
         do {
             let p = try await api.removeFromPlaylist(id, trackIds: trackIds)
             details[id] = p
+            if id == favouritesPlaylistId {
+                // (liked on a service as well, some may stay)
+                _ = try? await refreshPlaylist(id)
+                await refreshFavourites()
+            }
             readyTick += 1
-            if id == favouritesPlaylistId { for t in trackIds { favourites.remove(t) } }
         } catch {
             AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
         }

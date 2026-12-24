@@ -7,6 +7,10 @@ final class PlaylistAsk: ObservableObject {
     @Published var renaming: Playlist?
     @Published var deleting: Playlist?
     @Published var covering: Playlist?
+    /// To be kept on Spotify as well, what that takes first; or each its own again.
+    @Published var keeping: Playlist?
+    @Published var lettingGo: Playlist?
+    var keepPlan: KeepPlan?
     /// A new folder; `.some(id)` files that playlist in it, `.some(nil)` none.
     @Published var newFolder: Int??
     @Published var renamingFolder: PlaylistFolder?
@@ -101,7 +105,13 @@ struct PlaylistMenuItems: View {
                         if let u = s.url.flatMap(URL.init(string:)) {
                             Link(destination: u) { Label("Open on \(s.label)", systemImage: "arrow.up.forward.app") }
                         }
-                    } else {
+                        if s.bornHere {
+                            Button { ask.lettingGo = playlist } label: { Label("Stop Keeping on \(s.label)…", systemImage: "minus.circle") }
+                        }
+                    } else if store.sendsThere && playlist.kind == "local" {
+                        Button { plan() } label: { Label("Also Keep on Spotify…", systemImage: "link.badge.plus") }
+                    }
+                    if playlist.source == nil || playlist.changesThere {
                         Button {
                             ask.text = playlist.name
                             ask.renaming = playlist
@@ -111,6 +121,18 @@ struct PlaylistMenuItems: View {
                         Label(playlist.source == nil ? "Delete Playlist…" : "Remove from Here…", systemImage: "trash")
                     }
                 }
+            }
+        }
+    }
+
+    /// What keeping it on Spotify takes, then the question.
+    private func plan() {
+        Task {
+            do {
+                ask.keepPlan = try await AppModel.shared.api.keepPlan(playlist.id)
+                ask.keeping = playlist
+            } catch {
+                AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
             }
         }
     }
@@ -162,6 +184,16 @@ struct PlaylistAskDialogs: ViewModifier {
         return "Delete \(name)? The songs stay in your library."
     }
 
+    private func delete(there: Bool) {
+        guard let p = ask.deleting else { return }
+        Task {
+            if await store.delete(p.id, there: there) {
+                offline.unkeep(p.id)
+                ask.onDeleted?(p.id)
+            }
+        }
+    }
+
     func body(content: Content) -> some View {
         content
             .alert("Rename", isPresented: binding(\.renaming)) {
@@ -175,14 +207,25 @@ struct PlaylistAskDialogs: ViewModifier {
             }
             .confirmationDialog(deleteQuestion,
                                 isPresented: binding(\.deleting), titleVisibility: .visible) {
-                Button(ask.deleting?.source == nil ? "Delete" : "Remove", role: .destructive) {
-                    guard let p = ask.deleting else { return }
-                    Task {
-                        if await store.delete(p.id) {
-                            offline.unkeep(p.id)
-                            ask.onDeleted?(p.id)
-                        }
-                    }
+                Button(ask.deleting?.source == nil ? "Delete" : "Remove", role: .destructive) { delete(there: false) }
+                if ask.deleting?.changesThere == true {
+                    Button("Delete on Spotify Too", role: .destructive) { delete(there: true) }
+                }
+            }
+            .alert("Keep on Spotify Too?", isPresented: binding(\.keeping)) {
+                Button("Keep There Too") {
+                    guard let p = ask.keeping else { return }
+                    Task { await store.keepThere(p.id, true) }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text(ask.keepPlan?.words ?? "")
+            }
+            .confirmationDialog("Stop keeping \(ask.lettingGo?.shownName ?? "") on Spotify? Both stay as they are now, and a change to one is no longer made to the other.",
+                                isPresented: binding(\.lettingGo), titleVisibility: .visible) {
+                Button("Stop") {
+                    guard let p = ask.lettingGo else { return }
+                    Task { await store.keepThere(p.id, false) }
                 }
             }
             .alert("New Folder", isPresented: Binding(get: { ask.newFolder != nil }, set: { if !$0 { ask.newFolder = nil } })) {

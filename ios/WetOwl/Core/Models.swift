@@ -162,8 +162,23 @@ struct Playlist: Decodable, Identifiable, Hashable {
     var source: ListSource?
     /// The songs on it that are not here (one playlist sends them).
     var missing: [MissingSong]
+    /// A copy of a service's list that can be changed from here, and changes there too.
+    var bothWays: Bool
+    /// The list its missing songs are looked for on, when it is not this one.
+    var missingOn: Int?
+    /// Of the liked songs, those hearted here; of a list kept on a service, those only here.
+    var heartedHere: Set<Int>
+    var onlyHere: Set<Int>
+
+    /// What a song's row says of it beside the song.
+    private struct Marks: Decodable {
+        var id: Int
+        var heartedHere: Bool?
+        var onlyHere: Bool?
+    }
 
     enum CodingKeys: String, CodingKey {
+        case bothWays, missingOn
         case id, name, kind, items, coverUrl, coverVersion, pinned, saved, ownerName, waiting, station, lastOpenedAt, editable
         case folderId, sort, customCover, source, missing
     }
@@ -197,14 +212,23 @@ struct Playlist: Decodable, Identifiable, Hashable {
         customCover = c.opt(Bool.self, .customCover) ?? false
         source = c.opt(ListSource.self, .source)
         missing = c.opt(Lossy<MissingSong>.self, .missing)?.items ?? []
+        bothWays = c.opt(Bool.self, .bothWays) ?? false
+        missingOn = c.opt(Int.self, .missingOn)
+        let marks = source != nil && tracks != nil ? c.opt(Lossy<Marks>.self, .items)?.items ?? [] : []
+        heartedHere = Set(marks.filter { $0.heartedHere == true }.map(\.id))
+        onlyHere = Set(marks.filter { $0.onlyHere == true }.map(\.id))
     }
 
     var isFavourites: Bool { kind == "favourites" }
 
     /// Songs can be put on it and taken off it here.
-    var canEdit: Bool { editable ?? (!saved && (kind == "local" || kind == "favourites" || kind == "station")) }
+    var canEdit: Bool { editable ?? (!saved && (bothWays || kind == "local" || kind == "favourites" || kind == "station")) }
 
-    var shownName: String { isFavourites ? "Favourites" : name }
+    /// A service's list that can be changed from here.
+    var changesThere: Bool { source != nil && !isFavourites && (bothWays || editable == true) }
+
+    /// (with a service's liked songs among them the house calls them Liked Songs)
+    var shownName: String { isFavourites && source == nil ? "Favourites" : name }
 
     var totalSeconds: Double { (tracks ?? []).reduce(0) { $0 + $1.seconds } }
     var isStation: Bool { kind == "station" }
@@ -430,6 +454,8 @@ struct LoginAnswer: Decodable {
 
 struct FavouriteAnswer: Decodable {
     var favourite: Bool
+    /// Still liked on Spotify, where nothing may be changed from here.
+    var likedThere: Bool?
 }
 
 // MARK: Local edits to a queue window, made at once and then confirmed by the house.

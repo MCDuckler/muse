@@ -12,6 +12,8 @@ struct ServicesView: View {
     @State private var handle = ""
     @State private var unlinking: LinkedService?
     @State private var busy = false
+    /// What letting changes go to Spotify means, before it is allowed.
+    @State private var preview: Writing?
 
     var body: some View {
         List {
@@ -19,8 +21,9 @@ struct ServicesView: View {
                 Section {
                     ForEach(list) { s in row(s) }
                 } footer: {
-                    Text("What is there shows in your library beside what is here. Nothing is changed over there.")
+                    Text("What is there shows in your library beside what is here.")
                 }
+                if let w = list.first(where: { $0.linked && $0.writing != nil })?.writing { sending(w) }
             } else if let e = error {
                 EmptyNote(icon: "wifi.exclamationmark", title: "Can't read the services", detail: e,
                           action: ("Try again", { Task { await load() } }))
@@ -39,6 +42,15 @@ struct ServicesView: View {
         // back from the browser's sign-in, or the house has looked
         .onChange(of: phase) { p in if p == .active { Task { await load() } } }
         .onChange(of: store.servicesTick) { _ in Task { await load() } }
+        .alert("Send Changes to Spotify?", isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+            Button("Allow") {
+                let allowed = preview?.allowed ?? false
+                if allowed { run { try await app.api.setWriting(true) } } else { signIn(write: true) }
+            }
+            Button("Not Now", role: .cancel) {}
+        } message: {
+            Text(preview?.promise ?? "")
+        }
         .alert("Link \(linking?.label ?? "")", isPresented: Binding(get: { linking != nil }, set: { if !$0 { linking = nil } })) {
             TextField("Profile name or link", text: $handle)
                 .textInputAutocapitalization(.never)
@@ -63,6 +75,59 @@ struct ServicesView: View {
                 }
             }
         }
+    }
+
+    /// What is sent to Spotify: allowing it, how it goes, and what went.
+    private func sending(_ w: Writing) -> some View {
+        Section {
+            if w.on {
+                if w.held > 0 {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("\(w.held) song\(w.held == 1 ? "" : "s") taken off at once. Take them off on Spotify too?")
+                            .font(.system(size: 15)).foregroundColor(Theme.warm)
+                        HStack(spacing: 18) {
+                            action("Take Them Off") { run { try await app.api.heldChanges(send: true) } }
+                            action("Put Them Back") { run { try await app.api.heldChanges(send: false) } }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .listRowBackground(Theme.panel)
+                }
+                if w.heartsUnsent > 0 {
+                    HStack {
+                        Text("Not liked there yet: \(w.heartsUnsent) heart\(w.heartsUnsent == 1 ? "" : "s") from before")
+                            .font(.system(size: 15)).foregroundColor(Theme.text)
+                        Spacer(minLength: 8)
+                        action("Send") { run { try await app.api.sendHearts() } }
+                    }
+                    .listRowBackground(Theme.panel)
+                }
+                NavigationLink { SentChangesView() } label: {
+                    HStack {
+                        Text("Changes").foregroundColor(Theme.text)
+                        Spacer()
+                        Text(counts(w)).font(.system(size: 13)).foregroundColor(Theme.muted)
+                    }
+                }
+                .listRowBackground(Theme.panel)
+                action("Stop Sending") { run { try await app.api.setWriting(false) } }
+                    .listRowBackground(Theme.panel)
+            } else {
+                action("Send Changes to Spotify…") {
+                    run(reload: false) { preview = try await app.api.writingPreview() }
+                }
+                .listRowBackground(Theme.panel)
+            }
+        } footer: {
+            Text(w.error ?? (w.on ? "Hearts, follows and your own playlists change on both sides." : "Only read: nothing is changed on Spotify."))
+        }
+    }
+
+    private func counts(_ w: Writing) -> String {
+        var parts: [String] = []
+        if w.waiting > 0 { parts.append("\(w.waiting) on the way") }
+        if w.failed > 0 { parts.append("\(w.failed) turned down") }
+        return parts.joined(separator: " · ")
     }
 
     private var unlinkQuestion: String {
@@ -134,9 +199,9 @@ struct ServicesView: View {
         .foregroundColor(Theme.blue)
     }
 
-    private func signIn() {
+    private func signIn(write: Bool = false) {
         run(reload: false) {
-            let page = try await app.api.spotifySignIn()
+            let page = try await app.api.spotifySignIn(write: write)
             openURL(page)
         }
     }
@@ -160,6 +225,68 @@ struct ServicesView: View {
             error = nil
         } catch {
             if services == nil { self.error = APIError.from(error).message }
+        }
+    }
+}
+
+/// What was changed on Spotify from here (and there): each can be taken back.
+struct SentChangesView: View {
+    @EnvironmentObject private var app: AppModel
+    @EnvironmentObject private var store: Store
+    @State private var list: [SentChange]?
+    @State private var error: String?
+
+    var body: some View {
+        List {
+            if let l = list {
+                if l.isEmpty {
+                    EmptyNote(icon: "arrow.up.arrow.down", title: "Nothing was sent yet").listRowBackground(Color.clear)
+                }
+                ForEach(l) { c in
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(c.what).font(.system(size: 15)).foregroundColor(Theme.text).lineLimit(2)
+                            Text(c.how).font(.system(size: 13)).foregroundColor(Theme.muted).lineLimit(2)
+                        }
+                        Spacer(minLength: 0)
+                        if c.canUndo {
+                            Button("Undo") { undo(c) }
+                                .buttonStyle(.borderless)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(Theme.blue)
+                        }
+                    }
+                    .listRowBackground(Theme.panel)
+                }
+            } else if let e = error {
+                EmptyNote(icon: "wifi.exclamationmark", title: "Can't read them", detail: e).listRowBackground(Color.clear)
+            } else {
+                SkeletonRows(count: 6).listRowBackground(Color.clear)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.ground)
+        .navigationTitle("Changes")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .refreshable { await load() }
+        .onChange(of: store.servicesTick) { _ in Task { await load() } }
+    }
+
+    private func load() async {
+        do { list = try await app.api.sentChanges() } catch { if list == nil { self.error = APIError.from(error).message } }
+    }
+
+    private func undo(_ c: SentChange) {
+        Haptics.tap()
+        Task {
+            do {
+                try await app.api.undoSent(c.id)
+                await store.servicesChanged()
+            } catch {
+                app.say(APIError.from(error).message, icon: "exclamationmark.triangle")
+            }
+            await load()
         }
     }
 }
@@ -223,7 +350,9 @@ struct RemoteListsView: View {
 
 /// "Find It" on a missing song: what it could be, to pick from.
 struct FindMissingSheet: View {
+    /// The service's list it is on, and the one it shows on (Liked Songs are two in one).
     let playlistId: Int
+    let shownOn: Int
     let song: MissingSong
     @EnvironmentObject private var app: AppModel
     @EnvironmentObject private var store: Store
@@ -287,7 +416,7 @@ struct FindMissingSheet: View {
         Task {
             do {
                 try await app.api.resolveMissing(playlist: playlistId, pos: song.pos, videoId: g.videoId)
-                _ = try? await store.refreshPlaylist(playlistId)
+                _ = try? await store.refreshPlaylist(shownOn)
                 Haptics.done()
                 dismiss()
             } catch {

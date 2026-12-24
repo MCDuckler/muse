@@ -19,6 +19,8 @@ struct PlaylistView: View {
     @State private var picked: Set<String> = []
     @State private var suggested: [Track] = []
     @State private var finding: MissingSong?
+    /// Of the liked songs, only those hearted here.
+    @State private var heartedHere = false
 
     struct PRow: Identifiable {
         let id: String
@@ -38,7 +40,7 @@ struct PlaylistView: View {
         }
     }
 
-    private var missing: [MissingSong] { playlist?.missing ?? [] }
+    private var missing: [MissingSong] { heartedHere ? [] : playlist?.missing ?? [] }
 
     private var lines: [Line] {
         let songs = shown
@@ -51,6 +53,8 @@ struct PlaylistView: View {
 
     private var shown: [PRow] {
         let f = filter.trimmingCharacters(in: .whitespaces)
+        let hearted = playlist?.heartedHere ?? []
+        let rows = heartedHere ? self.rows.filter { hearted.contains($0.track.id) } : self.rows
         guard !f.isEmpty else { return rows }
         return rows.filter {
             $0.track.name.localizedCaseInsensitiveContains(f) || $0.track.artistLine.localizedCaseInsensitiveContains(f)
@@ -61,7 +65,7 @@ struct PlaylistView: View {
     private var canEdit: Bool { playlist?.canEdit ?? false }
     /// Kept in its own order: rows can be dragged.
     private var canReorder: Bool {
-        canEdit && missing.isEmpty && playlist?.sort == "manual" && filter.trimmingCharacters(in: .whitespaces).isEmpty && !selecting
+        canEdit && missing.isEmpty && playlist?.sort == "manual" && !heartedHere && filter.trimmingCharacters(in: .whitespaces).isEmpty && !selecting
     }
     private var pickedTracks: [Track] { rows.filter { picked.contains($0.id) }.map(\.track) }
     /// Songs that would fit a list of one's own (not Favourites, not a station).
@@ -183,7 +187,7 @@ struct PlaylistView: View {
             }
         }
         .playlistAsks(ask)
-        .sheet(item: $finding) { m in FindMissingSheet(playlistId: ref.id, song: m).models(app) }
+        .sheet(item: $finding) { m in FindMissingSheet(playlistId: playlist?.missingOn ?? ref.id, shownOn: ref.id, song: m).models(app) }
         .onAppear { ask.onDeleted = { id in if id == ref.id { dismiss() } } }
         .task { await open() }
         .onChange(of: store.readyTick) { _ in
@@ -215,6 +219,10 @@ struct PlaylistView: View {
                 }
                 TrackRow(track: row.track, playing: player.current?.id == row.track.id,
                          dimmed: !player.isOffered(row.track)) {
+                    // (the service this list is kept on as well has not got it)
+                    if playlist?.onlyHere.contains(row.track.id) == true {
+                        Text("Only here").font(.system(size: 11)).foregroundColor(Theme.faint).fixedSize()
+                    }
                     if !selecting { TrackMenu(track: row.track) }
                 }
             }
@@ -320,6 +328,20 @@ struct PlaylistView: View {
                             .font(.system(size: 12))
                             .foregroundColor(s.trouble == nil ? Theme.muted : Theme.warm)
                             .lineLimit(3)
+                    }
+                    if playlist?.isFavourites == true && playlist?.source != nil {
+                        Button {
+                            Haptics.tap()
+                            heartedHere.toggle()
+                        } label: {
+                            Label("Hearted here", systemImage: heartedHere ? "heart.fill" : "heart")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(heartedHere ? Theme.ground : Theme.soft)
+                                .padding(.horizontal, 10)
+                                .frame(height: 26)
+                                .background(Capsule().fill(heartedHere ? Theme.high : Theme.raised))
+                        }
+                        .buttonStyle(.borderless)
                     }
                     if let k = offline.progress(ref.id) {
                         HStack(spacing: 4) {

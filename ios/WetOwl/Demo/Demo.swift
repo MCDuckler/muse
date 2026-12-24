@@ -27,6 +27,8 @@ struct DemoTransport: Transport {
             body = DemoData.playlists.map { $0.summary }
         case ("GET", "/linked/all"):
             body = ["items": DemoData.services]
+        case ("GET", "/linked/all/writing/log"):
+            body = ["items": DemoData.sent]
         case ("GET", "/linked/all/lists"):
             body = ["items": DemoData.listsThere]
         case ("GET", "/linked/all/follows"):
@@ -177,7 +179,14 @@ enum DemoData {
              "sort": id == 2 ? "manual" : "added_desc", "last_opened_at": "2026-12-\(10 + id)T20:00:00Z"]
             // two of them filed in the demo's folder
             if id == 6 || id == 7 { d["folder_id"] = 1 }
+            if id == 1 {
+                d["name"] = "Liked Songs"
+                d["source"] = ["provider": "spotify", "label": "Spotify", "liked": true,
+                               "synced_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-900))] as [String: Any]
+                d["missing_on"] = 9
+            }
             if id == 8 {
+                d["both_ways"] = true
                 d["source"] = ["provider": "spotify", "label": "Spotify", "owner": "Anna", "liked": false,
                                "synced_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(-900)),
                                "url": "https://open.spotify.com/playlist/demo"] as [String: Any]
@@ -204,6 +213,8 @@ enum DemoData {
         d["items"] = l.range.enumerated().map { pos, i -> [String: Any] in
             var t = tracks[i]
             t["pos"] = pos
+            if id == 1 { t["hearted_here"] = pos % 3 == 0 }
+            if id == 8 && pos == 4 { t["only_here"] = true }
             return t
         }
         if id == 8 {
@@ -217,11 +228,22 @@ enum DemoData {
         let now = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-900))
         return [
             ["provider": "spotify", "label": "Spotify", "linked": true, "name": "Chris", "lists_here": 4, "troubled": 1,
-             "checked_at": now, "sign_in": "browser", "configured": true, "hint": "", "keeps_up": true],
+             "checked_at": now, "sign_in": "browser", "configured": true, "hint": "", "keeps_up": true,
+             "writing": ["on": true, "allowed": true, "waiting": 2, "held": 0, "failed": 0, "hearts_unsent": 14] as [String: Any]],
             ["provider": "deezer", "label": "Deezer", "linked": true, "name": "chris", "lists_here": 2,
              "sign_in": "name", "configured": true, "hint": "", "keeps_up": false],
             ["provider": "soundcloud", "label": "SoundCloud", "linked": false, "sign_in": "name", "configured": true,
              "hint": "Your profile's name or its link."],
+        ]
+    }
+
+    static var sent: [[String: Any]] {
+        let at = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-600))
+        return [
+            ["id": 4, "kind": "add", "state": "waiting", "name": "Paper Moons", "playlist": "Road Trip North", "origin": "here", "made_at": at, "can_undo": false],
+            ["id": 3, "kind": "add", "state": "lacking", "name": "Slow Comet", "playlist": "Road Trip North", "origin": "here", "made_at": at, "can_undo": false],
+            ["id": 2, "kind": "like", "state": "sent", "name": "Glass Harbour", "origin": "here", "made_at": at, "can_undo": true],
+            ["id": 1, "kind": "follow", "state": "sent", "name": "Mira Holt", "origin": "there", "made_at": at, "can_undo": false],
         ]
     }
 
@@ -509,6 +531,9 @@ enum DemoScreen {
         case "services":
             app.tab = .library
             app.router.push(.services, on: .library)
+        case "liked":
+            app.tab = .library
+            app.router.push(.playlist(PlaylistRef(id: 1, name: "Liked Songs")), on: .library)
         case "missing":
             app.tab = .library
             app.router.push(.playlist(PlaylistRef(id: 8, name: "Road Trip North")), on: .library)

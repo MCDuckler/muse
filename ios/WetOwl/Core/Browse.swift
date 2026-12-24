@@ -428,8 +428,9 @@ extension API {
         try await send("PATCH", "/playlists/\(id)", json: ["name": name])
     }
 
-    func deletePlaylist(_ id: Int) async throws {
-        _ = try await data("DELETE", "/playlists/\(id)")
+    /// `there`: deleted on the service it is kept on as well.
+    func deletePlaylist(_ id: Int, there: Bool = false) async throws {
+        _ = try await data("DELETE", "/playlists/\(id)", query: there ? ["there": "1"] : [:])
     }
 
     func dislike(_ trackId: Int, undo: Bool = false) async throws {
