@@ -26,13 +26,17 @@ AUTH_URL = "https://accounts.spotify.com/authorize"
 TOKEN_URL = "https://accounts.spotify.com/api/token"
 API = "https://api.spotify.com/v1"
 
-# Read-only. muse never writes to Spotify, and asking for less is the difference
-# between a scary consent screen and a boring one. The top and recently played ones
+# Reading is all a link asks for: asking for less is the difference between a scary
+# consent screen and a boring one. WRITE_SCOPES are asked for as well only from somebody
+# who wants their hearts and playlists kept in step both ways (outbox.py). The top and recently played ones
 # are for Discover (elsewhere.py): what somebody plays there, not only what they kept.
 SCOPES = ("playlist-read-private playlist-read-collaborative user-library-read "
           "user-follow-read user-top-read user-read-recently-played")
 
-_states: dict[str, tuple[int, float]] = {}
+WRITE_SCOPES = ("user-library-modify user-follow-modify playlist-modify-private "
+                "playlist-modify-public")
+
+_states: dict[str, tuple[int, float, bool]] = {}
 STATE_TTL = 600
 
 
@@ -70,15 +74,18 @@ def _app(cfg) -> tuple[str, str, str]:
     return client_id, secret, redirect
 
 
-def authorize_url(cfg, user_id: int) -> str:
+def authorize_url(cfg, user_id: int, write: bool = False) -> str:
+    """`write`: also ask to change things there. Somebody who allowed that before is asked
+    for it again, or linking again would quietly take it back."""
     client_id, _, redirect = _app(cfg)
     state = secrets.token_urlsafe(24)
-    _states[state] = (user_id, time.time() + STATE_TTL)
+    _states[state] = (user_id, time.time() + STATE_TTL, write)
+    ask = write or can_write(user_id)
     return f"{AUTH_URL}?" + urlencode({
         "client_id": client_id,
         "response_type": "code",
         "redirect_uri": redirect,
-        "scope": SCOPES,
+        "scope": f"{SCOPES} {WRITE_SCOPES}" if ask else SCOPES,
         "state": state,
         # Asked every time: with the dialog skipped, a link someone else made linked a
         # signed-in victim's Spotify to the other person's account without a word.
@@ -86,16 +93,17 @@ def authorize_url(cfg, user_id: int) -> str:
     })
 
 
-def consume_state(state: str) -> int:
-    """One use, ten minutes. A replayed callback must not link someone else's account."""
+def consume_state(state: str) -> tuple[int, bool]:
+    """Who is linking, and whether they asked to have things changed there. One use, ten
+    minutes. A replayed callback must not link someone else's account."""
     now = time.time()
-    for key, (_, expires) in list(_states.items()):
+    for key, (_, expires, _w) in list(_states.items()):
         if expires < now:
             _states.pop(key, None)
     entry = _states.pop(state, None)
     if entry is None:
         raise RuntimeError("that sign-in link has expired — start again from settings")
-    return entry[0]
+    return entry[0], entry[2]
 
 
 def _basic(cfg) -> dict:
@@ -154,6 +162,13 @@ def missing_scopes(granted: str | None) -> list[str] | None:
         return None
     have = set(granted.split())
     return [s for s in SCOPES.split() if s not in have]
+
+
+def can_write(user_id: int) -> bool:
+    row = db.one("""select scope from provider_accounts
+                     where user_id=%s and provider='spotify'""", (user_id,))
+    have = set(((row or {}).get("scope") or "").split())
+    return all(s in have for s in WRITE_SCOPES.split())
 
 
 def account(user_id: int) -> dict | None:
@@ -248,11 +263,40 @@ def _quota_spent(r) -> bool:
 
 
 def _get(cfg, user_id: int, url: str, **params) -> dict:
+    r = _asked(cfg, user_id, lambda head: httpx.get(
+        url if url.startswith("http") else f"{API}{url}", headers=head,
+        params=params or None, timeout=30))
+    if r.status_code == 403:
+        raise NotAllowed(
+            "Spotify signed you in but will not share your library. In Development "
+            "mode it only serves accounts added under User Management in the app's "
+            "dashboard — ask whoever set up this server to add your Spotify account "
+            "there. (It can also mean the playlist belongs to someone else: only "
+            "playlists you own or collaborate on are readable.)"
+        )
+    r.raise_for_status()
+    return r.json()
+
+
+def _send(cfg, user_id: int, method: str, url: str, params: dict | None = None,
+          json: dict | None = None) -> dict:
+    """Change something there. What Spotify answers, if anything."""
+    r = _asked(cfg, user_id, lambda head: httpx.request(
+        method, f"{API}{url}", headers=head, params=params, json=json, timeout=30))
+    if r.status_code == 403:
+        raise NotAllowed("Spotify did not allow that change. Link the account again and "
+                         "allow changes.")
+    r.raise_for_status()
+    try:
+        return r.json() or {}
+    except ValueError:                                 # nothing to say: it is done
+        return {}
+
+
+def _asked(cfg, user_id: int, ask):
     renewed = False
     for attempt in range(RATE_LIMIT_TRIES):
-        r = httpx.get(url if url.startswith("http") else f"{API}{url}",
-                      headers={"Authorization": f"Bearer {access_token(cfg, user_id)}"},
-                      params=params or None, timeout=30)
+        r = ask({"Authorization": f"Bearer {access_token(cfg, user_id)}"})
         if r.status_code == 401 and not renewed:
             renewed = True
             access_token(cfg, user_id, force=True)
@@ -266,18 +310,72 @@ def _get(cfg, user_id: int, url: str, **params) -> dict:
         raise SpotifyBusy(
             "Spotify is rate-limiting this account. The import will pick up where it "
             "left off — try again in a few minutes.")
-    if r.status_code == 403:
-        raise NotAllowed(
-            "Spotify signed you in but will not share your library. In Development "
-            "mode it only serves accounts added under User Management in the app's "
-            "dashboard — ask whoever set up this server to add your Spotify account "
-            "there. (It can also mean the playlist belongs to someone else: only "
-            "playlists you own or collaborate on are readable.)"
-        )
     if r.status_code == 401:
         raise NotLinked("Spotify sign-in has expired — link the account again")
-    r.raise_for_status()
-    return r.json()
+    return r
+
+
+# ------------------------------------------------------------------- changing it
+# How many a request takes.
+LIBRARY_MOST = 40
+ITEMS_MOST = 100
+
+
+def uri(kind: str, remote_id: str) -> str:
+    return remote_id if remote_id.startswith("spotify:") else f"spotify:{kind}:{remote_id}"
+
+
+def in_library(cfg, user_id: int, uris: list[str]) -> list[bool]:
+    """Which of these are liked, followed or saved."""
+    out: list[bool] = []
+    for n in range(0, len(uris), LIBRARY_MOST):
+        out += _get(cfg, user_id, "/me/library/contains",
+                    uris=",".join(uris[n:n + LIBRARY_MOST]))
+    return out
+
+
+def set_library(cfg, user_id: int, uris: list[str], on: bool) -> None:
+    """Like, follow or save these, or take that back."""
+    for n in range(0, len(uris), LIBRARY_MOST):
+        _send(cfg, user_id, "PUT" if on else "DELETE", "/me/library",
+              params={"uris": ",".join(uris[n:n + LIBRARY_MOST])})
+
+
+def snapshot(cfg, user_id: int, remote_id: str) -> str | None:
+    return _get(cfg, user_id, f"/playlists/{remote_id}", fields="snapshot_id").get("snapshot_id")
+
+
+def add_items(cfg, user_id: int, remote_id: str, uris: list[str]) -> str | None:
+    """Put these at the end, in this order. The list's version after it."""
+    snap = None
+    for n in range(0, len(uris), ITEMS_MOST):
+        snap = _send(cfg, user_id, "POST", f"/playlists/{remote_id}/items",
+                     json={"uris": uris[n:n + ITEMS_MOST]}).get("snapshot_id")
+    return snap
+
+
+def remove_items(cfg, user_id: int, remote_id: str, uris: list[str]) -> str | None:
+    snap = None
+    for n in range(0, len(uris), ITEMS_MOST):
+        snap = _send(cfg, user_id, "DELETE", f"/playlists/{remote_id}/items",
+                     json={"items": [{"uri": u} for u in uris[n:n + ITEMS_MOST]]}
+                     ).get("snapshot_id")
+    return snap
+
+
+def move_item(cfg, user_id: int, remote_id: str, at: int, before: int) -> str | None:
+    """The song at `at` put before the one at `before`, both as they stand now."""
+    return _send(cfg, user_id, "PUT", f"/playlists/{remote_id}/items",
+                 json={"range_start": at, "insert_before": before}).get("snapshot_id")
+
+
+def rename(cfg, user_id: int, remote_id: str, name: str) -> None:
+    _send(cfg, user_id, "PUT", f"/playlists/{remote_id}", json={"name": name})
+
+
+def create_playlist(cfg, user_id: int, name: str) -> dict:
+    """A new, private playlist."""
+    return _send(cfg, user_id, "POST", "/me/playlists", json={"name": name, "public": False})
 
 
 def playlists(cfg, user_id: int) -> list[dict]:

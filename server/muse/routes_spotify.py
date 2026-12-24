@@ -16,7 +16,7 @@ import secrets
 from fastapi import APIRouter, Body, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 
-from . import catalog, db, jobs, match, playlist_covers, services, spotify, sync, ytm
+from . import catalog, db, jobs, match, outbox, playlist_covers, services, spotify, sync, ytm
 from .deps import cfg, current_user
 
 log = logging.getLogger("muse.spotify")
@@ -55,9 +55,11 @@ def linked_account(user: dict = Depends(current_user)):
 
 
 @router.get("/authorize")
-def authorize(user: dict = Depends(current_user)):
+def authorize(write: bool = False, user: dict = Depends(current_user)):
+    """`write`: to have hearts, follows and playlists changed there as well; that is on
+    once the person comes back having allowed it."""
     try:
-        return {"url": spotify.authorize_url(cfg(), user["id"])}
+        return {"url": spotify.authorize_url(cfg(), user["id"], write)}
     except Exception as e:
         raise _fail(e)
 
@@ -93,8 +95,10 @@ def callback(code: str | None = None, state: str | None = None,
     if not code or not state:
         return page("Not connected", "That link was incomplete.", ok=False)
     try:
-        user_id = spotify.consume_state(state)
+        user_id, write = spotify.consume_state(state)
         info = spotify.exchange_code(cfg(), user_id, code)
+        if write and spotify.can_write(user_id):
+            outbox.turn(user_id, True)
     except Exception as e:
         return page("Not connected", str(e), ok=False)
     return page("Spotify connected",
@@ -110,11 +114,11 @@ def unlink(lists: str = "remove", user: dict = Depends(current_user)):
         raise HTTPException(400, "lists: keep or remove")
     spotify.unlink(user["id"])
     services.forget(user["id"])
-    if lists == "keep":
-        db.run("""update playlists set kind='local', remote_id=null, sync_mode='off',
-                         source_name=null, last_error=null
-                   where owner_id=%s and kind='spotify'""", (user["id"],))
-    else:
+    db.run("""update playlists set kind='local', remote_id=null, sync_mode='off',
+                     source_name=null, last_error=null, born_here=false
+               where owner_id=%s and kind='spotify' and (born_here or %s)""",
+           (user["id"], lists == "keep"))
+    if lists == "remove":
         db.run("delete from playlists where owner_id=%s and kind='spotify'", (user["id"],))
     return {"unlinked": True, "lists": lists}
 
@@ -295,6 +299,29 @@ def _liked_head(user_id: int) -> tuple[int | None, str | None]:
         return None, None
 
 
+def on_top(playlist_id: int, track_ids: list[int]) -> None:
+    """Songs put above the ones already on the list."""
+    new = list(dict.fromkeys(track_ids))
+    rest = db.all_("""select track_id from playlist_items where playlist_id=%s
+                         and not (track_id = any(%s)) order by pos""", (playlist_id, new))
+    with db.pool().connection() as c:
+        c.execute("delete from playlist_items where playlist_id=%s and track_id = any(%s)",
+                  (playlist_id, new))
+        # (by way of the negatives: two rows may not share a place even for a moment)
+        c.execute("update playlist_items set pos=-pos-1 where playlist_id=%s", (playlist_id,))
+        c.execute("""update playlist_items i set pos=r.n + %s
+                       from (select pos, row_number() over (order by pos desc) - 1 as n
+                               from playlist_items where playlist_id=%s) r
+                      where i.playlist_id=%s and i.pos=r.pos""",
+                  (len(new), playlist_id, playlist_id))
+        for n, t in enumerate(new):
+            c.execute("insert into playlist_items(playlist_id,pos,track_id) values(%s,%s,%s)",
+                      (playlist_id, n, t))
+        c.execute("update playlist_unmatched set pos=-pos-1 where playlist_id=%s", (playlist_id,))
+        c.execute("update playlist_unmatched set pos=-pos-1+%s where playlist_id=%s",
+                  (len(new), playlist_id))
+
+
 def liked_on_top(playlist_id: int, items: list[dict]) -> None:
     """New likes, newest first, put above the ones already here."""
     new: list[tuple[int, object]] = []
@@ -441,8 +468,12 @@ def _finish_liked(user_id: int, playlist_id: int, payload: dict) -> dict:
 
     keep: list[tuple[int, object]] = []
     on: set[int] = set()
+    # Likes taken back here that Spotify had not heard of yet when this was read.
+    since = db.one("select min(seen_at) s from mirror_seen where playlist_id=%s and run=%s",
+                   (playlist_id, run))["s"]
+    going = outbox.going(user_id, since)
     for r in seen:
-        if r["track_id"] and r["track_id"] not in on:
+        if r["track_id"] and r["track_id"] not in on and r["track_id"] not in going:
             on.add(r["track_id"])
             keep.append((r["track_id"], r["added_at"]))
     old: dict[int, object] = {}
@@ -466,20 +497,23 @@ def _finish_liked(user_id: int, playlist_id: int, payload: dict) -> dict:
                and (run=%s or seen_at < now() - interval '3 days')""", (playlist_id, run))
     if whole:
         services.liked_read(user_id, before, head, whole=True)
+    if gone and not stay:
+        outbox.unliked_there(user_id, gone)
     return {"removed": 0 if stay else len(gone), "held": len(gone) if error else 0}
 
 
 def _write_list(playlist_id: int, items: list[tuple[int, object]], missing: list[dict],
-                error: str | None = None) -> None:
-    """The list as it now is, in one go: its songs with the day each was added, and the
-    ones that could not be found."""
+                error: str | None = None, only_here: set[int] = frozenset()) -> None:
+    """The list as it now is, in one go: its songs with the day each was added, the ones
+    that could not be found, and which of its songs the service has not got."""
     with db.pool().connection() as c:
         c.execute("delete from playlist_items where playlist_id=%s", (playlist_id,))
         with c.cursor() as cur:
             cur.executemany(
-                """insert into playlist_items(playlist_id,pos,track_id,added_at)
-                   values(%s,%s,%s,coalesce(%s::timestamptz, now()))""",
-                [(playlist_id, pos, t, at) for pos, (t, at) in enumerate(items)])
+                """insert into playlist_items(playlist_id,pos,track_id,added_at,only_here)
+                   values(%s,%s,%s,coalesce(%s::timestamptz, now()),%s)""",
+                [(playlist_id, pos, t, at, t in only_here)
+                 for pos, (t, at) in enumerate(items)])
             cur.execute("delete from playlist_unmatched where playlist_id=%s", (playlist_id,))
             cur.executemany(
                 """insert into playlist_unmatched(playlist_id,pos,remote_id,title,
@@ -512,8 +546,11 @@ def _mirror(user_id: int, remote: dict) -> dict:
     )
     if row:
         playlist_id = row["id"]
-        db.run("update playlists set name=%s, source_name=%s where id=%s",
-               (remote["name"], remote.get("owner"), playlist_id))
+        db.run("""update playlists set source_name=%s, name=case when exists (
+                         select 1 from service_ops where playlist_id=%s and kind='rename'
+                            and state='waiting') then name else %s end
+                   where id=%s""",
+               (remote.get("owner"), playlist_id, remote["name"], playlist_id))
     else:
         playlist_id = db.one(
             """insert into playlists(owner_id, name, kind, remote_id, sync_mode,
@@ -524,6 +561,7 @@ def _mirror(user_id: int, remote: dict) -> dict:
 
     playlist_covers.take(playlist_id, remote.get("image"))
 
+    since = db.one("select now() as t")["t"]
     items = spotify.playlist_items(cfg(), user_id, remote["remote_id"])
 
     # Past a few hundred songs a mirror stops being an import and starts being a library.
@@ -563,7 +601,8 @@ def _mirror(user_id: int, remote: dict) -> dict:
                 "reason": _reason(outcome),
             })
 
-    _write_list(playlist_id, resolved, missing)
+    resolved, only = outbox.laid_over(playlist_id, resolved, since)
+    _write_list(playlist_id, resolved, missing, only_here=only)
 
     return {"playlist_id": playlist_id, "name": remote["name"],
             "total": len(items), "matched": len(resolved), "missing": len(missing)}

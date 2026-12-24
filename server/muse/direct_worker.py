@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 
-from . import (catalog, db, failures, follows, jobs, landing, progress, refind,
+from . import (catalog, db, failures, follows, jobs, landing, outbox, progress, refind,
                services, sources)
 
 log = logging.getLogger("muse.direct")
@@ -43,7 +43,7 @@ LANES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("fetch", ("ingest_direct",)),
     ("slow", ("mirror", "refind", "follow_poll", "follow_refresh")),
     # Its own too: asking what changed takes seconds, and somebody just opened the app.
-    ("check", ("services_check",)),
+    ("check", ("services_send", "services_check")),
     # Its own lane: a person opening Discover for the first time is waiting on it,
     # and should not be waiting behind a library import.
     ("make", ("discover_build",)),
@@ -101,6 +101,8 @@ class DirectWorker:
                         elif kind == "follow_refresh":
                             follows.refresh_later(job["payload"])
                             jobs.finish(job["id"])
+                        elif kind == "services_send":
+                            self._services_send(job)
                         elif kind == "discover_build":
                             self._discover_build(job)
                         else:
@@ -131,6 +133,15 @@ class DirectWorker:
             jobs.finish(job["id"])
             if not payload.get("user_id"):
                 services.ensure_scheduled()
+
+    def _services_send(self, job: dict) -> None:
+        user_id = int(job["payload"]["user_id"])
+        # Finished before it starts: what is pressed meanwhile asks for the next one, and
+        # whatever is not sent stays waiting by itself.
+        jobs.finish(job["id"])
+        log.info("sent to spotify for %s: %s", user_id, outbox.send(self.cfg, user_id))
+        if self.publish:
+            self.publish("services_checked", {}, user_id)
 
     # ------------------------------------------------------------- followed artists
     def _follow_poll(self, job: dict) -> None:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from . import discography, follows, linked
+from . import db, discography, follows, linked, outbox
 from .deps import current_user
 
 router = APIRouter()
@@ -34,6 +34,10 @@ def add_follow(body: dict = Body(...), user: dict = Depends(current_user)):
         raise HTTPException(400, "name or remote_id required")
 
     result = follows.follow(user["id"], artist, provider)
+    if outbox.on(user["id"]) and not artist.get("is_label") and not db.one(
+            """select 1 from service_follows where user_id=%s and artist_key(name)=artist_key(%s)""",
+            (user["id"], artist["name"])):
+        outbox.note(user["id"], "follow", name=artist["name"])
     _rebuild(user["id"])
     return {**artist, "provider": provider, **result}
 
@@ -48,10 +52,25 @@ def _rebuild(user_id: int) -> None:
         pass
 
 
+def unfollowed(user_id: int, name: str) -> None:
+    """Not followed here any more: nor on Spotify, where that may be changed."""
+    if not outbox.on(user_id):
+        return
+    there = db.one("""delete from service_follows where user_id=%s and provider='spotify'
+                         and artist_key(name)=artist_key(%s) returning remote_id, name""",
+                   (user_id, name))
+    outbox.note(user_id, "unfollow", name=(there or {}).get("name") or name,
+                remote_id=(there or {}).get("remote_id"))
+
+
 @router.delete("/follows/{remote_id}")
 def remove_follow(remote_id: str, provider: str = "deezer",
                   user: dict = Depends(current_user)):
+    was = db.one("""select name from artist_follows where user_id=%s and provider=%s
+                       and remote_id=%s""", (user["id"], provider, remote_id))
     follows.unfollow(user["id"], provider, remote_id)
+    if was:
+        unfollowed(user["id"], was["name"])
     _rebuild(user["id"])
     return {"following": False}
 

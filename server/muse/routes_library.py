@@ -13,14 +13,14 @@ import io
 import random
 import re
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, Response
 
 from psycopg.types.json import Json
 
-from . import (catalog, db, images, jam, jobs, match, playlist_art, recommend, removal,
-               services, stations, ytm)
+from . import (catalog, db, images, jam, jobs, match, outbox, playlist_art, recommend, removal,
+               services, spotify, stations, ytm)
 from .deps import cfg, current_user, user_or_key
 
 router = APIRouter()
@@ -87,7 +87,9 @@ def with_cover(playlist: dict, drawn: str | None = None) -> dict:
 
 
 @router.get("/playlists")
-def list_playlists(user: dict = Depends(current_user)):
+def list_playlists(services_too: bool = Query(False, alias="services"),
+                   user: dict = Depends(current_user)):
+    """With `services`, Favourites and the songs liked on Spotify are one list."""
     # Favourites is not a playlist somebody made, so it is not one somebody has to
     # make: it exists from the first time you look, empty, rather than appearing out
     # of nowhere the first time a heart is pressed.
@@ -136,6 +138,8 @@ def list_playlists(user: dict = Depends(current_user)):
             order by saved, (kind <> %s), (kind <> 'local'), lower(name)""",
         (user["id"], user["id"], user["id"], FAVOURITES_KIND),
     )
+    if services_too is True:
+        rows = _one_liked_list(user["id"], rows)
     drawn = playlist_art.signatures([r for r in rows if not r.get("cover_sig")])
     return [{**with_cover(r, drawn.get(r["id"])), "saved": bool(r["saved"]),
              "owner_name": r["owner_name"],
@@ -560,7 +564,19 @@ def _readable(playlist_id: int, user: dict) -> dict:
 def _may_write(row: dict, user: dict) -> bool:
     """Whether this person may change what is on somebody else's list."""
     return bool(row["owner_id"] == user["id"]
-                or (row.get("open_edit") and row["kind"] == "local"))
+                or (row.get("open_edit") and (row["kind"] == "local" or row.get("born_here"))))
+
+
+def _not_ours(row: dict) -> HTTPException:
+    """Why a copy of a list elsewhere cannot be changed, and what can be done about it."""
+    mine = row["kind"] == "spotify" and db.one(
+        """select 1 from service_lists where user_id=%s and provider='spotify'
+              and remote_id=%s and mine""", (row["owner_id"], row["remote_id"]))
+    return HTTPException(
+        409, "This playlist is on Spotify. To change it from here, allow changes under "
+             "Settings, Services." if mine and row["remote_id"] != spotify.LIKED else
+             f"This playlist mirrors {row['kind']} and cannot be edited here. "
+             f"Make a copy of it first.")
 
 
 def _holds_items(playlist_id: int, user: dict) -> dict:
@@ -578,12 +594,8 @@ def _holds_items(playlist_id: int, user: dict) -> dict:
             "This is somebody else's playlist. They can let others add to it from "
             "its own screen.",
         )
-    if row["kind"] not in ("local", FAVOURITES_KIND, stations.KIND):
-        raise HTTPException(
-            409,
-            f"This playlist mirrors {row['kind']} and cannot be edited here. "
-            f"Make a copy of it first.",
-        )
+    if row["kind"] not in ("local", FAVOURITES_KIND, stations.KIND) and not outbox.writable(row):
+        raise _not_ours(row)
     return row
 
 
@@ -600,12 +612,8 @@ def _editable(playlist_id: int, user: dict) -> dict:
             "This is somebody else's playlist. They can let others add to it from "
             "its own screen.",
         )
-    if row["kind"] not in ("local", stations.KIND):
-        raise HTTPException(
-            409,
-            f"This playlist mirrors {row['kind']} and cannot be edited here. "
-            f"Make a copy of it first.",
-        )
+    if row["kind"] not in ("local", stations.KIND) and not outbox.writable(row):
+        raise _not_ours(row)
     return row
 
 
@@ -643,9 +651,66 @@ SORTS = {
 DEFAULT_SORT = "added_desc"
 
 
+def _one_liked_list(user_id: int, rows: list[dict]) -> list[dict]:
+    """The rows of /playlists with Spotify's Liked Songs taken into Favourites."""
+    liked = next((r for r in rows if r["kind"] == "spotify" and not r["saved"]
+                  and r["remote_id"] == spotify.LIKED), None)
+    if not liked:
+        return rows
+    out = []
+    for r in rows:
+        if r is liked:
+            continue
+        if r["kind"] == FAVOURITES_KIND:
+            n = db.one("""select count(distinct i.track_id) as items,
+                                 count(distinct i.track_id) filter
+                                   (where t.state in ('pending','failed')) as waiting
+                            from playlist_items i join tracks t on t.id=i.track_id
+                           where i.playlist_id = any(%s)""", ([r["id"], liked["id"]],))
+            r = {**r, **n, "name": "Liked Songs", "unmatched": liked["unmatched"]}
+        out.append(r)
+    return out
+
+
+def _liked_songs(user: dict, fav: dict) -> dict | None:
+    """Favourites and the songs liked on Spotify as the one list they are to a person;
+    None where nothing is liked there. A song that is both is on it once, by the day it
+    was first hearted."""
+    liked = db.one("select * from playlists where id=%s", (outbox.liked_list(user["id"]),))
+    if not liked:
+        return None
+    here = get_playlist(fav["id"], user=user, services_too=False)
+    order = here["sort"] if here["sort"] in SORTS and here["sort"] != "manual" else DEFAULT_SORT
+    rows = db.all_(
+        f"""select i.pos, i.added_at, i.here, t.*, m.path, m.bytes, m.sha256,
+                   c.color as cover_color, c.sha256 as cover_sha
+              from (select track_id, min(added_at) as added_at, min(pos) as pos,
+                           bool_or(playlist_id=%s) as here
+                      from playlist_items where playlist_id = any(%s) group by track_id) i
+              join tracks t on t.id=i.track_id
+              left join media m on m.track_id=t.id and m.role='canonical'
+              left join covers c on c.id=t.cover_id
+             order by {SORTS[order]}""", (fav["id"], [fav["id"], liked["id"]]))
+    return {**here, "name": "Liked Songs", "sort": order,
+            "source": services.source_of(liked),
+            "missing": db.all_("""select pos, remote_id, title, artists, reason
+                                    from playlist_unmatched where playlist_id=%s order by pos""",
+                               (liked["id"],)),
+            # The list the missing ones are looked for on.
+            "missing_on": liked["id"],
+            "waiting": sum(1 for t in rows if t["state"] in ("pending", "failed")),
+            "items": [{**catalog.public(t), "pos": n, "added_at": t["added_at"],
+                       "hearted_here": t["here"]} for n, t in enumerate(rows)]}
+
+
 @router.get("/playlists/{playlist_id}")
-def get_playlist(playlist_id: int, user: dict = Depends(current_user)):
+def get_playlist(playlist_id: int, user: dict = Depends(current_user),
+                 services_too: bool = Query(False, alias="services")):
     p = _readable(playlist_id, user)
+    if services_too is True and p["kind"] == FAVOURITES_KIND:
+        one = _liked_songs(user, p)
+        if one:
+            return one
     # Opening a list is what "recently opened" is made of. Favourites is the heart,
     # not a list anybody opens on purpose.
     if p["kind"] != FAVOURITES_KIND:
@@ -653,7 +718,7 @@ def get_playlist(playlist_id: int, user: dict = Depends(current_user)):
         opened(user["id"], playlist_id)
     sort = p.get("sort") if p.get("sort") in SORTS else DEFAULT_SORT
     items = db.all_(
-        f"""select i.pos, i.added_at, t.*, m.path, m.bytes, m.sha256, c.color as cover_color,
+        f"""select i.pos, i.added_at, i.only_here, t.*, m.path, m.bytes, m.sha256, c.color as cover_color,
                     c.sha256 as cover_sha
              from playlist_items i
              join tracks t on t.id=i.track_id
@@ -694,18 +759,18 @@ def get_playlist(playlist_id: int, user: dict = Depends(current_user)):
             "owner": {"id": owner.get("id"), "name": owner.get("name"),
                       "avatar_url": (f"/users/{owner['id']}/avatar"
                                      if owner.get("avatar_sig") else None)},
-            "editable": (p["kind"] in ("local", FAVOURITES_KIND, stations.KIND)
-                         and _may_write(p, user)),
+            "editable": ((p["kind"] in ("local", FAVOURITES_KIND, stations.KIND)
+                          or outbox.writable(p)) and _may_write(p, user)),
             "download_mode": p.get("download_mode", "all"),
             "waiting": waiting,
             "sort": sort,
-            "items": [{**catalog.public(t), "pos": t["pos"],
-                       "added_at": t["added_at"]} for t in items]}
+            "items": [{**catalog.public(t), "pos": t["pos"], "added_at": t["added_at"],
+                       **({"only_here": True} if t["only_here"] else {})} for t in items]}
 
 
 @router.post("/playlists/{playlist_id}/items")
 def add_items(playlist_id: int, body: dict = Body(...), user: dict = Depends(current_user)):
-    _holds_items(playlist_id, user)
+    row = _holds_items(playlist_id, user)
     ids = body.get("track_ids") or []
     if not ids:
         raise HTTPException(400, "track_ids required")
@@ -718,6 +783,11 @@ def add_items(playlist_id: int, body: dict = Body(...), user: dict = Depends(cur
                    on conflict do nothing""",
                 (playlist_id, start + n, tid),
             )
+    if row["kind"] == FAVOURITES_KIND:
+        for tid in ids:
+            outbox.hearted(user["id"], tid, True)
+    else:
+        outbox.added(row, ids)
     if db.one("select auto_split from playlists where id=%s", (playlist_id,))["auto_split"]:
         from . import pool
 
@@ -734,12 +804,18 @@ def remove_items(playlist_id: int, body: dict = Body(...),
     This is what a tick-box knows: the sheet that puts a song on five playlists has to
     be able to take it off one, and it never saw the positions.
     """
-    _holds_items(playlist_id, user)
+    row = _holds_items(playlist_id, user)
     ids = body.get("track_ids") or []
     if not ids:
         raise HTTPException(400, "track_ids required")
-    db.run("delete from playlist_items where playlist_id=%s and track_id = any(%s)",
-           (playlist_id, list(ids)))
+    gone = {r["track_id"] for r in db.all_(
+        """delete from playlist_items where playlist_id=%s and track_id = any(%s)
+           returning track_id""", (playlist_id, list(ids)))}
+    if row["kind"] == FAVOURITES_KIND:
+        for tid in ids:
+            outbox.hearted(user["id"], tid, False)
+    else:
+        outbox.removed(row, [t for t in ids if t in gone])
     return get_playlist(playlist_id, user)
 
 
@@ -845,12 +921,15 @@ def rename_playlist(playlist_id: int, body: dict = Body(...),
         db.run("update playlists set sort=%s where id=%s", (sort, playlist_id))
         if set(body) == {"sort"}:
             return get_playlist(playlist_id, user)
-    _editable(playlist_id, user)
+    row = _editable(playlist_id, user)
     if "name" in body:
         name = (body.get("name") or "").strip()
         if not name:
             raise HTTPException(400, "name required")
         db.run("update playlists set name=%s where id=%s", (name, playlist_id))
+        if row["kind"] == "spotify" and name != row["name"]:
+            outbox.note(row["owner_id"], "rename", playlist_id=playlist_id, name=name,
+                        was=row["name"])
     if "mix" in body:
         mix = body.get("mix")
         if mix is not None and not isinstance(mix, dict):
@@ -873,7 +952,7 @@ def move_playlist_item(playlist_id: int, body: dict = Body(...),
     src, dst = body.get("from"), body.get("to")
     if src is None or dst is None:
         raise HTTPException(400, "from and to are required")
-    rows = db.all_("select pos, track_id, added_at from playlist_items where playlist_id=%s "
+    rows = db.all_("select track_id, added_at, only_here from playlist_items where playlist_id=%s "
                    "order by pos", (playlist_id,))
     if not (0 <= src < len(rows)) or not (0 <= dst < len(rows)):
         raise HTTPException(400, "position out of range")
@@ -884,18 +963,29 @@ def move_playlist_item(playlist_id: int, body: dict = Body(...),
         for i, r in enumerate(rows):
             # When it was added travels with the song, or dragging one song would
             # make the whole list "added just now" in every other order.
-            c.execute("insert into playlist_items(playlist_id,pos,track_id,added_at) "
-                      "values(%s,%s,%s,%s)", (playlist_id, i, r["track_id"], r["added_at"]))
+            c.execute("insert into playlist_items(playlist_id,pos,track_id,added_at,only_here) "
+                      "values(%s,%s,%s,%s,%s)",
+                      (playlist_id, i, r["track_id"], r["added_at"], r["only_here"]))
+    # Under which song it stands now: of those that are over there too.
+    if not item["only_here"]:
+        above = [r["track_id"] for r in rows[:dst] if not r["only_here"]]
+        outbox.moved(p, item["track_id"], above[-1] if above else None)
     return get_playlist(playlist_id, user)
 
 
 @router.delete("/playlists/{playlist_id}")
-def delete_playlist(playlist_id: int, user: dict = Depends(current_user)):
+def delete_playlist(playlist_id: int, there: bool = False,
+                    user: dict = Depends(current_user)):
+    """`there`: off the service it is kept on as well. Never by itself."""
     row = _own_playlist(playlist_id, user)
     if row["kind"] == FAVOURITES_KIND:
         # It is not a playlist somebody made, it is where the heart button puts things.
         # Deleting it would take the hearts with it and then quietly come back empty.
         raise HTTPException(400, "Favourites cannot be deleted. Unheart songs instead.")
+    if there:
+        if not outbox.writable(row):
+            raise _not_ours(row)
+        outbox.let_go(user["id"], row, delete=True)
     db.run("delete from playlists where id=%s", (playlist_id,))
     return {"deleted": playlist_id}
 
@@ -918,12 +1008,21 @@ def favourites_id(user_id: int) -> int:
 
 
 @router.get("/favourites")
-def favourites(user: dict = Depends(current_user)):
-    """The ids, so a screen full of hearts is one request rather than one per song."""
+def favourites(services: bool = False, user: dict = Depends(current_user)):
+    """The ids, so a screen full of hearts is one request rather than one per song.
+
+    With `services` the songs liked on Spotify are among them, and `here` are those
+    hearted on this house."""
     playlist_id = favourites_id(user["id"])
-    rows = db.all_("select track_id from playlist_items where playlist_id=%s",
-                   (playlist_id,))
-    return {"playlist_id": playlist_id, "track_ids": [r["track_id"] for r in rows]}
+    rows = [r["track_id"] for r in db.all_(
+        "select track_id from playlist_items where playlist_id=%s", (playlist_id,))]
+    if not services:
+        return {"playlist_id": playlist_id, "track_ids": rows}
+    liked = [r["track_id"] for r in db.all_(
+        "select distinct track_id from playlist_items where playlist_id=%s",
+        (outbox.liked_list(user["id"]),))]
+    return {"playlist_id": playlist_id, "track_ids": list(dict.fromkeys(rows + liked)),
+            "here": rows, "both_ways": outbox.on(user["id"])}
 
 
 @router.post("/favourites/{track_id}")
@@ -945,7 +1044,14 @@ def set_favourite(track_id: int, body: dict = Body(default={}),
     elif not wanted and have is not None:
         db.run("delete from playlist_items where playlist_id=%s and track_id=%s",
                (playlist_id, track_id))
-    return {"track_id": track_id, "favourite": bool(wanted), "playlist_id": playlist_id}
+    liked = outbox.liked_list(user["id"])
+    there = bool(liked and db.one(
+        "select 1 from playlist_items where playlist_id=%s and track_id=%s", (liked, track_id)))
+    if bool(wanted) != bool(have) or (there and not wanted):
+        outbox.hearted(user["id"], track_id, bool(wanted))
+    return {"track_id": track_id, "favourite": bool(wanted), "playlist_id": playlist_id,
+            # Still liked on Spotify, which may not be changed from here.
+            "liked_there": there and (bool(wanted) or not outbox.on(user["id"]))}
 
 
 # ------------------------------------------------------------------ queues
@@ -1445,7 +1551,7 @@ def clear_queue(queue_id: int, body: dict = Body(default={}),
 @router.delete("/playlists/{playlist_id}/items/{pos}")
 def remove_playlist_item(playlist_id: int, pos: int,
                          user: dict = Depends(current_user)):
-    _holds_items(playlist_id, user)
+    row = _holds_items(playlist_id, user)
     with db.pool().connection() as c:
         gone = c.execute(
             "delete from playlist_items where playlist_id=%s and pos=%s returning track_id",
@@ -1455,6 +1561,12 @@ def remove_playlist_item(playlist_id: int, pos: int,
             raise HTTPException(404, "no item at that position")
         c.execute("update playlist_items set pos = pos - 1 where playlist_id=%s and pos > %s",
                   (playlist_id, pos))
+    if row["kind"] == FAVOURITES_KIND:
+        outbox.hearted(user["id"], gone["track_id"], False)
+    elif not db.one("select 1 from playlist_items where playlist_id=%s and track_id=%s",
+                    (playlist_id, gone["track_id"])):
+        # (one of two copies taken off: the song is still on the list, there as here)
+        outbox.removed(row, [gone["track_id"]])
     return get_playlist(playlist_id, user)
 
 

@@ -1173,3 +1173,35 @@ create table if not exists service_state (
   liked_whole_at timestamptz,
   primary key (user_id, provider)
 );
+
+-- Changing things on a service (outbox.py), only once its owner allowed it: hearts,
+-- follows and playlists. Every change is a row here, before it is sent and after.
+alter table service_state add column if not exists write_on boolean not null default false;
+alter table service_state add column if not exists write_error text;
+create table if not exists service_ops (
+  id          serial primary key,
+  user_id     int not null references users(id) on delete cascade,
+  provider    text not null default 'spotify',
+  -- like unlike | follow unfollow | add remove move rename create delete undelete
+  kind        text not null,
+  -- waiting | held (many at once: a person says yes first) | sent | same (it was so there
+  -- already) | lacking (the service has no such song) | failed | undone
+  state       text not null default 'waiting',
+  playlist_id int references playlists(id) on delete set null,
+  track_id    int references tracks(id) on delete set null,
+  after_id    int,                                   -- move: the song it now stands under
+  remote_id   text,
+  name        text,
+  was         text,                                  -- rename: the name before
+  origin      text not null default 'here',          -- 'there': it was changed over there
+  error       text,
+  agreed      boolean not null default false,         -- held once, and said yes to
+  made_at     timestamptz not null default now(),
+  sent_at     timestamptz
+);
+create index if not exists service_ops_open on service_ops(user_id, state);
+create index if not exists service_ops_list on service_ops(playlist_id, state);
+-- A song on a service's list that the service has not got: kept through every reading.
+alter table playlist_items add column if not exists only_here boolean not null default false;
+-- A list made here that is also kept on a service: unlinking never takes it away.
+alter table playlists add column if not exists born_here boolean not null default false;

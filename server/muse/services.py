@@ -10,13 +10,13 @@ What is over there is written down here (service_lists, service_albums,
 service_follows), so an app can show it without asking Spotify, and a list only becomes
 a playlist of this library, its songs looked for, once somebody opens it.
 
-Reading only: nothing in here changes anything on a service.
+Reading only: what is changed over there is outbox.py's.
 """
 from __future__ import annotations
 
 import logging
 
-from . import db, jobs, spotify
+from . import db, jobs, outbox, spotify
 
 log = logging.getLogger("muse.services")
 
@@ -57,6 +57,8 @@ def check(cfg, user_id: int) -> dict:
             trouble = str(e)
             log.info("could not read spotify %s for %s: %s", name, user_id, e)
     _state(user_id, error=trouble)
+    if outbox.on(user_id) and outbox._waiting(user_id):
+        outbox.ask(user_id)                             # left over from when it would not
     return out
 
 
@@ -249,7 +251,7 @@ def ensure_scheduled(delay: float = CHECK_SECONDS) -> None:
 
 def forget(user_id: int) -> None:
     """Everything written down about somebody's Spotify, once they unlink it."""
-    for t in ("service_lists", "service_albums", "service_follows", "service_state"):
+    for t in ("service_lists", "service_albums", "service_follows", "service_state", "service_ops"):
         db.run(f"delete from {t} where user_id=%s and provider='spotify'", (user_id,))
 
 
@@ -261,6 +263,7 @@ def source_of(p: dict) -> dict | None:
     return {"provider": p["kind"], "label": LABELS[p["kind"]],
             "owner": p.get("source_name"), "remote_id": p["remote_id"],
             "liked": p["remote_id"] == spotify.LIKED,
+            "born_here": bool(p.get("born_here")),
             "synced_at": p.get("last_synced_at"), "trouble": p.get("last_error"),
             "url": (f"https://open.spotify.com/playlist/{p['remote_id']}"
                     if p["kind"] == "spotify" and p["remote_id"] != spotify.LIKED
