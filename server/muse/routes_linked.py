@@ -6,11 +6,14 @@ a list of lists, and the same mirroring the Spotify side already does.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
+import secrets
 
 from fastapi import APIRouter, Body, Depends, HTTPException
 
-from . import catalog, db, jobs, linked, playlist_covers, sync, ytm
+from . import (catalog, db, jobs, linked, playlist_covers, routes_spotify, services, sync,
+               ytm)
 from .deps import cfg, current_user
 from .routes_accounts import is_admin
 
@@ -68,7 +71,14 @@ def link_account(provider: str, body: dict = Body(...), user: dict = Depends(cur
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"{provider} did not answer: {e}")
-    return linked.link(user["id"], provider, profile)
+    return _linked(user["id"], provider, profile)
+
+
+def _linked(user_id: int, provider: str, profile: dict) -> dict:
+    """Kept, and looked at straight away: its lists show as soon as they are known."""
+    out = linked.link(user_id, provider, profile)
+    services.ask_linked(provider, user_id, jobs.PRIORITY_NOW)
+    return out
 
 
 @router.get("/youtube/oauth/client")
@@ -176,14 +186,22 @@ def youtube_oauth_finish(body: dict = Body(...), user: dict = Depends(current_us
         raise HTTPException(502, str(e))
 
     name = ytm.account_name(secret)
-    return linked.link(user["id"], "youtube",
-                       {"handle": name, "display_name": name, "secret": secret})
+    return _linked(user["id"], "youtube",
+                   {"handle": name, "display_name": name, "secret": secret})
 
 
 @router.delete("/{provider}")
-def unlink_account(provider: str, user: dict = Depends(current_user)):
+def unlink_account(provider: str, lists: str | None = None,
+                   user: dict = Depends(current_user)):
+    """`lists=keep` makes its playlists here ordinary ones, `lists=remove` takes them away.
+    Without it they stay the copies they are, and are not read again."""
     _known(provider)
+    if lists not in (None, "keep", "remove"):
+        raise HTTPException(400, "lists: keep or remove")
     linked.unlink(user["id"], provider)
+    services.forget(user["id"], provider)
+    if lists:
+        services.let_lists_go(user["id"], provider, keep=lists == "keep")
     return {"unlinked": provider}
 
 
@@ -240,16 +258,30 @@ def sync_playlists(provider: str, body: dict = Body(default={}),
                                 "name": body.get("name") or remote_id,
                                 # The list's own picture, when the app saw one in the
                                 # listing: the worker has no listing to look it up in.
-                                "image": body.get("image")})
+                                "image": body.get("image"),
+                                # Asked for by a person: what is gone there may go here.
+                                "force": True})
     return {"queued": wanted}
 
 
 def run_mirror_job(payload: dict) -> dict:
-    """What the worker runs for one of these.
+    """What the worker runs for one of these. A list that may not be read says so."""
+    try:
+        return _run_mirror(payload)
+    except (linked.LinkError, ytm.NotAllowed, ytm.CannotReadLibrary) as e:
+        db.run("""update playlists set last_error=%s
+                   where owner_id=%s and kind=%s and remote_id=%s""",
+               (str(e), int(payload["user_id"]), payload["provider"], payload["remote_id"]))
+        return {"refused": str(e)}
+
+
+def _run_mirror(payload: dict) -> dict:
+    """Read a list, and make the copy here be it.
 
     Taken in runs, because a Bandcamp wishlist can be thirteen hundred records and each
     one is a page fetch. Each run keeps what it got and queues the next, so being cut
-    off — by a rate limit, a restart, anything — costs a run rather than the lot.
+    off — by a rate limit, a restart, anything — costs a run rather than the lot. The
+    songs already here stay until the last run is in and the whole of it is known.
     """
     provider = payload["provider"]
     user_id = int(payload["user_id"])
@@ -265,41 +297,129 @@ def run_mirror_job(payload: dict) -> dict:
         log.info("%s is rate-limiting; resuming at %s in %s minutes",
                  provider, offset, RATE_LIMIT_WAIT // 60)
         return {"waiting": f"{provider} is rate-limiting; will resume", "from": offset}
+    unread = bool(payload.get("unread")) or any(i.get("unread") for i in items)
+    items = [i for i in items if not i.get("unread")]
 
     # A mirror queued from a link alone carries no name, and a playlist row cannot be
     # nameless — which is how a library fills up with lists called PLxOdPtLRV6i.
     name = (payload.get("name") or "").strip()
     if name in ("", remote_id) and provider == "youtube":
-        from . import ytm
         name = ytm.playlist_name(remote_id, linked._secret(user_id, provider))
-    playlist_id = _playlist_for(user_id, provider, remote_id,
-                                name or remote_id, payload.get("owner"))
-
-    # The first run decides how this list behaves; later runs add to it. Past a few
-    # hundred songs a mirror is a library, and the audio waits until something is played.
+    playlist_id = _playlist_for(user_id, provider, remote_id, name, payload.get("owner"))
     if offset == 0:
         playlist_covers.take(playlist_id, payload.get("image"))
+
+    # The same songs in the same order as last time: nothing to look for or write.
+    version = payload.get("snapshot") or "ids " + hashlib.sha1(
+        "\n".join(str(i.get("remote_id")) for i in items).encode()).hexdigest()
+    short = offset == 0 and next_offset is None
+    if short and not unread and not payload.get("force") and db.one(
+            """select 1 from service_lists where user_id=%s and provider=%s and remote_id=%s
+                  and read_snapshot=%s""", (user_id, provider, remote_id, version)):
+        db.run("update playlists set last_synced_at=now(), last_error=null where id=%s",
+               (playlist_id,))
+        return {"playlist_id": playlist_id, "same": True}
+
+    # Past a few hundred songs a mirror is a library, and the audio waits until something
+    # is played. The first run decides.
+    if offset == 0:
         big = next_offset is not None or len(items) > BIG_MIRROR
         db.run("update playlists set download_mode=%s where id=%s",
                ("on_play" if big else "all", playlist_id))
-        with db.pool().connection() as c:
-            c.execute("delete from playlist_items where playlist_id=%s", (playlist_id,))
-            c.execute("delete from playlist_unmatched where playlist_id=%s", (playlist_id,))
     download = db.one("select download_mode from playlists where id=%s",
                       (playlist_id,))["download_mode"] == "all"
 
     batch_id = f"{provider}:{remote_id}"
-    label = f"{provider.title()} · {payload.get('name') or remote_id}"
-    added, unmatched = _add_items(playlist_id, provider, items, batch_id, label, download)
+    label = f"{services.LABELS[provider]} · {name or remote_id}"
 
-    if next_offset is not None:
-        jobs.enqueue("mirror", {**payload, "offset": next_offset},
-                     priority=jobs.PRIORITY_BULK)
+    def resolve(item: dict) -> dict:
+        return _resolve(provider, item, batch_id, label, download)
+
+    if short:
+        seen = []
+        for n, item in enumerate(items):
+            try:
+                outcome = resolve(item)
+            except Exception as e:                   # one bad row is not the playlist
+                log.warning("%s item failed: %s", provider, e)
+                outcome = {"track_id": None, "confidence": 0.0, "method": f"error: {e}"}
+            seen.append({"pos": n, "remote_id": item.get("remote_id"),
+                         "title": item.get("title"), "artists": item.get("artists") or [],
+                         "track_id": outcome.get("track_id"),
+                         "added_at": item.get("added_at"),
+                         "reason": None if outcome.get("track_id")
+                         else routes_spotify._reason(outcome)})
     else:
-        db.run("update playlists set last_synced_at=now() where id=%s", (playlist_id,))
+        run = payload.get("run")
+        if offset == 0 or not run:
+            # (one carrying on from before runs had names has not seen the start)
+            unread = unread or offset > 0
+            run = secrets.token_hex(8)
+        at = db.one("""select coalesce(max(n), -1) + 1 as n from mirror_seen
+                        where playlist_id=%s and run=%s""", (playlist_id, run))["n"]
+        added = routes_spotify._take_run(playlist_id, run, at, items, batch_id, label,
+                                         resolve=resolve)
+        if next_offset is not None:
+            jobs.enqueue("mirror", {**payload, "offset": next_offset, "run": run,
+                                    "unread": unread}, priority=jobs.PRIORITY_BULK)
+            return {"playlist_id": playlist_id, "from": offset, "matched": added,
+                    "unmatched": 0, "resumes_at": next_offset}
+        seen = db.all_("""select n as pos, remote_id, track_id, title, artists, added_at,
+                                 reason from mirror_seen
+                           where playlist_id=%s and run=%s order by n""", (playlist_id, run))
+        db.run("""delete from mirror_seen where playlist_id=%s
+                   and (run=%s or seen_at < now() - interval '3 days')""", (playlist_id, run))
 
-    return {"playlist_id": playlist_id, "from": offset, "matched": added,
-            "unmatched": unmatched, "resumes_at": next_offset}
+    held = _make_it(playlist_id, provider, seen, whole=not unread,
+                    force=bool(payload.get("force")))
+    if short and not unread and not held:
+        services.read_done(user_id, remote_id, version, provider)
+    matched = sum(1 for r in seen if r["track_id"])
+    return {"playlist_id": playlist_id, "from": offset, "matched": matched,
+            "unmatched": len(seen) - matched, "held": held, "resumes_at": None}
+
+
+def _make_it(playlist_id: int, provider: str, seen: list[dict], *, whole: bool,
+             force: bool) -> int:
+    """The copy here made what was read, each song keeping the day it was added. Songs that
+    were not seen go, unless not all of it was read or too many went at once; how many
+    were held back for that."""
+    had: dict[int, object] = {}
+    for r in db.all_("""select track_id, added_at from playlist_items
+                         where playlist_id=%s order by pos""", (playlist_id,)):
+        had.setdefault(r["track_id"], r["added_at"])
+    on = {r["track_id"] for r in seen if r["track_id"]}
+    gone = [t for t in had if t not in on]
+    many = not force and len(gone) > max(routes_spotify.MANY_GONE,
+                                         routes_spotify.SHARE_GONE * len(had))
+    keep = [(r["track_id"], r["added_at"] or had.get(r["track_id"]))
+            for r in seen if r["track_id"]]
+    error, held = None, 0
+    if gone and (many or not whole):
+        keep += [(t, had[t]) for t in gone]
+        if whole:
+            held = len(gone)
+            error = (f"{held} songs are no longer on it at {services.LABELS[provider]}. They "
+                     f"are still here until you update it under Services.")
+    routes_spotify._write_list(playlist_id, keep, [r for r in seen if not r["track_id"]], error)
+    return held
+
+
+def open_list(user_id: int, row: dict) -> int:
+    """A list over there made one of this library's. Its songs follow as they are read: a
+    page meant for people takes its time, and nobody should wait on a button for it."""
+    provider, remote_id = row["provider"], row["remote_id"]
+    have = db.one("select id from playlists where owner_id=%s and kind=%s and remote_id=%s",
+                  (user_id, provider, remote_id))
+    if have:
+        return have["id"]
+    playlist_id = _playlist_for(user_id, provider, remote_id, row["name"], row.get("owner"))
+    playlist_covers.take(playlist_id, row.get("image"))
+    jobs.enqueue("mirror", {"provider": provider, "user_id": user_id, "remote_id": remote_id,
+                            "name": row["name"], "owner": row.get("owner"),
+                            "image": row.get("image"), "snapshot": row.get("snapshot")},
+                 priority=jobs.PRIORITY_NOW)
+    return playlist_id
 
 
 def _playlist_for(user_id: int, provider: str, remote_id: str, name: str,
@@ -308,55 +428,29 @@ def _playlist_for(user_id: int, provider: str, remote_id: str, name: str,
                      where owner_id=%s and kind=%s and remote_id=%s""",
                  (user_id, provider, remote_id))
     if row:
-        db.run("update playlists set name=%s where id=%s", (name, row["id"]))
+        if name and name != remote_id:
+            db.run("update playlists set name=%s where id=%s", (name, row["id"]))
         return row["id"]
     return db.one(
         """insert into playlists(owner_id, name, kind, remote_id, sync_mode, source_name)
            values(%s,%s,%s,%s,'pull',%s) returning id""",
-        (user_id, name, provider, remote_id, owner),
+        (user_id, name or remote_id, provider, remote_id, owner),
     )["id"]
 
 
-def _add_items(playlist_id: int, provider: str, items: list[dict], batch_id: str,
-               label: str, download: bool) -> tuple[int, int]:
-    """Append a run of tracks to the end of the playlist."""
-    start = db.one("select coalesce(max(pos) + 1, 0) n from playlist_items "
-                   "where playlist_id=%s", (playlist_id,))["n"]
-    added = unmatched = 0
-    for item in items:
-        src = item.get("source")
-        try:
-            if src:
-                # SoundCloud and Bandcamp hand back the track itself, so there is
-                # nothing to match: this is the recording, not a guess at it.
-                track = catalog.find_by_provider(src["provider"], src["provider_id"]) \
-                    or catalog.find_by_isrc(item.get("isrc"))
-                if not track:
-                    track = catalog.create_from_source(
-                        src["provider"], {**item, **src},
-                        discovered_via=catalog.VIA_SYNC, priority=jobs.PRIORITY_BULK,
-                        batch_id=batch_id, batch_label=label, download=download)
-                track_id = track["id"]
-            else:
-                outcome = sync.resolve_item(provider, item, priority=jobs.PRIORITY_BULK,
-                                            batch_id=batch_id, batch_label=label,
-                                            download=download)
-                track_id = outcome.get("track_id")
-        except Exception as e:                       # one bad row is not the playlist
-            log.warning("%s item failed: %s", provider, e)
-            track_id = None
-
-        if not track_id:
-            db.run("""insert into playlist_unmatched(playlist_id,pos,remote_id,title,
-                                                     artists,reason)
-                      values(%s,%s,%s,%s,%s,'no confident match')
-                      on conflict do nothing""",
-                   (playlist_id, start + added + unmatched, item.get("remote_id"),
-                    item.get("title"), item.get("artists") or []))
-            unmatched += 1
-            continue
-        db.run("""insert into playlist_items(playlist_id,pos,track_id)
-                  values(%s,%s,%s) on conflict (playlist_id,pos) do nothing""",
-               (playlist_id, start + added + unmatched, track_id))
-        added += 1
-    return added, unmatched
+def _resolve(provider: str, item: dict, batch_id: str, label: str, download: bool) -> dict:
+    """The song here that a song there is."""
+    src = item.get("source")
+    if not src:
+        return sync.resolve_item(provider, item, priority=jobs.PRIORITY_BULK,
+                                 batch_id=batch_id, batch_label=label, download=download)
+    # SoundCloud and Bandcamp hand back the track itself, so there is nothing to match:
+    # this is the recording, not a guess at it.
+    track = catalog.find_by_provider(src["provider"], src["provider_id"]) \
+        or catalog.find_by_isrc(item.get("isrc"))
+    if not track:
+        track = catalog.create_from_source(
+            src["provider"], {**item, **src}, discovered_via=catalog.VIA_SYNC,
+            priority=jobs.PRIORITY_BULK, batch_id=batch_id, batch_label=label,
+            download=download)
+    return {"track_id": track["id"], "confidence": 1.0, "method": "source"}

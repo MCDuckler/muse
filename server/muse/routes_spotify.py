@@ -114,12 +114,7 @@ def unlink(lists: str = "remove", user: dict = Depends(current_user)):
         raise HTTPException(400, "lists: keep or remove")
     spotify.unlink(user["id"])
     services.forget(user["id"])
-    db.run("""update playlists set kind='local', remote_id=null, sync_mode='off',
-                     source_name=null, last_error=null, born_here=false
-               where owner_id=%s and kind='spotify' and (born_here or %s)""",
-           (user["id"], lists == "keep"))
-    if lists == "remove":
-        db.run("delete from playlists where owner_id=%s and kind='spotify'", (user["id"],))
+    services.let_lists_go(user["id"], "spotify", keep=lists == "keep")
     return {"unlinked": True, "lists": lists}
 
 
@@ -403,7 +398,7 @@ def _liked_playlist(user_id: int) -> int:
 
 
 def _take_run(playlist_id: int, run: str, start: int, items: list[dict],
-              batch_id: str, batch_label: str) -> int:
+              batch_id: str, batch_label: str, resolve=None) -> int:
     """Write down a run of liked songs, and put the ones not on the list yet at its end.
 
     What the run saw is kept (mirror_seen) until the last run is in: only then is it
@@ -418,11 +413,12 @@ def _take_run(playlist_id: int, run: str, start: int, items: list[dict],
     at = (db.one("select coalesce(max(pos), -1) p from playlist_items where playlist_id=%s",
                  (playlist_id,))["p"]) + 1
     added = 0
+    resolve = resolve or (lambda item: sync.resolve_item(
+        "spotify", item, priority=jobs.PRIORITY_BULK, batch_id=batch_id,
+        batch_label=batch_label, download=False))
     for n, item in enumerate(items):
         try:
-            outcome = sync.resolve_item("spotify", item, priority=jobs.PRIORITY_BULK,
-                                        batch_id=batch_id, batch_label=batch_label,
-                                        download=False)
+            outcome = resolve(item)
         except Exception as e:
             log.warning("liked item failed: %s", e)
             outcome = {"track_id": None, "confidence": 0.0, "method": f"error: {e}"}
@@ -640,7 +636,7 @@ def resolve_missing(playlist_id: int, pos: int, body: dict = Body(...),
     """Pick the right song by hand. A human decision is permanent: a later sync reads
     it back rather than running the matcher over it again."""
     row = db.one(
-        """select u.remote_id, u.title from playlist_unmatched u
+        """select u.remote_id, u.title, p.kind from playlist_unmatched u
              join playlists p on p.id=u.playlist_id
             where u.playlist_id=%s and u.pos=%s and p.owner_id=%s""",
         (playlist_id, pos, user["id"]),
@@ -651,7 +647,7 @@ def resolve_missing(playlist_id: int, pos: int, body: dict = Body(...),
     video_id, track_id = body.get("video_id"), body.get("track_id")
     if not video_id and not track_id:
         raise HTTPException(400, "video_id or track_id required")
-    decision = sync.override("spotify", row["remote_id"], track_id, video_id)
+    decision = sync.override(row["kind"], row["remote_id"], track_id, video_id)
 
     with db.pool().connection() as c:
         c.execute("delete from playlist_unmatched where playlist_id=%s and pos=%s",

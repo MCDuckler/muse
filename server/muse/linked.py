@@ -19,6 +19,7 @@ import urllib.error
 import unicodedata
 import urllib.parse
 import urllib.request
+from datetime import datetime, timezone
 
 from . import db, sources
 
@@ -30,6 +31,11 @@ log = logging.getLogger("muse.linked")
 
 class LinkError(RuntimeError):
     """Something to show the person who typed the name."""
+
+
+# Among the songs of a list: some of it could not be read, so a song that is not among them
+# may well still be on it.
+UNREAD = {"unread": True}
 
 
 class RateLimited(RuntimeError):
@@ -101,6 +107,11 @@ def _json(url: str, data: dict | None = None) -> dict:
 
 
 # ---------------------------------------------------------------- Deezer
+def _day(epoch) -> str | None:
+    """A moment as Deezer writes it (seconds), as the database reads it."""
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat() if epoch else None
+
+
 def _deezer_profile(handle: str) -> dict:
     """A profile id, or the tail of a profile URL."""
     handle = handle.strip().rstrip("/")
@@ -125,7 +136,9 @@ def _deezer_playlists(handle: str) -> list[dict]:
         for p in page.get("data", []):
             out.append({"remote_id": str(p["id"]), "name": p.get("title") or "Untitled",
                         "count": p.get("nb_tracks"), "owner": (p.get("creator") or {}).get("name"),
-                        "image": p.get("picture_medium")})
+                        "image": p.get("picture_medium"),
+                        # Moves when anything on the list does.
+                        "version": p.get("checksum")})
         url = page.get("next")
     return out
 
@@ -145,6 +158,7 @@ def _deezer_items(remote_id: str) -> list[dict]:
                 "duration_ms": int((t.get("duration") or 0) * 1000) or None,
                 # Deezer gives an ISRC per track, which is exact where a title is a guess.
                 "isrc": t.get("isrc"),
+                "added_at": _day(t.get("time_add")),
             })
         url = page.get("next")
     return out
@@ -185,6 +199,10 @@ def _soundcloud_playlists(handle: str) -> list[dict]:
     mirrored were likes, uploads and reposts — which is not what most people mean by
     their SoundCloud playlists.
     """
+    try:
+        return _soundcloud_playlists_api(handle)
+    except Exception as e:                        # noqa: BLE001 - any web app change
+        log.info("soundcloud would not list %s: %s; asking yt-dlp", handle, e)
     out = [
         {"remote_id": f"{handle}/likes", "name": "Likes",
          "count": None, "owner": handle, "image": None},
@@ -198,7 +216,8 @@ def _soundcloud_playlists(handle: str) -> list[dict]:
                        capture_output=True, text=True, timeout=180)
     if r.returncode != 0:
         log.info("no sets for %s: %s", handle, (r.stderr or "").strip()[:200])
-        return out
+        # Not all of it: what is not listed here has not gone.
+        return [{**p, "partial": True} for p in out]
     try:
         data = json.loads(r.stdout or "{}") or {}
     except json.JSONDecodeError:
@@ -213,6 +232,25 @@ def _soundcloud_playlists(handle: str) -> list[dict]:
         out.append({"remote_id": remote, "name": entry["title"],
                     "count": entry.get("playlist_count"), "owner": handle,
                     "image": entry.get("thumbnail")})
+    return out
+
+
+def _soundcloud_playlists_api(handle: str) -> list[dict]:
+    me = _sc_api("/resolve", url=f"https://soundcloud.com/{handle}")
+    if not me.get("id"):
+        raise LinkError("SoundCloud has no profile with that name.")
+    out = [{"remote_id": f"{handle}/{which}", "name": which.title(), "count": me.get(count),
+            "owner": handle, "image": None}
+           for which, count in (("likes", "likes_count"), ("tracks", "track_count"),
+                                ("reposts", "reposts_count"))]
+    for p in _sc_pages(f"/users/{me['id']}/playlists"):
+        remote = (p.get("permalink_url") or "").split("soundcloud.com/", 1)[-1].strip("/")
+        if not remote or not p.get("title"):
+            continue
+        out.append({"remote_id": remote, "name": p["title"], "count": p.get("track_count"),
+                    "owner": handle, "image": p.get("artwork_url"),
+                    "version": f"{p['last_modified']} {p.get('track_count')}"
+                    if p.get("last_modified") else None})
     return out
 
 
@@ -286,21 +324,11 @@ def _soundcloud_items_api(handle: str, which: str, limit: int) -> list[dict]:
             "tracks": f"/users/{user_id}/tracks",
             "": f"/users/{user_id}/tracks",
         }[which]
-        offset = 0
-        while len(raw) < limit:
-            page = _sc_api(path, limit=min(100, limit - len(raw)), offset=offset)
-            items = page.get("collection") or []
-            for entry in items:
-                # Likes and reposts wrap the track; a plain listing is the track.
-                track = entry.get("track") if isinstance(entry, dict) and "track" in entry \
-                    else entry
-                if track and track.get("kind", "track") == "track":
-                    raw.append(track)
-            if len(items) < 1:
-                break
-            offset += len(items)
-            if len(items) < 100:
-                break
+        for entry in _sc_pages(path, most=limit):
+            # Likes and reposts wrap the track; a plain listing is the track.
+            track = entry.get("track") if "track" in entry else entry
+            if track and track.get("kind", "track") == "track":
+                raw.append({**track, "added_at": entry.get("created_at")})
     else:
         raise LinkError(f"Nothing to read at soundcloud.com/{handle}/{which}")
 
@@ -308,13 +336,11 @@ def _soundcloud_items_api(handle: str, which: str, limit: int) -> list[dict]:
     for track in raw[:limit]:
         item = _sc_item(track)
         if item and item["title"]:
-            out.append(item)
-    if not out:
-        raise LinkError("SoundCloud listed nothing there.")
+            out.append({**item, "added_at": track.get("added_at")})
     return out
 
 
-def _soundcloud_items(remote_id: str, limit: int = 200) -> list[dict]:
+def _soundcloud_items(remote_id: str, limit: int = 5000) -> list[dict]:
     handle, _, which = remote_id.partition("/")
     try:
         return _soundcloud_items_api(handle, which, limit)
@@ -353,7 +379,8 @@ def _soundcloud_items(remote_id: str, limit: int = 200) -> list[dict]:
             "source": {"provider": "soundcloud", "provider_id": str(e["id"]),
                        "url": f"https://api.soundcloud.com/tracks/{e['id']}"},
         })
-    return out
+    # (this way does not see all of it: nothing is gone for not being here)
+    return [*out, UNREAD]
 
 
 def repair_soundcloud(limit: int = 1000, apply: bool = True) -> dict:
@@ -450,6 +477,33 @@ def _bandcamp_albums(handle: str, which: str) -> list[str]:
         time.sleep(PAUSE_BETWEEN)
 
 
+# A record's page hardly ever changes, and a wishlist is hundreds of them: one read before
+# is not asked for again until then. One with songs that cannot be played yet (a pre-order)
+# is looked at sooner.
+RECORD_DAYS, UNFINISHED_DAYS = 60, 3
+KEEP_RECORDS = True
+
+
+def _record_read(url: str) -> list[dict] | None:
+    if not KEEP_RECORDS:
+        return None
+    r = db.one("""select tracks, read_at < now() - %s * interval '1 day' as old,
+                         read_at < now() - %s * interval '1 day' as older
+                    from bandcamp_records where url=%s""", (UNFINISHED_DAYS, RECORD_DAYS, url))
+    if not r or r["older"] or (r["old"] and not all(t["streamable"] for t in r["tracks"])):
+        return None
+    return r["tracks"]
+
+
+def _keep_record(url: str, tracks: list[dict]) -> None:
+    if KEEP_RECORDS:
+        kept = [{k: t.get(k) for k in ("provider_id", "title", "artists", "album",
+                                       "duration_ms", "url", "streamable")} for t in tracks]
+        db.run("""insert into bandcamp_records(url, tracks) values(%s,%s)
+                  on conflict (url) do update set tracks=excluded.tracks, read_at=now()""",
+               (url, json.dumps(kept)))
+
+
 def _bandcamp_items(remote_id: str, offset: int = 0) -> tuple[list[dict], int | None]:
     """A run of records from a collection or wishlist, and where to carry on.
 
@@ -469,14 +523,21 @@ def _bandcamp_items(remote_id: str, offset: int = 0) -> tuple[list[dict], int | 
         } for t in sources.bandcamp_tracks(remote_id) if t["streamable"]], None
     handle, _, which = remote_id.partition("/")
     albums = _bandcamp_albums(handle, which)
-    run = albums[offset:offset + ALBUMS_PER_RUN]
-
-    out = []
-    for n, url in enumerate(run):
-        if n:
-            time.sleep(PAUSE_BETWEEN)
+    out: list[dict] = []
+    done, asked = offset, 0
+    for url in albums[offset:]:
+        tracks = _record_read(url)
+        if tracks is None and asked == ALBUMS_PER_RUN:
+            break
         try:
-            for track in sources.bandcamp_tracks(url):
+            if tracks is None:
+                if asked:
+                    time.sleep(PAUSE_BETWEEN)
+                asked += 1
+                tracks = sources.bandcamp_tracks(url)
+                _keep_record(url, tracks)
+            done += 1
+            for track in tracks:
                 if not track["streamable"]:
                     continue
                 out.append({
@@ -491,12 +552,13 @@ def _bandcamp_items(remote_id: str, offset: int = 0) -> tuple[list[dict], int | 
                 })
         except RateLimited:
             # Stop here and keep what we have; the rest is a later run's problem.
-            log.info("bandcamp asked us to slow down at record %s", offset + n)
-            return out, offset + n
+            log.info("bandcamp asked us to slow down at record %s", done)
+            return out, done
         except sources.SourceError:
-            continue                      # one odd record is not the collection
+            done += 1                     # one odd record is not the collection
+            if UNREAD not in out:
+                out.append(UNREAD)
 
-    done = offset + len(run)
     return out, (done if done < len(albums) else None)
 
 
@@ -577,25 +639,36 @@ def _sc_api(path: str, **params) -> dict:
     raise LinkError("SoundCloud would not answer.")
 
 
+def _sc_pages(path: str, most: int = 5000) -> list[dict]:
+    """A listing to its end. SoundCloud says where the next page is, and it is not a number
+    that can be counted up to: asked for by one, the second page of everything was empty,
+    and likes were refused outright."""
+    out: list[dict] = []
+    params: dict = {"limit": 100}
+    while len(out) < most:
+        page = _sc_api(path, **params)
+        out += [e for e in page.get("collection") or [] if isinstance(e, dict)]
+        then = page.get("next_href")
+        if not then:
+            break
+        nxt = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(then).query))
+        nxt.pop("client_id", None)
+        if nxt == params:
+            break
+        params = {"limit": 100, **nxt}
+        time.sleep(PAUSE_BETWEEN)
+    return out[:most]
+
+
 def _soundcloud_following(handle: str) -> list[dict]:
     profile = _sc_api("/resolve", url=f"https://soundcloud.com/{handle}")
     user_id = profile.get("id")
     if not user_id:
         raise LinkError("SoundCloud has no profile with that name.")
 
-    out, offset = [], 0
-    while len(out) < 400:
-        page = _sc_api(f"/users/{user_id}/followings", limit=100, offset=offset)
-        people = page.get("collection") or []
-        for person in people:
-            name = (person.get("username") or "").strip()
-            if name:
-                out.append({"name": name, "image": person.get("avatar_url")})
-        if len(people) < 100:
-            break
-        offset += len(people)
-        time.sleep(PAUSE_BETWEEN)
-    return out
+    return [{"name": p["username"].strip(), "image": p.get("avatar_url")}
+            for p in _sc_pages(f"/users/{user_id}/followings", most=400)
+            if (p.get("username") or "").strip()]
 
 
 def _deezer_following(handle: str) -> list[dict]:
@@ -608,7 +681,8 @@ def _deezer_following(handle: str) -> list[dict]:
                             "They are only readable while the profile is public.")
         for artist in page.get("data") or []:
             if artist.get("name"):
-                out.append({"name": artist["name"], "image": artist.get("picture_medium")})
+                out.append({"name": artist["name"], "image": artist.get("picture_medium"),
+                            "remote_id": str(artist.get("id") or "")})
         url = page.get("next")
     return out
 
@@ -631,7 +705,7 @@ def _band_url(entry: dict) -> str | None:
     return None
 
 
-def _bandcamp_following(handle: str) -> list[dict]:
+def _bandcamp_following(handle: str, whole: bool = False) -> list[dict]:
     """Every band a fan follows.
 
     The fan page's own blob caches the first forty-five or so; the rest are behind the
@@ -661,6 +735,8 @@ def _bandcamp_following(handle: str) -> list[dict]:
             page = _json("https://bandcamp.com/api/fancollection/1/following_bands",
                          {"fan_id": fan, "older_than_token": token, "count": 100})
         except RateLimited:
+            if whole:
+                raise
             break
         for entry in page.get("followeers") or []:
             take(entry)
@@ -898,6 +974,19 @@ def following(provider: str, handle: str) -> list[dict]:
     if not fetch:
         raise LinkError(f"{provider} does not say who you follow.")
     return fetch(handle)
+
+
+def followed(provider: str, handle: str) -> list[dict]:
+    """The artists this account follows there, all of them or an error: what is not in this
+    is not followed any more."""
+    found = _bandcamp_following(handle, whole=True) if provider == "bandcamp" \
+        else following(provider, handle)
+    out = {}
+    for a in found:
+        rid = a.get("remote_id") or a.get("url") or a.get("band_id")
+        if rid:
+            out[str(rid)] = {"remote_id": str(rid), "name": a["name"], "image": a.get("image")}
+    return list(out.values())
 
 
 # ---------------------------------------------------------------- registry

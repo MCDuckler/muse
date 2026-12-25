@@ -47,7 +47,7 @@ def everything(user: dict = Depends(current_user)):
                writing=outbox.state(me) if sp else None)]
     for a in routes_linked.list_accounts(user)["accounts"]:
         out.append(row(a["provider"], a["label"], a.get("linked"), sign_in=a.get("sign_in"),
-                       configured=True, hint=a.get("hint"), keeps_up=False,
+                       configured=True, hint=a.get("hint"), keeps_up=True,
                        needs_relink=False, ends_at=None))
     return {"items": out}
 
@@ -68,6 +68,8 @@ def not_opened(user: dict = Depends(current_user)):
                       s.count, s.image
                  from service_lists s
                 where s.user_id=%s and not s.gone
+                  -- (every SoundCloud profile has its reposts, mostly none)
+                  and (s.provider='spotify' or s.count is distinct from 0)
                   and not exists (select 1 from playlists p where p.owner_id=s.user_id
                                      and p.kind=s.provider and p.remote_id=s.remote_id)
                 order by s.pos, lower(s.name)""", (user["id"],))]}
@@ -83,6 +85,8 @@ def open_list(body: dict = Body(...), user: dict = Depends(current_user)):
                  (user["id"], body.get("provider") or "spotify", remote_id))
     if not row:
         raise HTTPException(404, "no such list on that service")
+    if row["provider"] != "spotify":
+        return {"playlist_id": routes_linked.open_list(user["id"], dict(row))}
     try:
         return {"playlist_id": routes_spotify.open_list(user["id"], dict(row))}
     except Exception as e:  # noqa: BLE001
@@ -221,7 +225,7 @@ def let_go(playlist_id: int, there: bool = False, user: dict = Depends(current_u
 @router.post("/follow")
 def follow(body: dict = Body(...), user: dict = Depends(current_user)):
     """Follow an artist by name, or stop: `{"name": …, "following": bool}`. Stopping is
-    everywhere it can be; `still_there` says it could not be on Spotify."""
+    everywhere it can be; `still_there` says it could not be somewhere, `still_on` where."""
     name = (body.get("name") or "").strip()
     if not name:
         raise HTTPException(400, "name required")
@@ -234,6 +238,7 @@ def follow(body: dict = Body(...), user: dict = Depends(current_user)):
         house_follows.unfollow(user["id"], r["provider"], r["remote_id"])
     routes_follows.unfollowed(user["id"], name)
     routes_follows._rebuild(user["id"])
-    there = db.one("""select 1 from service_follows where user_id=%s
-                         and artist_key(name)=artist_key(%s)""", (user["id"], name))
-    return {"following": there is not None, "still_there": there is not None}
+    there = [services.LABELS[r["provider"]] for r in db.all_(
+        """select distinct provider from service_follows where user_id=%s
+              and artist_key(name)=artist_key(%s) order by 1""", (user["id"], name))]
+    return {"following": bool(there), "still_there": bool(there), "still_on": there}

@@ -35,7 +35,8 @@ def add_follow(body: dict = Body(...), user: dict = Depends(current_user)):
 
     result = follows.follow(user["id"], artist, provider)
     if outbox.on(user["id"]) and not artist.get("is_label") and not db.one(
-            """select 1 from service_follows where user_id=%s and artist_key(name)=artist_key(%s)""",
+            """select 1 from service_follows where user_id=%s and provider='spotify'
+                  and artist_key(name)=artist_key(%s)""",
             (user["id"], artist["name"])):
         outbox.note(user["id"], "follow", name=artist["name"])
     _rebuild(user["id"])

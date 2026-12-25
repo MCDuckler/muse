@@ -379,7 +379,7 @@ def test_following_goes_both_ways(client, hdr, both, monkeypatch):
     outbox.send(None, 1)
     assert both.followed == {"spotify:artist:ar-bicep"}
     r = client.post("/linked/all/follow", headers=hdr, json={"name": "Bicep", "following": False})
-    assert r.json() == {"following": False, "still_there": False}
+    assert r.json() == {"following": False, "still_there": False, "still_on": []}
     outbox.send(None, 1)
     assert both.followed == set()
     assert client.get("/linked/all/follows", headers=hdr).json()["items"] == []

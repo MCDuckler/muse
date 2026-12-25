@@ -67,7 +67,9 @@ def pull(playlist_id: int, user: dict = Depends(current_user)):
         db.run("update playlists set last_error=null where id=%s", (playlist_id,))
         jobs.enqueue("mirror", {"provider": p["kind"], "user_id": user["id"],
                                 "remote_id": p["remote_id"], "name": p["name"],
-                                "owner": p["source_name"]})
+                                "owner": p["source_name"],
+                                # Asked for by a person: what is gone there may go here.
+                                "force": True})
         return {"playlist_id": playlist_id, "queued": True}
     if p["kind"] == "spotify" and "spotify" not in _ADAPTERS:
         # Read with this person's own sign-in, by the run that made it. The adapter reads

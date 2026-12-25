@@ -41,7 +41,7 @@ LANES: tuple[tuple[str, tuple[str, ...]], ...] = (
     # says 429 when it has had enough — more hands do not make a rate limit lighter.
     ("fetch", ("ingest_direct",)),
     ("fetch", ("ingest_direct",)),
-    ("slow", ("mirror", "refind", "follow_poll", "follow_refresh")),
+    ("slow", ("mirror", "linked_check", "refind", "follow_poll", "follow_refresh")),
     # Its own too: asking what changed takes seconds, and somebody just opened the app.
     ("check", ("services_send", "services_check")),
     # Its own lane: a person opening Discover for the first time is waiting on it,
@@ -94,6 +94,8 @@ class DirectWorker:
                             self._refind(job)
                         elif kind == "mirror":
                             self._mirror(job)
+                        elif kind == "linked_check":
+                            self._linked_check(job)
                         elif kind == "services_check":
                             self._services_check(job)
                         elif kind == "follow_poll":
@@ -133,6 +135,15 @@ class DirectWorker:
             jobs.finish(job["id"])
             if not payload.get("user_id"):
                 services.ensure_scheduled()
+
+    def _linked_check(self, job: dict) -> None:
+        user_id, provider = int(job["payload"]["user_id"]), job["payload"]["provider"]
+        # (what goes wrong is kept beside the account, and the next round asks again)
+        jobs.finish(job["id"])
+        log.info("checked %s for %s: %s", provider, user_id,
+                 services.check_linked(user_id, provider))
+        if self.publish:
+            self.publish("services_checked", {}, user_id)
 
     def _services_send(self, job: dict) -> None:
         user_id = int(job["payload"]["user_id"])

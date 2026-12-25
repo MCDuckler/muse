@@ -13,6 +13,13 @@ import pytest
 from muse import catalog, db, linked, routes_linked, sources
 
 
+
+@pytest.fixture(autouse=True)
+def _records_not_kept(monkeypatch):
+    # What was read of a record is kept in the database (test_linked_sync.py): not here.
+    monkeypatch.setattr(linked, "KEEP_RECORDS", False)
+
+
 def test_only_the_three_can_be_linked(client, hdr):
     listed = client.get("/linked", headers=hdr).json()["accounts"]
     assert [a["provider"] for a in listed] == ["deezer", "soundcloud", "bandcamp",

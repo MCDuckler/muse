@@ -1205,3 +1205,11 @@ create index if not exists service_ops_list on service_ops(playlist_id, state);
 alter table playlist_items add column if not exists only_here boolean not null default false;
 -- A list made here that is also kept on a service: unlinking never takes it away.
 alter table playlists add column if not exists born_here boolean not null default false;
+
+-- Bandcamp records read for somebody's collection or wishlist: what is on each, so that
+-- keeping a wishlist in step asks for the new records only (linked._bandcamp_items).
+create table if not exists bandcamp_records (
+  url     text primary key,
+  tracks  jsonb not null,
+  read_at timestamptz not null default now()
+);
