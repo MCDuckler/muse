@@ -231,7 +231,7 @@ enum DemoData {
              "checked_at": now, "sign_in": "browser", "configured": true, "hint": "", "keeps_up": true,
              "writing": ["on": true, "allowed": true, "waiting": 2, "held": 0, "failed": 0, "hearts_unsent": 14] as [String: Any]],
             ["provider": "deezer", "label": "Deezer", "linked": true, "name": "chris", "lists_here": 2,
-             "sign_in": "name", "configured": true, "hint": "", "keeps_up": false],
+             "sign_in": "name", "configured": true, "hint": "", "keeps_up": true],
             ["provider": "soundcloud", "label": "SoundCloud", "linked": false, "sign_in": "name", "configured": true,
              "hint": "Your profile's name or its link."],
         ]

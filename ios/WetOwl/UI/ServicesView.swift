@@ -67,7 +67,7 @@ struct ServicesView: View {
         .confirmationDialog(unlinkQuestion, isPresented: Binding(get: { unlinking != nil }, set: { if !$0 { unlinking = nil } }),
                             titleVisibility: .visible) {
             if let s = unlinking {
-                if s.provider == "spotify" && s.listsHere > 0 {
+                if s.listsHere > 0 {
                     Button("Unlink, Keep Them") { run { try await app.api.unlinkService(s.provider, keep: true) } }
                     Button("Unlink, Remove Them", role: .destructive) { run { try await app.api.unlinkService(s.provider, keep: false) } }
                 } else {
@@ -132,8 +132,8 @@ struct ServicesView: View {
 
     private var unlinkQuestion: String {
         guard let s = unlinking else { return "" }
-        guard s.provider == "spotify" && s.listsHere > 0 else { return "Unlink \(s.label)?" }
-        return "\(s.listsHere) playlist\(s.listsHere == 1 ? "" : "s") from Spotify: kept, they stay as they are now and are yours to edit. Spotify itself is not changed."
+        guard s.listsHere > 0 else { return "Unlink \(s.label)?" }
+        return "\(s.listsHere) playlist\(s.listsHere == 1 ? "" : "s") from \(s.label): kept, they stay as they are now and are yours to edit. \(s.label) itself is not changed."
     }
 
     @ViewBuilder

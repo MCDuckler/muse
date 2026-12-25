@@ -433,12 +433,13 @@ extension API {
 
     func follows() async throws -> [Follow] { try await list("/linked/all/follows") }
 
-    /// Follow an artist, or stop; whether they are still followed on Spotify, where nothing
-    /// may be changed from here.
-    func follow(_ name: String, _ on: Bool) async throws -> Bool {
-        struct Said: Decodable { var stillThere: Bool? }
+    /// Follow an artist, or stop; the services they are still followed on, which may not be
+    /// changed from here.
+    func follow(_ name: String, _ on: Bool) async throws -> [String] {
+        struct Said: Decodable { var stillThere: Bool?; var stillOn: [String]? }
         let a: Said = try await send("POST", "/linked/all/follow", json: ["name": name, "following": on])
-        return a.stillThere ?? false
+        // (a house from before the other services were kept in step says only that it is)
+        return a.stillOn ?? (a.stillThere == true ? ["Spotify"] : [])
     }
 
     // Changing things on Spotify as well.
@@ -484,13 +485,10 @@ extension API {
         _ = try await data("POST", "/linked/\(provider)", json: ["handle": handle], timeout: 60)
     }
 
-    /// Spotify's playlists here stay as they are with `keep`, or go with it.
+    /// Its playlists here stay as they are with `keep`, or go with it.
     func unlinkService(_ provider: String, keep: Bool) async throws {
-        if provider == "spotify" {
-            _ = try await data("DELETE", "/spotify/account", query: ["lists": keep ? "keep" : "remove"])
-        } else {
-            _ = try await data("DELETE", "/linked/\(provider)")
-        }
+        _ = try await data("DELETE", provider == "spotify" ? "/spotify/account" : "/linked/\(provider)",
+                           query: ["lists": keep ? "keep" : "remove"])
     }
 
     func remoteLists(_ provider: String) async throws -> [RemoteList] { try await list("/linked/\(provider)/playlists") }

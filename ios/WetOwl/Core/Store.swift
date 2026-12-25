@@ -123,9 +123,10 @@ final class Store: ObservableObject {
     func toggleFollow(_ name: String) async {
         let now = follow(of: name)
         // (followed only over there, where nothing may be changed: followed here as well)
-        let on = now.map { !($0.here || sendsThere) } ?? true
+        let on = now.map { f in !(f.here || (sendsThere && f.on.contains { $0.provider == "spotify" })) } ?? true
         do {
-            if try await api.follow(name, on) { AppModel.shared.say("Still followed on Spotify") }
+            let still = try await api.follow(name, on)
+            if !on && !still.isEmpty { AppModel.shared.say("Still followed on \(still.joined(separator: " and "))") }
             Haptics.done()
         } catch {
             AppModel.shared.say(APIError.from(error).message, icon: "exclamationmark.triangle")
