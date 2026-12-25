@@ -2161,11 +2161,16 @@ impl House {
     }
 
     /// An artist followed on the house, by name.
-    /// Follow an artist, or stop; whether they are still followed on a service that may
-    /// not be changed from here.
-    pub fn follow(&self, name: &str, on: bool) -> Result<bool> {
+    /// Follow an artist, or stop; the services they are still followed on, which may not be
+    /// changed from here.
+    pub fn follow(&self, name: &str, on: bool) -> Result<Vec<String>> {
         let v = self.post_said("/linked/all/follow", &serde_json::json!({ "name": name, "following": on }))?;
-        Ok(v.get("still_there").and_then(|b| b.as_bool()).unwrap_or(false))
+        let on: Vec<String> = v.get("still_on").and_then(|l| serde_json::from_value(l.clone()).ok()).unwrap_or_default();
+        // (a house from before the other services were kept in step says only that it is)
+        Ok(match v.get("still_there").and_then(|b| b.as_bool()) {
+            Some(true) if on.is_empty() => vec!["Spotify".into()],
+            _ => on,
+        })
     }
 
     /// What letting this house change things on Spotify would mean.
@@ -2224,8 +2229,9 @@ impl House {
         self.post_said(&format!("/linked/{provider}"), &serde_json::json!({ "handle": handle })).map(|_| ())
     }
 
-    pub fn unlink_service(&self, provider: &str) -> Result<()> {
-        self.send("DELETE", &format!("/linked/{provider}"), None).map(|_| ())
+    /// Any other service unlinked; `keep` as for Spotify.
+    pub fn unlink_service(&self, provider: &str, keep: bool) -> Result<()> {
+        self.send("DELETE", &format!("/linked/{provider}?lists={}", if keep { "keep" } else { "remove" }), None).map(|_| ())
     }
 
     /// A linked service's playlists (Spotify's: provider "spotify"), each with its mirror

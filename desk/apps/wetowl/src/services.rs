@@ -22,8 +22,8 @@ pub struct ServicesUi {
     /// The service whose playlists are open, and them (those the house does not keep up).
     open: Option<(String, Load<Vec<RemoteList>>)>,
     busy: bool,
-    /// Asked whether Spotify's playlists stay when it is unlinked.
-    unlinking: bool,
+    /// The service being unlinked: asked whether its playlists stay.
+    unlinking: Option<String>,
     /// Waiting for the browser's sign-in to come through.
     waiting: bool,
     /// The playlists over there that are not playlists here yet.
@@ -191,11 +191,11 @@ impl WetOwl {
             this.lib.services_changed(&this.page);
         };
         // (followed only over there, where nothing may be changed: followed here as well)
-        let on = !now.is_some_and(|f| f.here || self.sends_there(cx));
+        let on = !now.is_some_and(|f| f.here || (f.on.iter().any(|o| o.provider == "spotify") && self.sends_there(cx)));
         self.ask_house(cx, move |h| h.follow(&name, on), move |this, r| {
             match r {
-                Ok(true) => this.toast("Not followed here any more; still followed on Spotify".to_string()),
-                Ok(false) => {}
+                Ok(still) if on || still.is_empty() => {}
+                Ok(still) => this.toast(format!("Not followed here any more; still followed on {}", still.join(" and "))),
                 Err(e) => this.toast(format!("{}: {e}", if on { "Not followed" } else { "Still followed" })),
             }
             done(this);
@@ -293,8 +293,8 @@ impl WetOwl {
     }
 
     fn unlink(&mut self, provider: String, keep: bool, cx: &mut Context<Self>) {
-        self.services.unlinking = false;
-        self.ask_house_cx(cx, move |h| if provider == "spotify" { h.unlink_spotify(keep) } else { h.unlink_service(&provider) }, |this, r, cx| match r {
+        self.services.unlinking = None;
+        self.ask_house_cx(cx, move |h| if provider == "spotify" { h.unlink_spotify(keep) } else { h.unlink_service(&provider, keep) }, |this, r, cx| match r {
             Ok(()) => this.services_changed(cx),
             Err(e) => this.toast(format!("Not unlinked: {e}")),
         });
@@ -447,10 +447,10 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
                     cx.notify();
                 })));
             }
-            let (p2, asks) = (provider.clone(), spotify && s.lists_here > 0);
+            let (p2, asks) = (provider.clone(), s.lists_here > 0);
             head = head.child(button(SharedString::from(format!("svc-unlink-{provider}")), None, "Unlink").on_click(cx.listener(move |this, _, _, cx| {
                 if asks {
-                    this.services.unlinking = !this.services.unlinking;
+                    this.services.unlinking = if this.services.unlinking.as_ref() == Some(&p2) { None } else { Some(p2.clone()) };
                 } else {
                     this.unlink(p2.clone(), false, cx);
                 }
@@ -492,7 +492,8 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
         if let Some(w) = s.writing.as_ref().filter(|_| s.linked) {
             card = card.child(writing_part(this, w, cx));
         }
-        if spotify && s.linked && this.services.unlinking {
+        if s.linked && this.services.unlinking.as_ref() == Some(&provider) {
+            let (keep, drop) = (provider.clone(), provider.clone());
             card = card.child(
                 div()
                     .flex()
@@ -501,9 +502,9 @@ pub fn view(this: &mut WetOwl, window: &mut Window, cx: &mut Context<WetOwl>) ->
                     .pt(px(10.))
                     .border_t_1()
                     .border_color(rgba(pal().separator))
-                    .child(dim(format!("{} from Spotify: kept, they stay as they are now and are yours to edit. Spotify itself is not changed.", count(s.lists_here, "playlist")), 12.).flex_1().min_w_0())
-                    .child(button("svc-unlink-keep", None, "Unlink, Keep Them").on_click(cx.listener(|this, _, _, cx| this.unlink("spotify".into(), true, cx))))
-                    .child(button("svc-unlink-drop", None, "Unlink, Remove Them").on_click(cx.listener(|this, _, _, cx| this.unlink("spotify".into(), false, cx)))),
+                    .child(dim(format!("{} from {1}: kept, they stay as they are now and are yours to edit. {1} itself is not changed.", count(s.lists_here, "playlist"), s.label), 12.).flex_1().min_w_0())
+                    .child(button("svc-unlink-keep", None, "Unlink, Keep Them").on_click(cx.listener(move |this, _, _, cx| this.unlink(keep.clone(), true, cx))))
+                    .child(button("svc-unlink-drop", None, "Unlink, Remove Them").on_click(cx.listener(move |this, _, _, cx| this.unlink(drop.clone(), false, cx)))),
             );
         }
         if let Some((_, lists)) = open.as_ref().filter(|(p, _)| *p == provider) {

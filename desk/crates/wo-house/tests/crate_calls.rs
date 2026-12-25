@@ -149,7 +149,7 @@ fn the_linked_services_are_asked_as_their_routes_take_it() {
     assert!(h.artists("", "name", 0, 10, Among::All).unwrap().items[0].following);
     h.artists("", "name", 0, 10, Among::Here).unwrap();
     h.check_services().unwrap();
-    assert!(!h.follow("Bicep", true).unwrap());
+    assert!(h.follow("Bicep", true).unwrap().is_empty());
     h.resolve_missing(41, 0, "abc").unwrap();
     h.unlink_spotify(true).unwrap();
     let asked = asked.lock().unwrap();
@@ -188,7 +188,7 @@ fn changes_on_spotify_are_asked_as_their_routes_take_it() {
     h.spotify_authorize(true).unwrap();
     assert_eq!(h.favourites().unwrap(), (1, vec![1, 2]));
     assert_eq!(h.set_favourite(2, Some(false)).unwrap(), (false, true));
-    assert!(h.follow("Bicep", false).unwrap());
+    assert_eq!(h.follow("Bicep", false).unwrap(), ["Spotify"]);
     let l = h.playlists().unwrap();
     assert!(l[0].missing_on == Some(9) && l[1].both_ways && l[1].source.as_ref().unwrap().born_here);
     h.set_writing(true).unwrap();
