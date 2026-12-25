@@ -15,11 +15,21 @@
       "iconURL": "https://raw.githubusercontent.com/MCDuckler/muse/ios-source/icon.png",
       "tintColor": "#E4002B",
       "category": "entertainment",
-      "version": "0.3.1",
-      "versionDate": "2026-12-23T16:16:51Z",
-      "downloadURL": "https://github.com/MCDuckler/muse/releases/download/ios2-0.3.1-202612231547/WetOwl.ipa",
-      "size": 3985421,
+      "version": "0.4.0",
+      "versionDate": "2026-12-25T14:40:11Z",
+      "downloadURL": "https://github.com/MCDuckler/muse/releases/download/ios2-0.4.0-202612251419/WetOwl.ipa",
+      "size": 4181416,
       "versions": [
+        {
+          "version": "0.4.0",
+          "buildVersion": "202612251419",
+          "date": "2026-12-25T14:40:11Z",
+          "localizedDescription": "Build 202612251419",
+          "downloadURL": "https://github.com/MCDuckler/muse/releases/download/ios2-0.4.0-202612251419/WetOwl.ipa",
+          "size": 4181416,
+          "sha256": "91794c867bdc43903d0df55df72b4503776b15295f6e211f3fcfb4341c7626c8",
+          "minOSVersion": "16.0"
+        },
         {
           "version": "0.3.1",
           "buildVersion": "202612231547",
