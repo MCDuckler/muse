@@ -17,6 +17,7 @@ import math
 import pathlib
 import re
 import subprocess
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -32,7 +33,8 @@ YTDLP = "yt-dlp"
 # the reason the plain string comes first.
 UAS = ("Mozilla/5.0",
        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
-       "Chrome/140 Safari/537.36")
+       "Chrome/140 Safari/537.36",
+       "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0")
 UA = UAS[0]
 
 
@@ -124,12 +126,22 @@ def _soundcloud_fetch(ref: str, out_dir: pathlib.Path, report) -> dict:
 _TRALBUM = re.compile(r'data-tralbum="([^"]+)"')
 
 
+def _read(url: str, ua: str) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": ua})
+    return urllib.request.urlopen(req, timeout=30).read()
+
+
 def _get_page(url: str) -> str:
     """Fetch a page, trying each user agent until one gives us the data blob."""
     last = b""
     for ua in UAS:
-        req = urllib.request.Request(url, headers={"User-Agent": ua})
-        last = urllib.request.urlopen(req, timeout=30).read()
+        try:
+            last = _read(url, ua)
+        except urllib.error.HTTPError as e:
+            # (a shop at an address of its own is sent round in circles, for some of them)
+            if e.code not in (301, 302, 303, 307) or ua == UAS[-1]:
+                raise
+            continue
         text = last.decode("utf-8", "replace")
         if _TRALBUM.search(text):
             return text

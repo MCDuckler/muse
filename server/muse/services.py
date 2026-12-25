@@ -171,7 +171,8 @@ def _read_changed(user_id: int, provider: str) -> int:
              join playlists p on p.owner_id=s.user_id and p.kind=s.provider
                              and p.remote_id=s.remote_id
             where s.user_id=%s and s.provider=%s and not s.gone
-              and (s.snapshot is distinct from s.read_snapshot)""", (user_id, provider))
+              and (s.snapshot is distinct from s.read_snapshot
+                   or (s.snapshot is null and s.provider <> 'spotify'))""", (user_id, provider))
     asked = 0
     for r in changed:
         if _reading(user_id, r["remote_id"], provider):

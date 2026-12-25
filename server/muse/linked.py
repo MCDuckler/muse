@@ -202,7 +202,7 @@ def _soundcloud_playlists(handle: str) -> list[dict]:
     try:
         return _soundcloud_playlists_api(handle)
     except Exception as e:                        # noqa: BLE001 - any web app change
-        log.info("soundcloud would not list %s: %s; asking yt-dlp", handle, e)
+        log.warning("soundcloud would not list %s: %r; asking yt-dlp", handle, e)
     out = [
         {"remote_id": f"{handle}/likes", "name": "Likes",
          "count": None, "owner": handle, "image": None},
@@ -554,7 +554,10 @@ def _bandcamp_items(remote_id: str, offset: int = 0) -> tuple[list[dict], int | 
             # Stop here and keep what we have; the rest is a later run's problem.
             log.info("bandcamp asked us to slow down at record %s", done)
             return out, done
-        except sources.SourceError:
+        except (sources.SourceError, urllib.error.URLError, TimeoutError) as e:
+            if getattr(e, "code", None) == 429:
+                return out, done
+            log.info("bandcamp record %s could not be read: %s", url, e)
             done += 1                     # one odd record is not the collection
             if UNREAD not in out:
                 out.append(UNREAD)

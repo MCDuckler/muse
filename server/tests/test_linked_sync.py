@@ -3,6 +3,8 @@ Spotify: their lists written down, those open here read again, and nothing that 
 lost while that is going on."""
 from __future__ import annotations
 
+import urllib.error
+
 import pytest
 
 from muse import db, jobs, linked, playlist_covers, routes_linked, services, sources
@@ -132,6 +134,16 @@ def test_a_list_without_a_version_is_read_but_not_written_again(client, hdr, the
     services.check_linked(1, "soundcloud")
     work()
     assert titles(pid) == ["Song 2", "Song 3"]
+
+
+def test_one_taken_before_there_were_checks_is_read_too(client, hdr, there):
+    routes_linked.run_mirror_job({"provider": "soundcloud", "user_id": 1,
+                                  "remote_id": "me/likes", "name": "Likes"})
+    db.run("update service_lists set read_snapshot=null")
+    there.songs["me/likes"].append(song(8))
+    services.check_linked(1, "soundcloud")
+    out = work()
+    assert len(out) == 1 and titles(out[0]["playlist_id"])[-1] == "Song 8"
 
 
 def test_the_day_it_was_liked_is_the_services(client, hdr, there):
@@ -280,6 +292,22 @@ def test_soundcloud_is_read_page_after_page(monkeypatch):
     assert [i["title"] for i in items] == ["T0", "T1", "T2"]
     assert items[0]["added_at"].startswith("2024")
     assert "offset" not in asked[0]
+
+
+def test_a_record_that_will_not_open_does_not_stop_the_rest(monkeypatch):
+    monkeypatch.setattr(linked, "KEEP_RECORDS", False)
+    monkeypatch.setattr(linked, "_bandcamp_albums", lambda h, w: ["https://a/0", "https://a/1"])
+    monkeypatch.setattr(linked.time, "sleep", lambda s: None)
+
+    def tracks(url):
+        if url.endswith("0"):
+            raise urllib.error.HTTPError(url, 404, "gone", {}, None)
+        return [{"provider_id": "1", "title": "t", "artists": ["a"], "album": "b",
+                 "duration_ms": 1, "url": url, "streamable": True}]
+
+    monkeypatch.setattr(sources, "bandcamp_tracks", tracks)
+    got, then = linked._bandcamp_items("me/wishlist")
+    assert got[0] == linked.UNREAD and got[1]["title"] == "t" and then is None
 
 
 def test_a_bandcamp_record_is_not_asked_for_twice(client, monkeypatch):
